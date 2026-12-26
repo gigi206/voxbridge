@@ -1,7 +1,6 @@
 # Un tag « v<version> », la version de Cargo.toml, construit l'AppImage et en
-# prépare la publication, à rendre visible à la main : le dépôt est public, et
-# l'AppImage contient les bibliothèques NVIDIA. Lancé à la main sur une branche,
-# il construit et contrôle, sans rien publier.
+# prépare la publication, à rendre visible à la main. Lancé à la main sur une
+# branche, il construit et contrôle, sans rien publier.
 name: AppImage
 
 on:

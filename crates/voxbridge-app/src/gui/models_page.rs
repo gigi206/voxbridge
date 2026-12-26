@@ -21,6 +21,7 @@ use crate::i18n::tr;
 use crate::icons;
 use crate::kit::{self, Badge, Button};
 use crate::language_names::pocket_title;
+use crate::nvidia::{self, Libraries};
 use crate::theme::{pal, regular, semibold};
 
 /// Ce que fait un modèle de cet ordinateur.
@@ -94,7 +95,7 @@ impl Role {
                 LocalModel::Voice(LocalVoice::Siwis),
             ],
             Role::Assistant => &[LocalModel::D3Mini],
-            Role::Shared => &[LocalModel::LlamaCpp],
+            Role::Shared => &[LocalModel::LlamaCpp, LocalModel::NvidiaLibraries],
         }
     }
 }
@@ -130,6 +131,7 @@ fn about(model: LocalModel) -> &'static str {
         }
         LocalModel::D3Mini => tr!("models_page.sorts_the_lines_for_the_assistant"),
         LocalModel::LlamaCpp => tr!("models_page.runs_hy_mt3_and_d3_mini"),
+        LocalModel::NvidiaLibraries => tr!("nvidia.what_they_run"),
         LocalModel::PocketLanguage(_) | LocalModel::PocketVoice(..) => "",
     }
 }
@@ -457,7 +459,8 @@ impl VoxApp {
             });
             ui.add_space(8.0);
             kit::group(ui, |ui| {
-                for (i, &model) in role.models().iter().enumerate() {
+                let models = role.models().iter().filter(|m| m.offered());
+                for (i, &model) in models.enumerate() {
                     if i > 0 {
                         kit::divider(ui);
                     }
@@ -549,10 +552,13 @@ impl VoxApp {
     }
 
     /// Un modèle de cette page est sur cet ordinateur (copie d'un autre
-    /// programme comprise).
+    /// programme comprise ; les bibliothèques de NVIDIA n'en sont pas un).
     pub(super) fn any_local_model(&mut self) -> bool {
         let listed: Vec<LocalModel> = ROLES.iter().flat_map(|r| r.models()).copied().collect();
-        listed.into_iter().any(|m| self.local_model_present(m))
+        listed
+            .into_iter()
+            .filter(|&m| m != LocalModel::NvidiaLibraries)
+            .any(|m| self.local_model_present(m))
             || POCKET_OTHERS
                 .iter()
                 .any(|&l| self.local_models.present(LocalModel::PocketLanguage(l)))
@@ -700,7 +706,31 @@ impl VoxApp {
                     });
                 });
                 line_note(ui, &view, depth);
+                if model == LocalModel::NvidiaLibraries {
+                    self.nvidia_note(ui, ctx);
+                }
             });
+    }
+
+    /// Bibliothèques de NVIDIA téléchargées, dont voxbridge ne se sert pas
+    /// encore : ce qu'il y a à faire.
+    fn nvidia_note(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        let warn = pal().warn;
+        match nvidia::libraries() {
+            Libraries::NextLaunch => {
+                ui.add_space(6.0);
+                kit::callout_with(ui, warn, tr!("nvidia.quit_and_reopen"), |ui| {
+                    if kit::button(ui, "", tr!("tray.quit"), Button::Quiet, true).clicked() {
+                        self.ask_to_quit(ctx);
+                    }
+                });
+            }
+            Libraries::Unusable => {
+                ui.add_space(6.0);
+                kit::callout(ui, warn, tr!("nvidia.driver_missing"));
+            }
+            Libraries::Apart | Libraries::InUse | Libraries::Missing => {}
+        }
     }
 
     /// Ce que la ligne d'un modèle montre.
@@ -708,7 +738,10 @@ impl VoxApp {
         let state = self.fetch_state(model);
         let used = uses.with_others(
             self.model_pages(model, &uses.list)
-                .map(|pages| serves(&pages)),
+                .map(|pages| match model {
+                    LocalModel::NvidiaLibraries => tr!("nvidia.speed_up"),
+                    _ => serves(&pages),
+                }),
             |o| super::local_models::model_pages(&o.cfg, &o.chains, model, &o.list).is_some(),
         );
         let size = match model {
@@ -730,6 +763,7 @@ impl VoxApp {
             used,
             size,
             leftover,
+            old: self.local_models.old(model),
             error: self.local_error(model),
             notice: self.local_notice(model),
             state,
@@ -755,7 +789,7 @@ impl VoxApp {
                 };
                 ui.label(small(text))
                     .on_hover_text(super::local_models::home_relative(path));
-                self.delete_leftover_button(ui, model, view.leftover);
+                self.delete_leftover_button(ui, model, view.removable());
             }
             (None, Fetch::Running { fraction, done }) => {
                 if kit::button(ui, "", tr!("common.cancel"), Button::Small, true).clicked() {
@@ -797,6 +831,7 @@ impl VoxApp {
                 },
             ) => {
                 let label = match size {
+                    Some(s) if view.old.is_some() => tr!("nvidia.update", crate::i18n::size(*s)),
                     Some(s) => tr!("models_page.download", crate::i18n::size(*s)),
                     None => tr!("models_page.download_2").to_owned(),
                 };
@@ -813,12 +848,13 @@ impl VoxApp {
                 if get.clicked() {
                     self.start_local_download(model, ctx);
                 }
-                self.delete_leftover_button(ui, model, view.leftover);
+                self.delete_leftover_button(ui, model, view.removable());
             }
         }
     }
 
-    /// « Supprimer » ce qu'un téléchargement arrêté a laissé.
+    /// « Supprimer » ce qu'un téléchargement arrêté ou une ancienne version a
+    /// laissé.
     fn delete_leftover_button(&mut self, ui: &mut Ui, model: LocalModel, leftover: u64) {
         if leftover == 0 {
             return;
@@ -849,11 +885,18 @@ struct LineView {
     size: Option<u64>,
     /// Place prise par un téléchargement arrêté avant la fin.
     leftover: u64,
+    /// Une ancienne version, encore sur le disque.
+    old: Option<nvidia::Old>,
     error: Option<String>,
     notice: Option<String>,
 }
 
 impl LineView {
+    /// Place que « Supprimer » rend d'un modèle absent.
+    fn removable(&self) -> u64 {
+        self.leftover + self.old.as_ref().map_or(0, |old| old.size)
+    }
+
     /// À qui il sert, et la couleur de cette ligne : absent mais attendu, en
     /// orange ; présent et inutilisé, dit (pour décider d'une suppression),
     /// sauf sur une ligne dépliée.
@@ -898,6 +941,15 @@ fn line_text(ui: &mut Ui, model: LocalModel, view: &LineView, depth: u8, width: 
         if view.leftover > 0 {
             let size = crate::i18n::size(view.leftover);
             line(ui, &tr!("models_page.download_started"), p.faint);
+        }
+        if let Some(nvidia::Old { version: old, size }) = &view.old {
+            let (size, version) = (crate::i18n::size(*size), nvidia::version());
+            let text = if view.foreign.is_some() {
+                tr!("nvidia.old_version")
+            } else {
+                tr!("nvidia.old_version_to_replace")
+            };
+            line(ui, &text, p.faint);
         }
         if let Some((used, color)) = view.served(nested) {
             line(ui, used, color);
@@ -970,6 +1022,7 @@ mod tests {
             LocalModel::Asr(_) => AsrModel::ALL.map(LocalModel::Asr).to_vec(),
             LocalModel::D3Mini => vec![LocalModel::D3Mini],
             LocalModel::LlamaCpp => vec![LocalModel::LlamaCpp],
+            LocalModel::NvidiaLibraries => vec![LocalModel::NvidiaLibraries],
             LocalModel::HyMt3 => vec![LocalModel::HyMt3],
             // Le français est la ligne de Pocket ; les autres langues, dépliées.
             LocalModel::PocketLanguage(_) => Language::ALL
@@ -1007,6 +1060,7 @@ mod tests {
             used: used.map(str::to_owned),
             size: None,
             leftover: 0,
+            old: None,
             error: None,
             notice: None,
         };

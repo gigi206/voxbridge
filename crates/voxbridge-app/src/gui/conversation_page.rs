@@ -19,6 +19,7 @@ use crate::gpu;
 use crate::i18n::{colon, tr};
 use crate::icons;
 use crate::kit::{self, Button};
+use crate::nvidia;
 use crate::seance::lock_transcript;
 use crate::subtitles::Source;
 use crate::subtitles::colors::{speaker_colors, voice_color};
@@ -1113,13 +1114,16 @@ impl VoxApp {
     fn speakers_extras(&mut self, ui: &mut Ui) {
         let precise =
             self.cfg.subtitles.speaker_engine == voxbridge_core::config::SpeakerEngine::Precise;
-        if !(precise && GPU_BUILD) {
+        // La carte peut servir, ou le pourrait avec les bibliothèques de NVIDIA.
+        let without = nvidia::trouble().filter(|_| gpu::card_here().is_ok());
+        if !precise || (!GPU_BUILD && without.is_none()) {
             return;
         }
         ui.add_space(6.0);
         kit::list_label(ui, tr!("conversation_page.computed_on"));
-        // Une carte trop ancienne : le choix reste gardé, le processeur sert.
-        let card = gpu::card_code();
+        // Une carte qui ne convient pas : le choix reste gardé, le processeur
+        // sert.
+        let card = gpu::card_code().and(without.map_or(Ok(()), |why| Err(why.to_owned())));
         let s = &mut self.cfg.subtitles;
         if kit::choice(
             ui,

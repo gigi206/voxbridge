@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Construit dist/voxbridge-x86_64.AppImage : deux binaires (avec et sans CUDA),
-# les bibliothèques d'exécution CUDA (redistribuables d'après la licence
-# NVIDIA, « Attachment A ») et le lanceur packaging/AppRun, qui choisit.
+# Construit dist/voxbridge-x86_64.AppImage : deux binaires (avec et sans CUDA)
+# et le lanceur packaging/AppRun, qui choisit. Les bibliothèques d'exécution
+# CUDA n'y sont pas (elles ont leur propre licence) : voxbridge les télécharge.
 # Restent à la charge de la machine : pilote NVIDIA (libcuda), PipeWire,
 # OpenGL/Wayland, glibc au moins aussi récente que celle de la compilation,
 # et une police chinoise (Noto Sans CJK) pour l'interface en chinois.
@@ -9,6 +9,8 @@
 # La bibliothèque statique de sherpa-onnx doit déjà se trouver dans
 # $SHERPA_ONNX_ARCHIVE_DIR (mise.toml), avec l'empreinte attendue ; elle n'est
 # téléchargée que si VOXBRIDGE_APPIMAGE_FETCH est défini.
+# La liste des bibliothèques CUDA se lit chez PyPI (quelques Ko), puis se garde
+# tant que leur version ne change pas.
 #
 # Usage : mise run appimage
 # CARGO_TARGET_DIR (chemin absolu) : compiler ailleurs que dans target/ ;
@@ -50,7 +52,7 @@ echo "$SHERPA_SHA256  $SHERPA_ARCHIVE" | sha256sum --check --quiet - ||
     { echo "empreinte de sherpa-onnx inattendue : $SHERPA_ARCHIVE" >&2; exit 1; }
 
 rm -rf "$APPDIR"
-mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/lib" "$APPDIR/usr/share/doc/voxbridge"
+mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/doc/voxbridge" "$APPDIR/usr/share/voxbridge"
 
 # 1. Sans CUDA : tout sauf Hibiki, refusé au démarrage.
 cargo build --release -p voxbridge-app
@@ -66,16 +68,14 @@ shown=$("$APPDIR/usr/bin/voxbridge-sans-cuda" --version)
     { echo "version affichée inattendue : $shown" >&2; exit 1; }
 
 # 2. Avec CUDA, en dernier : $TARGET/release/voxbridge reste la version CUDA.
-# RUNPATH $ORIGIN/../lib : les bibliothèques CUDA de l'AppImage pour ce seul
-# binaire (un LD_LIBRARY_PATH serait hérité par pw-cli, ss…).
-# shellcheck disable=SC2016 # $ORIGIN : littéral, interprété par le chargeur.
+# RUNPATH : le dossier des bibliothèques CUDA téléchargées, que
+# packaging/AppRun ouvre en descripteur 9 pour ce seul binaire.
 cargo rustc --release -p voxbridge-app --features cuda --bin voxbridge -- \
-    -C 'link-arg=-Wl,-rpath,$ORIGIN/../lib'
+    -C link-arg=-Wl,-rpath,/proc/self/fd/9
 cp "$TARGET/release/voxbridge" "$APPDIR/usr/bin/voxbridge"
-# shellcheck disable=SC2016
-grep -q 'RUNPATH.*\[\$ORIGIN/\.\./lib\]' < <(readelf -d "$APPDIR/usr/bin/voxbridge") ||
+grep -q 'RUNPATH.*\[/proc/self/fd/9\]' < <(readelf -d "$APPDIR/usr/bin/voxbridge") ||
     { echo "RUNPATH absent du binaire CUDA" >&2; exit 1; }
-# L'appli refuse une carte plus ancienne que CUDA_COMPUTE_CAP (local_server.rs) :
+# L'appli refuse une carte plus ancienne que CUDA_COMPUTE_CAP (gpu.rs) :
 # tout le code pour la carte (Hibiki, ggml) doit viser cette génération-là.
 cap=sm_${CUDA_COMPUTE_CAP:?à lancer par mise run appimage}
 archs=$({
@@ -94,22 +94,20 @@ if xargs -d '\n' grep -l '^GGML_NATIVE:BOOL=ON' <<<"$ggml"; then
     exit 1
 fi
 
-# 3. Bibliothèques CUDA d'exécution, d'après ldd (dépendances indirectes
-# comprises) ; libcuda.so.1 appartient au pilote de la machine.
-ldd "$APPDIR/usr/bin/voxbridge" |
-    awk '$1 ~ /^libcu/ && $1 != "libcuda.so.1" { print $1, $3 }' >"$WORK/cuda-libs.txt"
-while read -r name path; do
-    [[ -f $path ]] || { echo "bibliothèque introuvable : $name" >&2; exit 1; }
-    cp -L "$path" "$APPDIR/usr/lib/$name"
-done <"$WORK/cuda-libs.txt"
-echo "bibliothèques CUDA embarquées : $(cut -d' ' -f1 "$WORK/cuda-libs.txt" | tr '\n' ' ')"
+# 3. Les bibliothèques CUDA que voxbridge télécharge : celles auxquelles ce
+# binaire est lié, d'après ldd (dépendances indirectes comprises), retrouvées
+# chez PyPI. libcuda.so.1 appartient au pilote de la machine.
+ldd "$APPDIR/usr/bin/voxbridge" 9<&- |
+    awk '$1 ~ /^libcu/ && $1 != "libcuda.so.1" { print $3 }' |
+    xargs python3 -I scripts/liste_nvidia.py "$WORK/nvidia"
+cp "$WORK/nvidia/nvidia.txt" "$WORK/nvidia/nvidia-licence.txt" "$APPDIR/usr/share/voxbridge/"
+echo "bibliothèques CUDA à télécharger : $(head -1 "$WORK/nvidia/nvidia.txt")"
 
-# 4. Lanceur, raccourci, icônes, licences (NVIDIA, composants de sherpa-onnx).
+# 4. Lanceur, raccourci, icônes, licences (composants de sherpa-onnx…).
 install -m 755 packaging/AppRun "$APPDIR/AppRun"
 cp packaging/voxbridge.desktop packaging/voxbridge.svg "$APPDIR/"
 cp packaging/icones/voxbridge-256.png "$APPDIR/.DirIcon"
 DOC=$APPDIR/usr/share/doc/voxbridge
-cp /usr/share/doc/nvidia-cuda-toolkit/copyright "$DOC/LICENCE-CUDA.txt"
 cp packaging/LICENCES-TIERS.txt packaging/licences/*.txt "$DOC/"
 # Bibliothèques Rust : les textes que leurs paquets fournissent, pour les
 # fonctions du programme CUDA (celui sans CUDA en lie une partie). La

@@ -111,6 +111,7 @@ pub fn run() -> Result<()> {
             None
         }
     };
+    crate::nvidia::at_launch();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("voxbridge")
@@ -688,6 +689,7 @@ impl VoxApp {
         self.service_dialog(ctx);
         self.service_remove_modal(ctx);
         self.local_delete_modal(ctx);
+        self.nvidia_licence_modal(ctx);
         self.profile_modals(ctx);
         self.replace_modal(ctx);
         self.quit_modal(ctx);

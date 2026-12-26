@@ -159,10 +159,14 @@ pub(in crate::gui) fn relay_search_hint() -> &'static str {
     tr!("chain.search_a_backup")
 }
 
-/// Les seules langues d'Hibiki : du français vers l'anglais. Vrai si
-/// quelque chose a changé.
+/// Les seules langues d'Hibiki : du français vers l'anglais.
+fn hibiki_pair() -> (Lang, Lang) {
+    (Lang::new("fr"), Lang::new("en"))
+}
+
+/// Règle les langues sur celles d'Hibiki. Vrai si quelque chose a changé.
 pub(in crate::gui) fn hibiki_languages(flow: &mut voxbridge_core::config::FlowConfig) -> bool {
-    let (fr, en) = (Lang::new("fr"), Lang::new("en"));
+    let (fr, en) = hibiki_pair();
     let changed = flow.source_lang.as_ref() != Some(&fr) || flow.target_lang != en;
     flow.source_lang = Some(fr);
     flow.target_lang = en;
@@ -510,15 +514,19 @@ impl VoxApp {
         row: RowView,
     ) {
         // Hibiki ne traduit que du français vers l'anglais : le choisir
-        // règle les langues, et la ligne le dit.
+        // règle les langues ; la ligne le dit, et le juge dans celles-là.
         let hibiki_langs = cs.activity == Activity::MyVoice
             && offer.pick.engine == EngineId::Hibiki
             && offer.availability == Availability::Language;
-        let availability = if hibiki_langs {
-            &Availability::Ready
-        } else {
-            &offer.availability
-        };
+        let own = hibiki_langs.then(|| {
+            let (fr, en) = hibiki_pair();
+            let langs = Langs {
+                spoken: vec![fr],
+                target: Some(en),
+            };
+            cs.availability_in(slot, &offer.pick, &langs)
+        });
+        let availability = own.as_ref().unwrap_or(&offer.availability);
         let mut changes: Vec<String> = offer
             .changes
             .iter()

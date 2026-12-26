@@ -1,10 +1,11 @@
 //! Modèles locaux (poids Hibiki, voix, reconnaissance vocale, d3-mini
-//! du tri et son serveur llama.cpp) : présence, Télécharger ou
-//! Supprimer à côté de leur choix. La suppression demande confirmation et
-//! n'est pas proposée pendant que le modèle sert ; la place libérée ne compte
-//! pas les fichiers partagés avec une autre variante (liens physiques).
-//! d3-mini ou llama.cpp d'un autre programme est réutilisé tel quel (rien à
-//! télécharger, jamais supprimé ici).
+//! du tri et son serveur llama.cpp, bibliothèques de NVIDIA) : présence,
+//! Télécharger ou Supprimer à côté de leur choix. La suppression demande
+//! confirmation et n'est pas proposée pendant que le modèle sert ; la place
+//! libérée ne compte pas les fichiers partagés avec une autre variante (liens
+//! physiques).
+//! d3-mini, llama.cpp ou CUDA d'un autre programme est réutilisé tel quel (rien
+//! à télécharger, jamais supprimé ici).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -23,11 +24,13 @@ use super::VoxApp;
 use super::chain::card_trouble;
 use crate::assistant::local_server;
 use crate::i18n::{self, tr};
+use crate::kit::{self, Button};
 use crate::language_names::pocket_language;
-use crate::llama;
+use crate::nvidia::{self, Libraries};
 use crate::subtitles::local_translation as hy_mt3;
+use crate::theme::{pal, regular};
 use crate::weights_dl::{self, DownloadMsg};
-use crate::{flows, local_voice};
+use crate::{flows, gpu, llama, local_voice};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum LocalModel {
@@ -40,6 +43,8 @@ pub(super) enum LocalModel {
     D3Mini,
     /// Serveur de d3-mini et de Hy-MT3.
     LlamaCpp,
+    /// CUDA, pour Hibiki et le suivi des voix sur la carte graphique.
+    NvidiaLibraries,
     /// Traduction des sous-titres sur cette machine.
     HyMt3,
     /// Voix Pocket d'une langue (modèle et voix ; le français est
@@ -102,6 +107,7 @@ impl LocalModel {
             }
             LocalModel::D3Mini => tr!("local_models.d3_mini_model").to_owned(),
             LocalModel::LlamaCpp => tr!("local_models.llama_cpp_server").to_owned(),
+            LocalModel::NvidiaLibraries => nvidia::title(nvidia::version()),
             LocalModel::HyMt3 => tr!("local_models.hy_mt3_translation").to_owned(),
             LocalModel::PocketLanguage(l) => {
                 let lang = pocket_language(l);
@@ -114,11 +120,20 @@ impl LocalModel {
         }
     }
 
+    /// Il a sa place ici : les bibliothèques de NVIDIA ne servent qu'à
+    /// l'AppImage.
+    pub(super) fn offered(self) -> bool {
+        self != LocalModel::NvidiaLibraries || nvidia::libraries() != Libraries::Apart
+    }
+
     /// Modèles à télécharger pour cette pièce (le serveur llama.cpp avec
-    /// son modèle).
+    /// son modèle, les bibliothèques de NVIDIA avec Hibiki).
     pub(super) fn of_part(part: LocalPart) -> Vec<LocalModel> {
         match part {
-            LocalPart::Hibiki(w) => vec![LocalModel::Hibiki(w)],
+            LocalPart::Hibiki(w) => [LocalModel::Hibiki(w), LocalModel::NvidiaLibraries]
+                .into_iter()
+                .filter(|m| m.offered())
+                .collect(),
             LocalPart::Voice(v) => vec![LocalModel::Voice(v)],
             LocalPart::PocketLanguage(code) => Language::from_code(code)
                 .map(LocalModel::PocketLanguage)
@@ -148,6 +163,7 @@ impl LocalModel {
             LocalModel::Asr(AsrModel::Diarizer) => LocalPart::Diarizer,
             // Le serveur sert au même usage que son modèle.
             LocalModel::D3Mini | LocalModel::LlamaCpp => LocalPart::D3Mini,
+            LocalModel::NvidiaLibraries => LocalPart::Hibiki(HibikiWeights::default()),
             LocalModel::HyMt3 => LocalPart::HyMt3,
             LocalModel::PocketLanguage(l) | LocalModel::PocketVoice(l, _) => {
                 usages::pocket_part(&Lang::new(l.code()))
@@ -155,10 +171,16 @@ impl LocalModel {
         }
     }
 
-    /// Usages servis : llama.cpp sert d3-mini et Hy-MT3.
+    /// Usages servis : llama.cpp sert d3-mini et Hy-MT3 ; les bibliothèques de
+    /// NVIDIA, Hibiki et, une fois là, le suivi des voix (qui s'en passe).
     pub(super) fn parts(self) -> Vec<LocalPart> {
         match self {
             LocalModel::LlamaCpp => vec![LocalPart::D3Mini, LocalPart::HyMt3],
+            LocalModel::NvidiaLibraries => HibikiWeights::ALL
+                .map(LocalPart::Hibiki)
+                .into_iter()
+                .chain((nvidia::libraries() != Libraries::Missing).then_some(LocalPart::Diarizer))
+                .collect(),
             other => vec![other.part()],
         }
     }
@@ -176,6 +198,7 @@ impl LocalModel {
             // Copies de voxbridge ; celles d'un autre programme : `foreign`.
             LocalModel::D3Mini => local_server::own_gguf().is_some(),
             LocalModel::LlamaCpp => llama::own_server().is_some(),
+            LocalModel::NvidiaLibraries => nvidia::installed(),
             LocalModel::HyMt3 => hy_mt3::own_gguf().is_some(),
             LocalModel::PocketLanguage(l) => voxbridge_pocket::language_installed(l),
             LocalModel::PocketVoice(l, v) => voxbridge_pocket::installed(l, v).is_some(),
@@ -191,6 +214,7 @@ impl LocalModel {
             LocalModel::Asr(m) => Some(m.sizes()),
             LocalModel::D3Mini => Some(local_server::GGUF_SIZES),
             LocalModel::LlamaCpp => Some(llama::SERVER_SIZES),
+            LocalModel::NvidiaLibraries => nvidia::sizes(),
             LocalModel::HyMt3 => Some(hy_mt3::GGUF_SIZES),
             // La langue : son modèle et la voix par défaut.
             LocalModel::PocketLanguage(l) => {
@@ -235,6 +259,10 @@ impl LocalModel {
     fn unusable(self) -> Option<String> {
         let weights = match self {
             LocalModel::Hibiki(w) => w,
+            // Le suivi des voix tient sur une carte trop petite pour Hibiki.
+            LocalModel::NvidiaLibraries => {
+                return gpu::card_here().and_then(|()| gpu::card_code()).err();
+            }
             _ => HibikiWeights::default(),
         };
         card_trouble(&self.card_engine()?, weights)
@@ -245,7 +273,7 @@ impl LocalModel {
     /// deux suffit.
     fn card_engine(self) -> Option<EngineId> {
         match self {
-            LocalModel::Hibiki(_) => Some(EngineId::Hibiki),
+            LocalModel::Hibiki(_) | LocalModel::NvidiaLibraries => Some(EngineId::Hibiki),
             LocalModel::D3Mini => Some(EngineId::D3Mini),
             LocalModel::LlamaCpp | LocalModel::HyMt3 => Some(EngineId::HyMt3),
             LocalModel::Voice(_)
@@ -271,6 +299,7 @@ impl LocalModel {
             LocalModel::LlamaCpp => Some(crate::i18n::tr!(
                 "local_models.github_official_llama_cpp_b11815_vulkan"
             )),
+            LocalModel::NvidiaLibraries => Some("PyPI, NVIDIA CUDA (NVIDIA EULA)"),
             LocalModel::HyMt3 => Some("Hugging Face, tencent/Hy-MT3-1.8B-GGUF (Apache-2.0)"),
             LocalModel::PocketLanguage(_) | LocalModel::PocketVoice(..) => {
                 Some("Hugging Face, kyutai/pocket-tts-without-voice-cloning (CC-BY 4.0)")
@@ -295,6 +324,7 @@ impl LocalModel {
                     llama::Foreign::None => None,
                 }
             }
+            LocalModel::NvidiaLibraries => nvidia::foreign().map(|p| (p.to_owned(), true)),
             _ => None,
         }
     }
@@ -310,6 +340,7 @@ impl LocalModel {
             LocalModel::LlamaCpp => {
                 llama::own_server_dir().map_or(0, |d| voxbridge_fetch::removable_size(&d))
             }
+            LocalModel::NvidiaLibraries => nvidia::removable_size(),
             LocalModel::HyMt3 => {
                 hy_mt3::own_gguf_dir().map_or(0, |d| voxbridge_fetch::removable_size(&d))
             }
@@ -331,6 +362,7 @@ impl LocalModel {
             LocalModel::LlamaCpp => llama::own_server_dir()
                 .ok_or_else(crate::i18n::no_home)
                 .and_then(|d| voxbridge_fetch::remove_install(&d)),
+            LocalModel::NvidiaLibraries => nvidia::remove(),
             LocalModel::HyMt3 => hy_mt3::own_gguf_dir()
                 .ok_or_else(crate::i18n::no_home)
                 .and_then(|d| voxbridge_fetch::remove_install(&d)),
@@ -358,6 +390,9 @@ impl LocalModel {
             }),
             LocalModel::LlamaCpp => spawn_fetch(tx, cancel, notify, |progress, cancel| {
                 llama::download_server(progress, cancel)
+            }),
+            LocalModel::NvidiaLibraries => spawn_fetch(tx, cancel, notify, |progress, cancel| {
+                nvidia::download(progress, cancel)
             }),
             LocalModel::HyMt3 => spawn_fetch(tx, cancel, notify, |progress, cancel| {
                 hy_mt3::download_gguf(progress, cancel)
@@ -507,45 +542,75 @@ impl Download {
     }
 }
 
+/// La licence des bibliothèques de NVIDIA, dans la fenêtre qui la fait
+/// accepter : dite, ou affichée en entier. Illisible, elle ne s'accepte pas.
+enum Licence {
+    Named,
+    Read(Result<String, String>),
+}
+
+/// Ce que voxbridge a d'un modèle sur le disque.
+struct OnDisk {
+    /// Complet.
+    present: bool,
+    size: u64,
+    old: Option<nvidia::Old>,
+}
+
 #[derive(Default)]
 pub(super) struct LocalModels {
     downloads: HashMap<LocalModel, Download>,
     /// Présence et place libérable, relues après un téléchargement ou une
     /// suppression.
-    status: HashMap<LocalModel, (bool, u64)>,
+    status: HashMap<LocalModel, OnDisk>,
     errors: HashMap<LocalModel, String>,
     /// « supprimés : 1,5 Go libérés ».
     notices: HashMap<LocalModel, String>,
     /// Modèle dont la suppression attend confirmation.
     confirm: Option<LocalModel>,
+    /// La licence de NVIDIA attend d'être acceptée, avant le téléchargement.
+    licence: Option<Licence>,
     /// Téléchargements finis et suppressions depuis le lancement.
     changes: u64,
 }
 
 impl LocalModels {
-    fn status(&mut self, model: LocalModel) -> (bool, u64) {
-        *self
-            .status
-            .entry(model)
-            .or_insert_with(|| (model.present(), model.removable()))
+    fn status(&mut self, model: LocalModel) -> &OnDisk {
+        self.status.entry(model).or_insert_with(|| OnDisk {
+            present: model.present(),
+            size: model.removable(),
+            old: (model == LocalModel::NvidiaLibraries)
+                .then(nvidia::old)
+                .flatten(),
+        })
     }
 
     pub(super) fn present(&mut self, model: LocalModel) -> bool {
-        self.status(model).0
+        self.status(model).present
     }
 
-    /// Place libérée en le supprimant.
+    /// Place libérée en le supprimant, ancienne version comprise.
     pub(super) fn removable(&mut self, model: LocalModel) -> u64 {
-        self.status(model).1
+        let status = self.status(model);
+        status.size + status.old.as_ref().map_or(0, |old| old.size)
     }
 
     /// Octets d'un téléchargement commencé d'un modèle absent : à reprendre
     /// ou à supprimer.
     pub(super) fn leftover(&mut self, model: LocalModel) -> u64 {
         match self.status(model) {
-            (false, size) => size,
+            OnDisk {
+                present: false,
+                size,
+                ..
+            } => *size,
             _ => 0,
         }
+    }
+
+    /// Une ancienne version, que son téléchargement remplacerait.
+    pub(super) fn old(&mut self, model: LocalModel) -> Option<nvidia::Old> {
+        self.status(model).old.clone()
     }
 
     /// Octets que les téléchargements en cours ont encore à écrire.
@@ -641,7 +706,7 @@ impl VoxApp {
     /// Change avec ce qu'on sait de la machine : modèles là ou non, carte et
     /// serveurs vus.
     pub(super) fn machine_facts(&self) -> (u64, u64) {
-        let checked = crate::gpu::facts();
+        let checked = gpu::facts();
         (self.local_models.changes, checked)
     }
 
@@ -655,7 +720,7 @@ impl VoxApp {
 
     /// Modèle présent (celui de voxbridge, ou d'un autre programme réutilisé).
     pub(super) fn local_model_present(&mut self, model: LocalModel) -> bool {
-        model.foreign().is_some() || self.local_models.status(model).0
+        model.foreign().is_some() || self.local_models.present(model)
     }
 
     /// Modèles de ces pièces qui ne sont pas sur cet ordinateur, sans doublon.
@@ -746,7 +811,7 @@ impl VoxApp {
         match model {
             // Le flux tourne avec les poids choisis à son démarrage : aucune
             // variante n'est supprimée pendant qu'Hibiki traduit.
-            LocalModel::Hibiki(_) => (self.outgoing.running()
+            LocalModel::Hibiki(_) | LocalModel::NvidiaLibraries => (self.outgoing.running()
                 && self.flow_engine(Side::Outgoing) == EngineKind::Hibiki)
                 .then_some(crate::i18n::tr!(
                     "local_models.hibiki_is_translating_right_now_stop"
@@ -821,10 +886,8 @@ impl VoxApp {
                 continue;
             }
             // Un téléchargement repris a déjà une part de ses octets.
-            let left = state
-                .missing_bytes()
-                .saturating_sub(self.local_models.leftover(model))
-                + model.unpacked();
+            let started = self.local_models.leftover(model);
+            let left = state.missing_bytes().saturating_sub(started) + model.unpacked();
             match reserve(&mut coming, left, |all| {
                 voxbridge_fetch::check_space(&cache, all)
             }) {
@@ -837,6 +900,70 @@ impl VoxApp {
     }
 
     pub(super) fn start_local_download(&mut self, model: LocalModel, ctx: &egui::Context) {
+        if model == LocalModel::NvidiaLibraries {
+            self.local_models.licence = Some(Licence::Named);
+        } else {
+            self.begin_download(model, ctx);
+        }
+    }
+
+    /// Avant de télécharger les bibliothèques de NVIDIA : leur licence.
+    pub(super) fn nvidia_licence_modal(&mut self, ctx: &egui::Context) {
+        let Some(mut licence) = self.local_models.licence.take() else {
+            return;
+        };
+        let old = self.local_models.old(LocalModel::NvidiaLibraries);
+        let readable = !matches!(licence, Licence::Read(Err(_)));
+        let version = nvidia::version();
+        let ((accept, cancel), closed) = kit::modal(
+            ctx,
+            "licence-nvidia",
+            460.0,
+            &tr!("nvidia.download_them"),
+            |ui| {
+                kit::modal_text(ui, tr!("nvidia.under_their_own_licence"), false);
+                let (download, disk) = nvidia::sizes().unwrap_or_default();
+                let (download, disk) = (i18n::size(download), i18n::size(disk));
+                kit::modal_text(ui, &tr!("nvidia.sizes_and_next_launch"), true);
+                if let Some(nvidia::Old { version: old, .. }) = &old {
+                    kit::modal_text(ui, &tr!("nvidia.the_old_one_goes"), true);
+                }
+                ui.add_space(4.0);
+                match &licence {
+                    Licence::Named => {
+                        let read = tr!("nvidia.read_the_licence");
+                        if kit::button(ui, "", read, Button::Quiet, true).clicked() {
+                            licence = Licence::Read(nvidia::licence());
+                        }
+                    }
+                    Licence::Read(Err(e)) => kit::callout(ui, pal().warn, e),
+                    Licence::Read(Ok(text)) => {
+                        egui::ScrollArea::vertical()
+                            .max_height(300.0)
+                            .show(ui, |ui| {
+                                let text = egui::RichText::new(text.as_str()).font(regular(12.0));
+                                ui.add(egui::Label::new(text.color(pal().sub)).wrap());
+                            });
+                    }
+                }
+            },
+            |ui| {
+                let accept = tr!("nvidia.accept_and_download");
+                let accept = kit::button(ui, "", accept, Button::Confirm, readable).clicked();
+                let cancel =
+                    kit::button(ui, "", tr!("common.cancel"), Button::Quiet, true).clicked();
+                (accept, cancel)
+            },
+        );
+        if accept {
+            self.begin_download(LocalModel::NvidiaLibraries, ctx);
+        }
+        if !(accept || cancel || closed) {
+            self.local_models.licence = Some(licence);
+        }
+    }
+
+    fn begin_download(&mut self, model: LocalModel, ctx: &egui::Context) {
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let ctx = ctx.clone();
@@ -859,7 +986,13 @@ impl VoxApp {
         let Some(model) = self.local_models.confirm else {
             return;
         };
-        let (present, removable) = self.local_models.status(model);
+        let present = self.local_models.present(model);
+        let removable = self.local_models.removable(model);
+        let started = self.local_models.leftover(model) > 0;
+        let old = self
+            .local_models
+            .old(model)
+            .filter(|_| !present && !started);
         // Variantes de Hibiki : fichiers communs. Une langue Pocket n'en a pas
         // (une voix plus légère qu'Estelle la rend seulement plus petite).
         let shared = present
@@ -874,7 +1007,10 @@ impl VoxApp {
             },
             _ => None,
         };
-        let title = model.title();
+        let title = match &old {
+            Some(old) => nvidia::title(&old.version),
+            None => model.title(),
+        };
         let freed = crate::i18n::size(removable);
         let uses = self.uses();
         // Un téléchargement commencé ne sert à aucune page.
@@ -893,6 +1029,7 @@ impl VoxApp {
             |ui| {
                 crate::kit::modal_text(ui, &tr!("local_models.will_be_freed_on_disk"), false);
                 let after = match (&foreign, &again) {
+                    _ if old.is_some() => String::new(),
                     _ if !present => {
                         tr!("local_models.the_next_download_will_start_over").to_owned()
                     }
@@ -915,6 +1052,12 @@ impl VoxApp {
                     && foreign.is_none()
                 {
                     crate::kit::modal_warning(ui, also);
+                }
+                if present
+                    && model == LocalModel::NvidiaLibraries
+                    && nvidia::libraries() == Libraries::InUse
+                {
+                    crate::kit::modal_text(ui, tr!("nvidia.freed_when_it_closes"), true);
                 }
                 if shared {
                     crate::kit::modal_text(

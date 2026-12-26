@@ -8,7 +8,7 @@ use voxbridge_core::offers::State;
 use voxbridge_core::usages::{self, LocalPart, Reach, Sink};
 use voxbridge_core::validate::{Issue, Severity};
 
-use super::{ChainState, Need, state_text};
+use super::{ChainState, Need, next_launch, state_text};
 use crate::gui::keys::Trouble;
 use crate::gui::local_models::{self, Fetch, LocalModel};
 use crate::gui::{Page, VoxApp};
@@ -261,6 +261,17 @@ impl VoxApp {
             }
             Availability::Language => {
                 Badge::new(icons::WARNING, tr!("chain.language_not_supported"), p.warn)
+            }
+            // Hibiki est seul à y demander la carte.
+            Availability::Gpu
+                if slot == Slot::Interpret
+                    && next_launch(&EngineId::Hibiki, self.cfg.hibiki.weights) =>
+            {
+                Badge::new(
+                    icons::ARROWS_CLOCKWISE,
+                    tr!("chain.at_the_next_launch"),
+                    p.warn,
+                )
             }
             Availability::Gpu => Badge::new(icons::WARNING, tr!("chain.cant_run_here"), p.warn),
             Availability::Reserved => {

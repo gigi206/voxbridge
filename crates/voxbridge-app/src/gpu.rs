@@ -13,6 +13,7 @@ use voxbridge_paths::programs;
 use voxbridge_sherpa::diarize::Compute;
 
 use crate::i18n::tr;
+use crate::nvidia::{self, Libraries};
 use crate::process::{from_root, output_within};
 
 /// Réponse de `nvidia-smi` attendue au plus (quelques secondes au premier
@@ -64,6 +65,11 @@ fn total_memory() -> Option<Result<u64, String>> {
     asked(&TOTAL, || vram("memory.total"))
 }
 
+/// Une carte NVIDIA est là. Tant qu'elle n'est pas lue, rien n'est refusé.
+pub fn card_here() -> Result<(), String> {
+    total_memory().unwrap_or(Ok(0)).map(|_| ())
+}
+
 /// Une carte NVIDIA a au moins `needed` Mio de mémoire en tout. Tant qu'elle
 /// n'est pas lue, rien n'est refusé : le lancement vérifie la mémoire libre.
 pub fn card_fits_for(needed: u64) -> Result<(), String> {
@@ -79,13 +85,13 @@ pub fn card_fits_for(needed: u64) -> Result<(), String> {
     }
 }
 
-/// Génération pour laquelle le code de ce programme destiné à la carte est
-/// compilé (mise.toml) ; rien sans CUDA.
-const BUILT_FOR: Option<&str> = if cfg!(feature = "cuda") {
+/// Génération pour laquelle le code destiné à la carte est compilé
+/// (mise.toml), dans ce programme ou dans celui avec CUDA de la même
+/// AppImage ; rien sans CUDA.
+fn built_for() -> Option<&'static str> {
     option_env!("CUDA_COMPUTE_CAP")
-} else {
-    None
-};
+        .filter(|_| cfg!(feature = "cuda") || nvidia::libraries() != Libraries::Apart)
+}
 
 static GENERATION: OnceLock<Mutex<Asked<(u32, u32)>>> = OnceLock::new();
 
@@ -103,10 +109,8 @@ fn code_fits(built: Option<&str>, card: Option<Result<(u32, u32), String>>) -> R
 
 /// La carte peut exécuter le code de ce programme, sans attendre.
 pub fn card_code() -> Result<(), String> {
-    code_fits(
-        BUILT_FOR,
-        BUILT_FOR.and_then(|_| asked(&GENERATION, generation)),
-    )
+    let built = built_for();
+    code_fits(built, built.and_then(|_| asked(&GENERATION, generation)))
 }
 
 /// Comme [`card_code`], en attendant `nvidia-smi` au besoin (jamais dans le fil
@@ -116,10 +120,8 @@ pub fn card_code_now() -> Result<(), String> {
         let read = GENERATION.get()?.locked().read.clone()?;
         read.1.ok()
     };
-    code_fits(
-        BUILT_FOR,
-        BUILT_FOR.map(|_| known().map_or_else(generation, Ok)),
-    )
+    let built = built_for();
+    code_fits(built, built.map(|_| known().map_or_else(generation, Ok)))
 }
 
 /// Où calculer le suivi des voix ; `wanted` : la carte graphique est demandée.

@@ -3,9 +3,8 @@ Composants tiers des binaires voxbridge
 
 À côté de ce fichier : LICENCES-RUST.txt (bibliothèques Rust, avec le code C et
 les polices qu'elles embarquent), COPYRIGHT-RUST.html (bibliothèque standard de
-Rust), LICENCE-CUDA.txt (bibliothèques NVIDIA), et les textes GPL-3.0.txt,
-LGPL-3.0.txt, LGPL-2.1.txt, Apache-2.0.txt et MIT.txt. Ci-dessous, ce que ces
-listes ne disent pas.
+Rust), et les textes GPL-3.0.txt, LGPL-3.0.txt, LGPL-2.1.txt, Apache-2.0.txt et
+MIT.txt. Ci-dessous, ce que ces listes ne disent pas.
 
 Voix locale siwis et reconnaissance vocale : sherpa-onnx v1.13.8, bibliothèque statique
 https://github.com/k2-fsa/sherpa-onnx/releases/tag/v1.13.8
@@ -103,4 +102,7 @@ Téléchargés à la demande, absents de l'AppImage :
   - llama.cpp b11815, version Vulkan officielle (ggml-org) : MIT
     https://github.com/ggml-org/llama.cpp
 
-Bibliothèques CUDA d'exécution : voir LICENCE-CUDA.txt.
+Bibliothèques CUDA d'exécution (NVIDIA) : absentes d'ici. voxbridge les télécharge
+depuis PyPI (paquets nvidia-cublas, nvidia-curand et nvidia-cuda-runtime), une
+fois acceptée leur licence : usr/share/voxbridge/nvidia-licence.txt.
+https://docs.nvidia.com/cuda/eula/index.html

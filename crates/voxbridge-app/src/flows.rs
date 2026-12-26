@@ -24,6 +24,7 @@ use voxbridge_gemini::reconnect::ReconnectConfig;
 
 use crate::flow_text::{Arrival, Covered, FlowText};
 use crate::i18n::stopped_unexpectedly;
+use crate::nvidia::{self, Libraries};
 use crate::screen::{ScreenHold, ScreenSwitch, Shown};
 use crate::seance::Access;
 use crate::subtitles::Source;
@@ -559,12 +560,22 @@ pub fn hibiki_weights_present(weights: HibikiWeights) -> bool {
 
 /// Hibiki peut tourner ici : version CUDA (il ne tient pas le direct sur le
 /// processeur) et carte assez grande ; sinon la raison, rien à télécharger.
+/// Les bibliothèques de NVIDIA à télécharger ne l'empêchent pas : elles
+/// viennent avec ses poids. Là toutes les deux, il attend la relance.
 pub fn hibiki_fits(weights: HibikiWeights) -> Result<(), String> {
-    if !cfg!(feature = "cuda") {
+    let libraries = nvidia::libraries();
+    if !cfg!(feature = "cuda") && libraries == Libraries::Apart {
         return Err(crate::i18n::tr!("flows.hibiki_needs_cuda").to_owned());
     }
     crate::gpu::card_code()?;
-    crate::gpu::card_fits_for(weights.vram_needed_mib())
+    crate::gpu::card_fits_for(weights.vram_needed_mib())?;
+    let waits = match libraries {
+        Libraries::Apart | Libraries::InUse | Libraries::Missing => false,
+        Libraries::NextLaunch => hibiki_weights_present(weights),
+        Libraries::Unusable => true,
+    };
+    let why = nvidia::trouble().filter(|_| waits);
+    why.map_or(Ok(()), |why| Err(why.to_owned()))
 }
 
 #[cfg(feature = "hibiki")]
@@ -574,6 +585,9 @@ fn hibiki_engine(cfg: &AppConfig) -> Result<Box<dyn TranslationEngine>> {
 
     // Au terminal, rien n'a encore regardé la carte.
     crate::gpu::card_code_now().map_err(anyhow::Error::msg)?;
+    if let Some(why) = nvidia::trouble() {
+        bail!("{why}");
+    }
     let dir = voxbridge_hibiki::weights::local_dir(cfg.hibiki.weights)
         .context(crate::i18n::tr!("flows.hibiki_weights_missing"))?;
     Ok(Box::new(HibikiEngine {

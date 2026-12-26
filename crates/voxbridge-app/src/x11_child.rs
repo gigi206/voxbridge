@@ -1,9 +1,9 @@
 //! Fenêtres d'appoint en X11 par XWayland (bulle de dictée, sous-titres en
-//! superposition) : ce même programme relancé par `/proc/self/exe` avec une
-//! sous-commande (la bonne variante dans l'AppImage ; marche encore si le
-//! binaire a été remplacé depuis le lancement), sans `WAYLAND_DISPLAY` (winit
-//! choisit alors X11). Ordres en lignes de texte sur son entrée standard ; il
-//! s'arrête quand elle se ferme.
+//! superposition) : ce même programme relancé par `/proc/self/exe` (marche
+//! encore si le binaire a été remplacé depuis le lancement), ou celui sans CUDA
+//! de la même AppImage, avec une sous-commande et sans `WAYLAND_DISPLAY`
+//! (winit choisit alors X11). Ordres en lignes de texte sur son entrée
+//! standard ; il s'arrête quand elle se ferme.
 
 use std::io::{BufRead as _, Write as _};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -45,7 +45,7 @@ impl X11Child {
             return Err(crate::i18n::tr!("x11_child.no_x11_display_xwayland_for"));
         }
         let language = crate::i18n::ui();
-        let mut child = Command::new("/proc/self/exe")
+        let mut child = Command::new(crate::nvidia::window_program())
             .arg(subcommand)
             .env_remove("WAYLAND_DISPLAY")
             .env(voxbridge_core::i18n::CHILD_ENV, language.tag())

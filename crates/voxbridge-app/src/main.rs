@@ -31,6 +31,7 @@ mod llama;
 mod local_voice;
 mod logout;
 mod monitor;
+mod nvidia;
 mod outgoing;
 mod overlay;
 mod process;

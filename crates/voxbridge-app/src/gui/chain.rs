@@ -34,6 +34,7 @@ use super::local_models::LocalModel;
 use crate::i18n::tr;
 use crate::icons;
 use crate::kit::{self, Badge, Button};
+use crate::nvidia::{self, Libraries};
 use crate::theme::{pal, regular, semibold};
 
 /// Ce qu'une page à chaîne garde d'une image à l'autre.
@@ -120,9 +121,14 @@ impl ChainState {
 
     /// Ce que vaut `pick` à la place de `slot`, ici et maintenant.
     pub(super) fn availability(&self, slot: Slot, pick: &Pick) -> Availability {
+        self.availability_in(slot, pick, &self.langs)
+    }
+
+    /// Ce que vaudrait `pick` à la place de `slot`, dans ces langues.
+    fn availability_in(&self, slot: Slot, pick: &Pick, langs: &Langs) -> Availability {
         let step = catalog::Step::new(slot, pick.clone());
         self.world
-            .with(|cx| catalog::check_chain(self.activity, &[step], &self.langs, cx))
+            .with(|cx| catalog::check_chain(self.activity, &[step], langs, cx))
             .pop()
             .unwrap_or(Availability::Unknown)
     }
@@ -272,6 +278,13 @@ pub(super) fn card_trouble(engine: &EngineId, hibiki: HibikiWeights) -> Option<S
         CardNeed::Hibiki => crate::flows::hibiki_fits(hibiki).err(),
         CardNeed::Llama(mib) => crate::gpu::card_fits_for(mib).err(),
     }
+}
+
+/// Ce moteur n'attend plus que le prochain lancement, qui aura les
+/// bibliothèques de NVIDIA.
+fn next_launch(engine: &EngineId, hibiki: HibikiWeights) -> bool {
+    nvidia::libraries() == Libraries::NextLaunch
+        && card_trouble(engine, hibiki).as_deref() == nvidia::trouble()
 }
 
 /// Nom d'une étape.
