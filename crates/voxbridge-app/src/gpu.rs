@@ -163,6 +163,7 @@ pub fn hibiki_driver() -> Result<(), String> {
 
 /// Comme [`hibiki_driver`], en attendant `nvidia-smi` au besoin (jamais dans le
 /// fil de la fenêtre).
+#[cfg(feature = "hibiki")]
 pub fn hibiki_driver_now() -> Result<(), String> {
     let built = built_with();
     driver_fits(built, built.map(|_| waited(&DRIVER, driver)))
