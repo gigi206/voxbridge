@@ -13,7 +13,7 @@
 # Usage : mise run appimage
 # CARGO_TARGET_DIR (chemin absolu) : compiler ailleurs que dans target/ ;
 # VOXBRIDGE_APPIMAGE_OUT : nom de l'AppImage produite ;
-# VOXBRIDGE_VERSION : version affichée, sinon celle de Cargo.toml et le commit.
+# VOXBRIDGE_VERSION : version affichée, sinon celle de scripts/version.sh.
 # Un tag « v<version> » poussé sur GitHub la construit et la publie
 # (.github/workflows/appimage.yml).
 set -euo pipefail
@@ -30,8 +30,8 @@ WORK=$TARGET/appimage
 APPDIR=$WORK/AppDir
 OUT=${VOXBRIDGE_APPIMAGE_OUT:-dist/voxbridge-x86_64.AppImage}
 
-version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
-export VOXBRIDGE_VERSION=${VOXBRIDGE_VERSION:-"$version ($(git describe --always --dirty --exclude '*'))"}
+VOXBRIDGE_VERSION=${VOXBRIDGE_VERSION:-$(scripts/version.sh)}
+export VOXBRIDGE_VERSION
 echo "version : $VOXBRIDGE_VERSION"
 
 # Sans elle, la compilation de sherpa-onnx-sys la téléchargerait sur GitHub.

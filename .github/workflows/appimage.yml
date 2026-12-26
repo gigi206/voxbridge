@@ -1,10 +1,12 @@
 # Un tag « v<version> », la version de Cargo.toml, construit l'AppImage et la
-# publie. Le dépôt est privé : la publication l'est aussi.
+# publie. Le dépôt est privé : la publication l'est aussi. Lancé à la main sur
+# une branche, il construit et contrôle, sans rien publier.
 name: AppImage
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions: {}
 
@@ -20,25 +22,25 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Comparer le tag à la version de Cargo.toml
+      - name: Lire la version, à laquelle le tag doit correspondre
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
-          if [[ $GITHUB_REF_NAME != "v$version" ]]; then
-            echo "::error::le tag $GITHUB_REF_NAME ne correspond pas à la version $version de Cargo.toml"
-            exit 1
-          fi
+          version=$(scripts/version.sh "$TAG")
           {
             echo "VOXBRIDGE_VERSION=$version"
-            echo "VOXBRIDGE_APPIMAGE_OUT=dist/voxbridge-$version-x86_64.AppImage"
+            echo "VOXBRIDGE_APPIMAGE_OUT=dist/voxbridge-${version%% *}-x86_64.AppImage"
           } >>"$GITHUB_ENV"
 
+      # 14 Go annoncés, il en faut près de 13 : Android, inutile ici, en rend.
       - name: Installer les paquets nécessaires
         run: |
+          sudo rm -rf /usr/local/lib/android
           sudo apt-get update
           sudo apt-get install --yes --no-install-recommends \
             g++-13 libpipewire-0.3-dev libspa-0.2-dev nvidia-cuda-toolkit \
             pkg-config squashfs-tools
-          sudo apt-get clean # 2 Go, sur un disque compté
+          sudo apt-get clean
           df -h /
 
       # Rust et libclang : ceux de mise.toml. Pas de cache : celui d'un tag ne
@@ -63,6 +65,7 @@ jobs:
           [[ $shown == "voxbridge $VOXBRIDGE_VERSION" ]]
 
       - name: Publier
+        if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
