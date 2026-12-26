@@ -116,17 +116,17 @@ nl|130 km/u en 130 km/h. → Honderddertig kilometer per uur en honderddertig ki
 nl|Versie 2.0.1. → Versie twee punt nul punt een.
 nl|31 januari 1990. → Eenendertig januari negentienhonderdnegentig.
 nl|1.500 mensen, 8% meer. → Duizend vijfhonderd mensen, acht procent meer.
-en|It started in 2020.Then it grew. → It started in 2020. Then it grew.
+en|It started in 2020.Then it grew. → It started in twenty twenty. Then it grew.
 en|One.Two and U.S. Army. → One. Two and U.S. Army.
-en|2/3 of voters, 1/3 cup, 1/2 cup, 2 1/2 cups. → Two thirds of voters, one third cup, one half cup, 2 and a half cups.
-en|In Q3/4 we grew. → In Q3 4 we grew.
-en|On 2/3 we meet, on 1/2/2020 too. → On 2 3 we meet, on 1 2 2020 too.
-en|A 50 m² flat, 130 km/h, 5 km², 3 m³. → A 50 square meters flat, 130 kilometers per hour, 5 square kilometers, 3 cubic meters.
-en|He weighs 80 kg and ran 5 km. → He weighs 80 kilograms and ran 5 kilometers.
-en|Version 2.0.1 at 192.168.1.100. → Version 2.0.1 at 192.168.1.100.
-en|It costs $12.50 or €12.50. → It costs $12.50 or 12.50 euros.
-en|At 3:30 pm, 25% more. → At 3:30 pm, 25% more.
-en|1,500 people in 1998. → 1,500 people in 1998.
+en|2/3 of voters, 1/3 cup, 1/2 cup, 2 1/2 cups. → Two thirds of voters, one third cup, one half cup, two and a half cups.
+en|In Q3/4 we grew. → In Q three four we grew.
+en|On 2/3 we meet, on 1/2/2020 too. → On two three we meet, on one two twenty twenty too.
+en|A 50 m² flat, 130 km/h, 5 km², 3 m³. → A fifty square meters flat, one hundred thirty kilometers per hour, five square kilometers, three cubic meters.
+en|He weighs 80 kg and ran 5 km. → He weighs eighty kilograms and ran five kilometers.
+en|Version 2.0.1 at 192.168.1.100. → Version two point zero point one at one hundred ninety-two point one hundred sixty-eight point one point one hundred.
+en|It costs $12.50 or €12.50. → It costs twelve dollars and fifty cents or twelve euros and fifty cents.
+en|At 3:30 pm, 25% more. → At three thirty p.m., twenty-five percent more.
+en|1,500 people in 1998. → One thousand five hundred people in nineteen ninety-eight.
 fr|Du 1/3 au 3/4, le 24/12 et au 3/4 vide. → Du premier mars au trois avril, le vingt-quatre décembre et aux trois quarts vide.
 fr|Il a fait 1h00m30s, puis 2 h 05 min 20 s, soit 1 h 45 min. → Il a fait une heure trente secondes, puis deux heures cinq minutes vingt secondes, soit une heure quarante-cinq.
 fr|Le 14/07/89, le 12/03/05 et le 01/01/2000. → Le quatorze juillet quatre-vingt-neuf, le douze mars deux mille cinq et le premier janvier deux mille.
@@ -160,9 +160,9 @@ pt|1 pessoa, 1 km, 21 kg, 2 h. → Uma pessoa, um quilômetro, vinte e um quilos
 pt|Em 25/12, dia 1/2. → Em vinte e cinco de dezembro, dia primeiro de fevereiro.
 nl|Om 14u30, 5 u, 1 min. → Om veertien uur dertig, vijf uur, een minuut.
 nl|3 mld. euro, 1,50 euro. → Drie miljard euro, een euro vijftig.
-en|1 km, 1 kg, 1 m², 3 km/h, £50/m², $30/kg. → 1 kilometer, 1 kilogram, 1 square meter, 3 kilometers per hour, 50 pounds per square meter, $30 per kilogram.
-en|2 1/3 cups, by 2/3, on 1/2. → 2 and a third cups, by two thirds, on 1 2.
-en|A 5-km run, 5 mm rain, 5 m. → A 5-km run, 5 millimeters rain, 5 m.
+en|1 km, 1 kg, 1 m², 3 km/h, £50/m², $30/kg. → One kilometer, one kilogram, one square meter, three kilometers per hour, fifty pounds per square meter, thirty dollars per kilogram.
+en|2 1/3 cups, by 2/3, on 1/2. → Two and a third cups, by two thirds, on one two.
+en|A 5-km run, 5 mm rain, 5 m. → A five-km run, five millimeters rain, five m.
 fr|Il coûte 12,50 euros ou 3,05 dollars, soit 12 euros. → Il coûte douze euros cinquante ou trois dollars cinq, soit douze euros.
 de|12,50 Euro, 1,05 Dollar, 12 Euro, 1.248,50 Euro. → Zwölf Euro fünfzig, ein Dollar fünf, zwölf Euro, eintausendzweihundertachtundvierzig Euro fünfzig.
 es|12,50 euros, 1,50 euros, 3,25 dólares. → Doce euros con cincuenta, un euro con cincuenta, tres dólares con veinticinco.
@@ -200,10 +200,10 @@ fr|3,25 dollars américains, 3,25 dollars. → Trois virgule vingt-cinq dollars 
 fr|1.000.000,00 € et 1 000 000 €. → Un million d'euros et un million d'euros.
 fr|Voir la section 2.B pour la suite. → Voir la section deux B pour la suite.
 en|Based on 3/4 of the responses. → Based on three quarters of the responses.
-en|Meet on 2/3, on 1/2 of the land. → Meet on 2 3, on one half of the land.
-en|See Section 2.B for details. → See Section 2 B for details.
-en|1/2 kg and 3/4 km, 2 kg. → One half kilogram and three quarters of a kilometer, 2 kilograms.
-en|He left in 2020.I think so. → He left in 2020. I think so.
+en|Meet on 2/3, on 1/2 of the land. → Meet on two three, on one half of the land.
+en|See Section 2.B for details. → See Section two B for details.
+en|1/2 kg and 3/4 km, 2 kg. → One half kilogram and three quarters of a kilometer, two kilograms.
+en|He left in 2020.I think so. → He left in twenty twenty. I think so.
 nl|17 mln. Nederlanders wonen hier. → Zeventien miljoen Nederlanders wonen hier.
 nl|130 km/uur en 1,50 pond kaas. → Honderddertig kilometer per uur en een komma vijf nul pond kaas.
 nl|2 u 30 min. → Twee uur dertig minuten.
@@ -238,9 +238,9 @@ fr|Au 1/3 de la course, le 3/4 du temps, le 1/3 à 10h. → Au tiers de la cours
 fr|Il a couru 1h05m, puis 1 h 00 m 30 s, puis 2h10m5s. → Il a couru une heure cinq minutes, puis une heure trente secondes, puis deux heures dix minutes cinq secondes.
 fr|3/4 l d'eau et 1/2 kg de sucre. → Trois quarts de litre d'eau et un demi kilo de sucre.
 fr|1.000.000,50 € et 2 000 000,00 €. → Un million d'euros cinquante et deux millions d'euros.
-en|2 1/2 kg, 1/3 km, 6 l/100 km. → 2 and a half kilograms, one third of a kilometer, 6 liters per 100 kilometers.
-en|He is 20.I know. Chapter 3.A here. 2020.A man. → He is 20. I know. Chapter 3 A here. 2020. A man.
-en|On 1/2/2020 we met. → On 1 2 2020 we met.
+en|2 1/2 kg, 1/3 km, 6 l/100 km. → Two and a half kilograms, one third of a kilometer, six liters per one hundred kilometers.
+en|He is 20.I know. Chapter 3.A here. 2020.A man. → He is twenty. I know. Chapter three A here. twenty twenty. A man.
+en|On 1/2/2020 we met. → On one two twenty twenty we met.
 nl|5 mln. euro, 5 mln. Euro, 3 mld. In 2020. → Vijf miljoen euro, vijf miljoen Euro, drie miljard. In tweeduizend twintig.
 nl|14u30 en 14 u 30, 1/2 l, 3/4 l. → Veertien uur dertig en veertien uur dertig, een half liter, drie kwart liter.
 it|Il 1/3 dalle 10 alle 18. → Il primo marzo dalle dieci alle diciotto.
@@ -254,7 +254,7 @@ it|1/2 ora, 1/2 h, 3/4 d'ora. → Mezza ora, mezza ora, tre quarti d'ora.
 de|1/2 Stunde, 2 1/2 Stunden, 1/2 Liter. → Eine halbe Stunde, zwei einhalb Stunden, ein halb Liter.
 de|Weihnachten 24.12. bis 26.12. zu. → Weihnachten vierundzwanzigsten Dezember bis sechsundzwanzigsten Dezember zu.
 fr|Ajoutez un 1/2 litre, une 1/2 heure, un 1/2 kg, un ½ citron. → Ajoutez un demi litre, une demi heure, un demi kilo, un demi citron.
-en|On 2/3 office hours start, on 3/4 inches, on 1/3 miles. → On 2 3 office hours start, on three quarters inches, on one third miles.
+en|On 2/3 office hours start, on 3/4 inches, on 1/3 miles. → On two three office hours start, on three quarters inches, on one third miles.
 fr|Il en reste 12.C'est peu, voir 12.C. → Il en reste douze. C'est peu, voir douze C.
 de|Es dauert 2 h 30 Minuten. → Es dauert zwei Stunden dreißig Minuten.
 de|Am 1. Tag 20 km, am 2. Tag 30 km. → Am ersten Tag zwanzig Kilometer, am zweiten Tag dreißig Kilometer.
@@ -316,12 +316,12 @@ fr|p. 12, art. 3, chap. IV, fig. 2, vol. 2, 12 bd. Voltaire, 3 av. Foch, env. 20
 fr|C'est de l'art. Ensuite, 5 min. de pause. Il part 5 min. Puis revient. → C'est de l'art. Ensuite, cinq minutes de pause. Il part cinq minutes. Puis revient.
 fr|Rendez-vous le 12 janv. ou le 3 sept. prochain, p. ex. le matin. → Rendez-vous le douze janvier ou le trois septembre prochain, par exemple le matin.
 fr|Il mesure 3 m. Le 4x4 et 3 x 4. → Il mesure trois mètres. Le quatre quatre et trois fois quatre.
-en|± 5 %, ≈ 3 km, < 5 €, > 10%, ≤ 3, ≥ 4, § 12, ~5 dollars, ~$5. → Plus or minus 5 %, about 3 kilometers, less than 5 euros, greater than 10%, at most 3, at least 4, section 12, about 5 dollars, about $5.
-en|3 × 4 = 12, 1920x1080, 12 ÷ 3, x = 5. → 3 times 4 equals 12, 1920 by 1080, 12 divided by 3, x equals 5.
-en|See p. 12 and No. 5 of the book, vol. 2. No. 5 people came. → See page 12 and number 5 of the book, volume 2. No. 5 people came.
-en|It weighs 3 kg and 5 l, runs 45 min and 30 s, the 90s, 5 h's. → It weighs 3 kilograms and 5 liters, runs 45 minutes and 30 seconds, the 90s, 5 h's.
-en|He ran 3/5 of the race and 1/8 of a mile. → He ran 3 fifths of the race and one eighth of a mile.
-en|10⁶ people and H₂O, 10^-3. → 10 to the power of 6 people and H2O, 10 to the power of minus 3.
+en|± 5 %, ≈ 3 km, < 5 €, > 10%, ≤ 3, ≥ 4, § 12, ~5 dollars, ~$5. → Plus or minus five percent, about three kilometers, less than five euros, greater than ten percent, at most three, at least four, section twelve, about five dollars, about five dollars.
+en|3 × 4 = 12, 1920x1080, 12 ÷ 3, x = 5. → Three times four equals twelve, nineteen twenty by ten eighty, twelve divided by three, x equals five.
+en|See p. 12 and No. 5 of the book, vol. 2. No. 5 people came. → See page twelve and number five of the book, volume two. No. five people came.
+en|It weighs 3 kg and 5 l, runs 45 min and 30 s, the 90s, 5 h's. → It weighs three kilograms and five liters, runs forty-five minutes and thirty seconds, the nineties, five h's.
+en|He ran 3/5 of the race and 1/8 of a mile. → He ran three fifths of the race and one eighth of a mile.
+en|10⁶ people and H₂O, 10^-3. → Ten to the power of six people and H two O, ten to the power of minus three.
 de|± 5 %, ≈ 3 km, < 5 €, > 10 %, ≤ 3, ≥ 4, § 12, ~5 km. → Plus minus fünf Prozent, ungefähr drei Kilometer, kleiner als fünf Euro, größer als zehn Prozent, höchstens drei, mindestens vier, Paragraf zwölf, ungefähr fünf Kilometer.
 de|3 × 4 = 12, 1920x1080, x = 5, 10⁶, 25-12-2024, 1'000 Franken. → Drei mal vier gleich zwölf, neunzehnhundertzwanzig mal eintausendachtzig, x gleich fünf, zehn hoch sechs, fünfundzwanzigsten Dezember zweitausendvierundzwanzig, eintausend Franken.
 de|Siehe S. 12 und Nr. 5 im Buch, Abs. 2, Kapitel IV. → Siehe Seite zwölf und Nummer fünf im Buch, Absatz zwei, Kapitel vier.
@@ -355,7 +355,7 @@ de|Der Preis pro m², 50 m², x² + 1, 3 × 4 × 5. → Der Preis pro Quadratmet
 es|El precio por m², 50 m², Sr. de la Torre, a las 10, 1 000 €. → El precio por metro cuadrado, cincuenta metros cuadrados, señor de la Torre, a las diez, mil euros.
 it|Dall'1 alle 3, all'1, all'11, l'1 maggio. → Dall'uno alle tre, all'una, all'undici, il primo maggio.
 nl|Mevr. de Vries en dhr. Jansen. Hij zegt. → Mevrouw de Vries en de heer Jansen. Hij zegt.
-en|3 × 4 × 5, x² + 1, price per m², the m² price. → 3 times 4 times 5, x to the power of 2 plus 1, price per square meter, the square meter price.
+en|3 × 4 × 5, x² + 1, price per m², the m² price. → Three times four times five, x to the power of two plus one, price per square meter, the square meter price.
 es|El artículo 5 ha cambiado. → El artículo cinco ha cambiado.
 it|Il 5 ha 3 figli. → Il cinque ha tre figli.
 it|Nel 2024 ha vinto il premio. → Nel duemilaventiquattro ha vinto il premio.
@@ -369,16 +369,16 @@ it|La partita è finita all'1-0, pari all'1/3 del totale. → La partita è fini
 it|All'1:30 esco. Esco all'1. → All'una e trenta esco. Esco all'una.
 it|Dall'1 maggio, all'1 aprile, l'1º maggio. → Dal primo maggio, al primo aprile, il primo maggio.
 de|12 cm² pro Stück, 5 km³ Wasser, 3 cm3. → Zwölf Quadratzentimeter pro Stück, fünf Kubikkilometer Wasser, drei Kubikzentimeter.
-en|It is 3 mm² and 5 km³. → It is 3 square millimeters and 5 cubic kilometers.
+en|It is 3 mm² and 5 km³. → It is three square millimeters and five cubic kilometers.
 es|12 cm², 5 mm³ y el precio por cm². → Doce centímetros cuadrados, cinco milímetros cúbicos y el precio por centímetro cuadrado.
 fr|Avec Max. Puis 12 cm². → Avec Max. Puis douze centimètres carrés.
 de|Das war Max. → Das war Max.
 nl|Dat is Max. Dan gaat hij. → Dat is Max. Dan gaat hij.
 fr|Max. 5 personnes, 10 max. Le reste attend. → Maximum cinq personnes, dix maximum. Le reste attend.
 fr|Rien vu de tel. Tel. 01 23 45 67 89, tél. fixe. → Rien vu de tel. téléphone zéro un, vingt-trois, quarante-cinq, soixante-sept, quatre-vingt-neuf, téléphone fixe.
-en|The answer is no. 5 people came. → The answer is no. 5 people came.
-en|See no. 5 and No. 7, sec. 3 and vol. 2. → See number 5 and number 7, section 3 and volume 2.
-en|In 5 sec. 3 people left. → In 5 sec. 3 people left.
+en|The answer is no. 5 people came. → The answer is no. five people came.
+en|See no. 5 and No. 7, sec. 3 and vol. 2. → See number five and number seven, section three and volume two.
+en|In 5 sec. 3 people left. → In five sec. three people left.
 fr|Un vol. 3 personnes arrêtées. → Un vol. trois personnes arrêtées.
 fr|Dans le vol. 3 du livre, art. 3, al. 2. → Dans le volume trois du livre, article trois, alinéa deux.
 de|Thomas S. 12 Jahre alt. → Thomas S. zwölf Jahre alt.
@@ -386,7 +386,7 @@ de|Siehe S. 12, Müller 2010, S. 14. → Siehe Seite zwölf, Müller zweitausend
 fr|Martin et al. 2020 → Martin et al. deux mille vingt.
 fr|P. I. Tchaïkovski → P. I. Tchaïkovski.
 en|P. L. Travers and P. V. Sindhu → P. L. Travers and P. V. Sindhu.
-en|max.dupont@gmail.com or vs.team@x.com → Max.dupont at gmail.com or vs.team at x.com.
+en|max.dupont@gmail.com or vs.team@x.com → Max dot dupont at gmail dot com or vs dot team at x dot com.
 de|ca.wikipedia.org und nr.5@web.de → Ca Punkt wikipedia Punkt org und nr Punkt fünf at web Punkt de.
 es|la II Guerra Mundial, el I Congreso, el III Reich, el X aniversario → La segunda Guerra Mundial, el primer Congreso, el tercer Reich, el décimo aniversario.
 it|La II guerra mondiale, il V Congresso → La seconda guerra mondiale, il quinto Congresso.
@@ -423,8 +423,8 @@ de|Die Herrschaft Ludwigs XIV. war lang. → Die Herrschaft Ludwigs des Vierzehn
 de|Louis XIV. war König. → Louis der Vierzehnte war König.
 de|zwischen Karl V. und Franz I. gab es Krieg → Zwischen Karl dem Fünften und Franz dem Ersten gab es Krieg.
 de|unter König Ludwig XIV. und gegen Wilhelm II. → Unter König Ludwig dem Vierzehnten und gegen Wilhelm den Zweiten.
-en|The 5 h drive, 10 s later, 5 h of work, a 10 s delay → The 5 hours drive, 10 seconds later, 5 hours of work, a 10 second delay.
-en|1920×1080 and 3 × 4 → 1920 by 1080 and 3 times 4.
+en|The 5 h drive, 10 s later, 5 h of work, a 10 s delay → The five hours drive, ten seconds later, five hours of work, a ten second delay.
+en|1920×1080 and 3 × 4 → Nineteen twenty by ten eighty and three times four.
 fr|1920×1080, puis 3 × 4 → Mille neuf cent vingt par mille quatre-vingts, puis trois fois quatre.
 nl|Hoofdstuk II en III, deel IV en VI. → Hoofdstuk twee en drie, deel vier en zes.
 de|Siehe Kap. V. Danach Kap. IV. → Siehe Kapitel fünf. Danach Kapitel vier.
@@ -435,10 +435,10 @@ fr|Le Super Bowl XXX, Philippe II et Louis XIV. → Le Super Bowl trente, Philip
 nl|Het kost 100 € excl. Dat is veel. Prijs excl. BTW, o.a. Amsterdam. → Het kost honderd euro exclusief. Dat is veel. Prijs exclusief BTW, onder andere Amsterdam.
 it|Il X anniversario, la V edizione, il IV campionato → Il decimo anniversario, la quinta edizione, il quarto campionato.
 es|Suero IV, en II partes, capítulo VI, el Papa Juan Pablo II. → Suero IV, en dos partes, capítulo seis, el Papa Juan Pablo segundo.
-en|About 30 s remain, 0.5 l is left. The meeting is No. 5. → About 30 seconds remain, 0.5 liters is left. The meeting is number 5.
+en|About 30 s remain, 0.5 l is left. The meeting is No. 5. → About thirty seconds remain, zero point five liters is left. The meeting is number five.
 de|Zwischen S. 12 und S. 14, seit S. 3. → Zwischen Seite zwölf und Seite vierzehn, seit Seite drei.
 fr|-4,--ipv4 cherche en 0x1F, 5,-- €. → Moins quatre, --ipv quatre cherche en zéro fois un F, cinq euros.
-en|Handle: 0x00 and 0xFF, 16x16. → Handle: 0x00 and 0xFF, 16x16.
+en|Handle: 0x00 and 0xFF, 16x16. → Handle: zero x zero zero and zero xFF, sixteen x sixteen.
 es|Las letras [0-9a-zA-Z] de 1 GHz, 1 ha y 1 MB. → Las letras, cero a nueve a-zA-Z, de un gigahercio, una hectárea y un megabyte.
 de|Wenigstens 1 MB, 1 Megahertz, 1 ha, 1 Tonne. → Wenigstens ein Megabyte, ein Megahertz, ein Hektar, eine Tonne.
 it|Circa 1 MB, 1 GHz, 1 ettaro, un IV casuale. → Circa un megabyte, un gigahertz, un ettaro, un IV casuale.
@@ -448,12 +448,12 @@ fr|J'ai raté mon vol. 2 heures plus tard, le vol. 3 était là. → J'ai raté 
 fr|Une galerie d'art. 5 tableaux, l'art. 5, avec Max. 5 minutes. → Une galerie d'art. cinq tableaux, l'article cinq, avec Max. cinq minutes.
 fr|Ouvert 5/7 du lundi au vendredi, 3/5 du parc. → Ouvert cinq sur sept du lundi au vendredi, trois cinquièmes du parc.
 fr|Les types I et II, les chromosomes XX. → Les types un et deux, les chromosomes XX.
-en|Bake 20 min approx. Then cool it. → Bake 20 minutes approximately. Then cool it.
-en|They voted no. 12 members left, see no. 12. → They voted no. 12 members left, see number 12.
-en|Wait a sec. 3 people are coming, see sec. 3. → Wait a sec. 3 people are coming, see section 3.
-en|A 5 min walk, that 10 km race, the 3 h we spent. → A 5 minute walk, that 10 kilometers race, the 3 hours we spent.
-en|Take 2 x 200 g, 2 x 3 = 6 and a 90 x 200 cm bed. → Take 2 times 200 g, 2 times 3 equals 6 and a 90 by 200 centimeters bed.
-en|The 1990 s and 9.58 s. → The 1990 s and 9.58 seconds.
+en|Bake 20 min approx. Then cool it. → Bake twenty minutes approximately. Then cool it.
+en|They voted no. 12 members left, see no. 12. → They voted no. twelve members left, see number twelve.
+en|Wait a sec. 3 people are coming, see sec. 3. → Wait a sec. three people are coming, see section three.
+en|A 5 min walk, that 10 km race, the 3 h we spent. → A five minute walk, that ten kilometers race, the three hours we spent.
+en|Take 2 x 200 g, 2 x 3 = 6 and a 90 x 200 cm bed. → Take two times two hundred g, two times three equals six and a ninety by two hundred centimeters bed.
+en|The 1990 s and 9.58 s. → The nineteen nineties and nine point five eight seconds.
 de|WLAN inkl. Das Zimmer kostet 20 Euro inkl. MwSt. → WLAN inklusive. Das Zimmer kostet zwanzig Euro inklusive MwSt.
 de|Äpfel usw. Alles frisch, 20 Min. Anschließend essen, 20 Min. Verspätung. → Äpfel und so weiter. Alles frisch, zwanzig Minuten. Anschließend essen, zwanzig Minuten Verspätung.
 de|Abgabetermin: 5.6. Der Kurs beginnt 7.8. und dauert. → Abgabetermin, fünften Juni. Der Kurs beginnt siebten August und dauert.
@@ -480,10 +480,10 @@ nl|Neem 2 x 200 g boter, een bed van 90 x 200 cm. → Neem twee keer tweehonderd
 nl|WO I en WO II. → WO een en WO twee.
 de|Er wurde 5.6. geboren. → Er wurde fünften Juni geboren.
 nl|Elizabeth II kwam op bezoek. → Elizabeth de tweede kwam op bezoek.
-en|Every 10 km there is a water station, the 40 km between the towns are flat, my 5 km took 25 min. → Every 10 kilometers there is a water station, the 40 kilometers between the towns are flat, my 5 kilometers took 25 minutes.
-en|Stir every 5 min while cooking, one tablet every 8 h with food. → Stir every 5 minutes while cooking, one tablet every 8 hours with food.
-en|A 10 km race, this 5 h drive, a 2 l bottle. → A 10 kilometer race, this 5 hour drive, a 2 liter bottle.
-en|M680x0, 0x01 = LE, a 4x4 truck, 1920 x 1080. → M680x0, 0x01 equals LE, a 4x4 truck, 1920 by 1080.
+en|Every 10 km there is a water station, the 40 km between the towns are flat, my 5 km took 25 min. → Every ten kilometers there is a water station, the forty kilometers between the towns are flat, my five kilometers took twenty-five minutes.
+en|Stir every 5 min while cooking, one tablet every 8 h with food. → Stir every five minutes while cooking, one tablet every eight hours with food.
+en|A 10 km race, this 5 h drive, a 2 l bottle. → A ten kilometer race, this five hour drive, a two liter bottle.
+en|M680x0, 0x01 = LE, a 4x4 truck, 1920 x 1080. → M six hundred eighty x zero, zero x zero one equals LE, a four x four truck, nineteen twenty by ten eighty.
 it|Un italiano su 4 ha in casa un animale. → Un italiano su quattro ha in casa un animale.
 it|Ai sensi dell'art. 5 e dall'art. 3. → Ai sensi dell'articolo cinque e dall'articolo tre.
 de|Wir haben auch 24.12. und 31.12. geöffnet. → Wir haben auch vierundzwanzigsten Dezember und einunddreißigsten Dezember geöffnet.
@@ -510,7 +510,7 @@ it|Usa un IV casuale, come IV. Articolo IV. Enrico IV. → Usa un IV casuale, co
 pt|Gerar IV em modo, como IV. Henrique IV e o século IV. → Gerar IV em modo, como IV. Henrique quarto e o século quarto.
 fr|Cliquez sur × à côté du nom, ou fermez avec ×. La croix (×) ferme, le bouton « × » aussi. → Cliquez sur à côté du nom, ou fermez avec. La croix, ferme, le bouton aussi.
 fr|Surface = longueur × largeur, puis a × b × c et 5 × la dose. → Surface égale longueur fois largeur, puis a fois b fois c et cinq fois la dose.
-en|Click the × next to the name. Area = width × height, 5 × the dose. → Click the next to the name. Area equals width times height, 5 times the dose.
+en|Click the × next to the name. Area = width × height, 5 × the dose. → Click the next to the name. Area equals width times height, five times the dose.
 de|Klicken Sie auf × neben dem Namen. Fläche = Länge × Breite. → Klicken Sie auf neben dem Namen. Fläche gleich Länge mal Breite.
 es|Haga clic en × junto al nombre. Área = largo × ancho. → Haga clic en junto al nombre. Área igual a largo por ancho.
 it|Fai clic su × accanto al nome. Area = lunghezza × larghezza. → Fai clic su accanto al nome. Area uguale a lunghezza per larghezza.

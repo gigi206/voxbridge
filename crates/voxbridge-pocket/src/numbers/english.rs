@@ -1,35 +1,362 @@
-//! Anglais : sa voix lit les chiffres. Seuls les signes absents de son
-//! vocabulaire (« € », « £ », « ¥ », « ° », « ½ », « + », « @ »…) y deviennent
-//! des mots.
+//! Anglais : nombres, dates et heures en toutes lettres. Sa voix lit les
+//! chiffres, mais s'y trompe : « page 208 » dit « twenty-eight », « 10000 »
+//! « one thousand », « 7:00 » « seven thousand » (retranscrits par deux moteurs
+//! le 2026-12-26 ; les mêmes en lettres sont justes).
+//!
+//! Ce qui n'est qu'à lui est écrit ici ; le reste suit les règles communes, une
+//! fois ses séparateurs mis à leur façon ([`separators`]).
 
 use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
 
-use super::Unit;
 use super::abbreviated::Units;
+use super::{Tongue, Unit, currency, date, digits_one_by_one, part_of_a_whole};
 use crate::Language;
-use crate::rules::{self, apart, first_word, replace};
+use crate::rules::{self, SIGN, apart, first_word, replace};
 
-/// Montant anglais : le nombre, puis son échelle écrite (« million ») ou
-/// abrégée (« bn »).
-const ENGLISH_AMOUNT: &str =
-    r"([0-9][0-9,.]*[0-9]|[0-9])(?:[^\S\r\n]?(thousand|million|billion|trillion)\b|([kKmM]|bn)\b)?";
+const ONES: [&str; 20] = [
+    "zero",
+    "one",
+    "two",
+    "three",
+    "four",
+    "five",
+    "six",
+    "seven",
+    "eight",
+    "nine",
+    "ten",
+    "eleven",
+    "twelve",
+    "thirteen",
+    "fourteen",
+    "fifteen",
+    "sixteen",
+    "seventeen",
+    "eighteen",
+    "nineteen",
+];
+const TENS: [&str; 10] = [
+    "", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety",
+];
+const SCALES: [(u64, &str); 5] = [
+    (1_000_000_000_000, " trillion"),
+    (1_000_000_000, " billion"),
+    (1_000_000, " million"),
+    (1_000, " thousand"),
+    (1, ""),
+];
 
-/// Signe devant le montant, puis signe derrière.
-static ENGLISH_MONEY: LazyLock<[Regex; 2]> = LazyLock::new(|| {
+fn below_1000(n: u64) -> String {
+    let (h, r) = ((n / 100) as usize, (n % 100) as usize);
+    let rest = match (r / 10, r % 10) {
+        (0 | 1, _) => ONES[r].to_owned(),
+        (ten, 0) => TENS[ten].to_owned(),
+        (ten, one) => format!("{}-{}", TENS[ten], ONES[one]),
+    };
+    match (h, r) {
+        (0, _) => rest,
+        (_, 0) => format!("{} hundred", ONES[h]),
+        _ => format!("{} hundred {rest}", ONES[h]),
+    }
+}
+
+fn cardinal(n: u64) -> String {
+    let said: Vec<String> = SCALES
+        .iter()
+        .map(|&(size, name)| (n / size % 1000, name))
+        .filter(|&(count, _)| count > 0)
+        .map(|(count, name)| format!("{}{name}", below_1000(count)))
+        .collect();
+    match said.is_empty() {
+        true => ONES[0].to_owned(),
+        false => said.join(" "),
+    }
+}
+
+/// « nineteen oh five », « twenty sixteen », mais « two thousand eight ».
+fn year(n: u64) -> String {
+    let (century, rest) = (n / 100, n % 100);
+    match (n, rest) {
+        (1010..2000 | 2010..2100, 0) => format!("{} hundred", cardinal(century)),
+        (1010..2000 | 2010..2100, _) => format!("{} {}", cardinal(century), after_a_number(rest)),
+        _ => cardinal(n),
+    }
+}
+
+/// Deux chiffres après un autre nombre : « oh five », « thirty ».
+fn after_a_number(n: u64) -> String {
+    let oh = if n < 10 { "oh " } else { "" };
+    format!("{oh}{}", cardinal(n))
+}
+
+/// Le dernier mot d'un nombre, changé par `change` (« twenty-first »,
+/// « nineteen nineties »).
+fn last_word(words: &str, change: impl Fn(&str) -> String) -> String {
+    let start = words.rfind([' ', '-']).map_or(0, |i| i + 1);
+    format!("{}{}", &words[..start], change(&words[start..]))
+}
+
+fn ordinal(n: u64, _female: bool) -> String {
+    last_word(&cardinal(n), |last| match last {
+        "one" => "first".into(),
+        "two" => "second".into(),
+        "three" => "third".into(),
+        "five" => "fifth".into(),
+        "eight" => "eighth".into(),
+        "nine" => "ninth".into(),
+        "twelve" => "twelfth".into(),
+        _ => match last.strip_suffix('y') {
+            Some(ten) => format!("{ten}ieth"),
+            None => format!("{last}th"),
+        },
+    })
+}
+
+/// « 1990s », « 747s ».
+fn plural(n: u64) -> String {
+    last_word(&year(n), |last| match last.strip_suffix('y') {
+        Some(ten) => format!("{ten}ies"),
+        None if last == "six" => "sixes".into(),
+        None => format!("{last}s"),
+    })
+}
+
+fn time(h: u64, m: u64) -> String {
+    match (h, m) {
+        (0, 0) => "midnight".into(),
+        (1..=12, 0) => format!("{} o'clock", cardinal(h)),
+        (_, 0) => format!("{} hundred", cardinal(h)),
+        _ => format!("{} {}", cardinal(h), after_a_number(m)),
+    }
+}
+
+/// Unités : « ² » et « / » se perdraient. Les lettres seules (« 5 m ») disent
+/// aussi autre chose.
+const UNITS_OF_MEASURE: &[Unit] = &[
+    ("km/h", "kilometer per hour", "kilometers per hour"),
+    ("m/s", "meter per second", "meters per second"),
+    ("km²", "square kilometer", "square kilometers"),
+    ("m²", "square meter", "square meters"),
+    ("m³", "cubic meter", "cubic meters"),
+    ("cm²", "square centimeter", "square centimeters"),
+    ("mm²", "square millimeter", "square millimeters"),
+    ("km³", "cubic kilometer", "cubic kilometers"),
+    ("cm³", "cubic centimeter", "cubic centimeters"),
+    ("mm³", "cubic millimeter", "cubic millimeters"),
+    ("km", "kilometer", "kilometers"),
+    ("cm", "centimeter", "centimeters"),
+    ("mm", "millimeter", "millimeters"),
+    ("kg", "kilogram", "kilograms"),
+    ("ml", "milliliter", "milliliters"),
+    ("min", "minute", "minutes"),
+];
+static UNITS: LazyLock<Units> = LazyLock::new(|| Units::new(UNITS_OF_MEASURE, Language::English));
+
+pub(super) static ENGLISH: Tongue = Tongue {
+    cardinal,
+    year,
+    day: |n| ordinal(n, false),
+    date: |day, month, year| format!("{month} {day}, {year}"),
+    time,
+    ordinal: Some(ordinal),
+    counted: |_, _| None,
+    of: "",
+    male: &[],
+    female: &[],
+    pound_female: false,
+    decimal: "point",
+    percent: "percent",
+    minus: "minus",
+    range: "to",
+    degree: ("degree", "degrees"),
+    euro: ("euro", "euros"),
+    dollar: ("dollar", "dollars"),
+    real: ("real", "reais"),
+    pound: ("pound", "pounds"),
+    yen: ("yen", "yen"),
+    plus: "plus",
+    equals: "equals",
+    per: "per",
+    cents: "",
+    fractions: [
+        [
+            "one half",
+            "one quarter",
+            "three quarters",
+            "one third",
+            "two thirds",
+        ],
+        [
+            "and a half",
+            "and a quarter",
+            "and three quarters",
+            "and a third",
+            "and two thirds",
+        ],
+    ],
+    half_female: ["one half", "and a half"],
+    elides: false,
+    parts: ["fifth", "sixth", "seventh", "eighth", "ninth", "tenth"],
+    several_parts: |part| format!("{part}s"),
+    da_means_of: false,
+    units: UNITS_OF_MEASURE,
+    address: ("dot", "at"),
+    months: [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ],
+};
+
+/// « +1 415 555 0132 », « (415) 555-0132 », « 1-800-555-0199 », « 555-0132 ».
+static PHONES: LazyLock<[Regex; 3]> = LazyLock::new(|| {
     [
-        // Un chiffre avant le signe (« 5€50 ») : la seconde le prend.
-        format!(r"([0-9][^\S\r\n]?)?([€£¥])[^\S\r\n]?{ENGLISH_AMOUNT}"),
-        format!(r"{ENGLISH_AMOUNT}[^\S\r\n]?([€£¥])([0-9]|\p{{L}})?"),
+        r"\+\d[\d() .-]{6,}\d",
+        r"(?:\b\d{1,2}[-. ])?(?:\(\d{3}\)~|\b\d{3}[-.])\d{3}[-.]\d{4}\b",
+        r"\b\d{3}-\d{4}\b",
     ]
-    .map(|p| Regex::new(&p).expect("valide"))
+    .map(|p| rules::pattern(p, ""))
 });
 
-static ENGLISH_DEGREES: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"([0-9]+(?:[.,][0-9]+)?)[^\S\r\n]?°(?:[^\S\r\n]?([CF])\b|(\p{L}))?")
-        .expect("valide")
+/// Un numéro, chiffre à chiffre, une virgule entre ses groupes ; « 500-1000
+/// words » est un intervalle.
+fn phone(c: &Captures, _: &str) -> String {
+    let groups: Vec<&str> = c[0]
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|g| !g.is_empty())
+        .collect();
+    let digits: usize = groups.iter().map(|g| g.len()).sum();
+    let round = |g: &&str| g.ends_with('0') && !g.starts_with('0');
+    if c[0].starts_with('+') && digits < 8 || groups.len() == 2 && groups.iter().all(round) {
+        return c[0].to_owned();
+    }
+    let said: Vec<String> = groups
+        .iter()
+        .map(|g| digits_one_by_one(&ENGLISH, g))
+        .collect();
+    said.join(", ")
+}
+
+/// « call 911 », « a 911 operator » ; seul, « 911 » est aussi un nombre.
+static EMERGENCY: LazyLock<Regex> = LazyLock::new(|| {
+    rules::pattern(
+        r"\b((?:[cC]all|[dD]ial)(?:ed|ing|s)? )?(911|112|999)( (?:call|operator|dispatcher)s?\b)?\b",
+        "",
+    )
 });
+
+fn emergency(c: &Captures, _: &str) -> String {
+    let around = |i| c.get(i).map_or("", |m| m.as_str());
+    match (around(1), around(3)) {
+        ("", "") => c[0].to_owned(),
+        (before, after) => format!("{before}{}{after}", digits_one_by_one(&ENGLISH, &c[2])),
+    }
+}
+
+/// « 12/25/2025 », « 25.12.2025 ».
+static DATES: LazyLock<Regex> =
+    LazyLock::new(|| rules::pattern(r"\b(\d{1,2})[./-](\d{1,2})[./-](\d{4})\b", ""));
+
+/// Le mois est le nombre qui ne peut pas être un jour ; « 1/2/2020 », qui ne
+/// dit pas lequel, est lu nombre à nombre.
+fn numeric_date(c: &Captures, _: &str) -> String {
+    let (first, second, year) = (&c[1], &c[2], &c[3]);
+    let day = |s: &str| s.parse::<u8>().is_ok_and(|n| n > 12);
+    let said = if day(second) || first == second {
+        date(&ENGLISH, second, first, year)
+    } else if day(first) {
+        date(&ENGLISH, first, second, year)
+    } else {
+        None
+    };
+    said.unwrap_or_else(|| format!("{first} {second} {year}"))
+}
+
+/// « July 23 ».
+static DAYS: LazyLock<Regex> = LazyLock::new(|| {
+    let months = ENGLISH.months.join("|");
+    rules::pattern(&format!(r"\b({months}) (\d{{1,2}})\b"), "")
+});
+
+/// « July twenty-third » devant une année ou à la fin d'un groupe de mots ;
+/// « In May 20 people came » compte des gens.
+fn day_of_a_month(c: &Captures, after: &str) -> String {
+    let mut next = after.chars();
+    let ends = match next.next() {
+        None => true,
+        Some(mark) => ",.;!?)".contains(mark) && !next.next().is_some_and(|c| c.is_ascii_digit()),
+    };
+    match c[2].parse() {
+        Ok(day @ 1..=31) if ends => format!("{} {}", &c[1], ordinal(day, false)),
+        _ => c[0].to_owned(),
+    }
+}
+
+/// « 9:00 am », « 9.30pm » : « nine a.m. », « nine thirty p.m. ».
+static CLOCK: LazyLock<Regex> =
+    LazyLock::new(|| rules::pattern(r"\b(\d{1,2})[:.]([0-5]\d)~([aApP]\.?[mM])\b", ""));
+
+fn clock(c: &Captures, _: &str) -> String {
+    match &c[2] {
+        "00" => format!("{} {}", &c[1], &c[3]),
+        minutes => format!("{}:{minutes} {}", &c[1], &c[3]),
+    }
+}
+
+/// « 7 am », « 7PM » : la voix dit « seven m », mais lit bien « seven a.m. ».
+static HALF_DAY: LazyLock<Regex> = LazyLock::new(|| rules::pattern(r"(\d)~([aApP])[mM]\b", ""));
+
+fn half_day(c: &Captures, after: &str) -> String {
+    let half = c[2].to_lowercase();
+    let dot = if after.starts_with('.') { "" } else { "." };
+    format!("{} {half}.m{dot}", &c[1])
+}
+
+/// « 2:45:30 », une durée : les règles communes en perdraient les secondes.
+static DURATION: LazyLock<Regex> =
+    LazyLock::new(|| rules::pattern(r"\b(\d{1,2}):([0-5]\d):([0-5]\d)\b", ""));
+
+/// « 3:1 » ; « John 3:5 » n'est pas un rapport.
+static RATIO: LazyLock<Regex> =
+    LazyLock::new(|| rules::pattern(r"(\p{Lu}\p{L}+ )?\b(\d+):(\d|\d{3,})\b", ""));
+
+fn ratio(c: &Captures, _: &str) -> String {
+    match c.get(1) {
+        Some(book) => format!("{}{} {}", book.as_str(), &c[2], &c[3]),
+        None => format!("{} to {}", &c[2], &c[3]),
+    }
+}
+
+/// « 21st », « 1,000th ».
+static ORDINALS: LazyLock<Regex> =
+    LazyLock::new(|| rules::pattern(r"\b(\d{1,3}(?:,\d{3}){1,4}|\d{1,15})(?:st|nd|rd|th)\b", ""));
+
+/// « the 1990s », « the 1990 s », « in his 30s » ; « 5s » compte des secondes.
+static PLURALS: LazyLock<Regex> =
+    LazyLock::new(|| rules::pattern(r"\b(?:(\d{2,15})s|(1\d\d0|20\d0) s)\b", ""));
+
+/// `write` sur le nombre trouvé, ses milliers rapprochés.
+fn counted(c: &Captures, write: impl Fn(u64) -> String) -> String {
+    let digits = c.get(1).or(c.get(2)).map_or("", |m| m.as_str());
+    let number = digits.replace(',', "").parse();
+    number.map_or_else(|_| c[0].to_owned(), write)
+}
+
+/// « 2.0.1 », « 192.168.1.1 » : jamais des milliers, que l'anglais sépare
+/// d'une virgule.
+static VERSIONS: LazyLock<Regex> =
+    LazyLock::new(|| rules::pattern(r"\b([vV]?)(\d+(?:\.\d+){2,})\b", ""));
 
 /// « on 2/3 » : une date, lue nombre à nombre.
 static ON_A_DAY: LazyLock<Regex> =
@@ -40,72 +367,23 @@ const AFTER_A_PART: [&str; 8] = [
     "of", "acre", "cup", "hour", "inch", "mile", "pound", "teaspoon",
 ];
 
-/// Signes absents du vocabulaire, qui changeraient le nombre s'ils se
-/// perdaient ; avant les monnaies, dont le signe passe derrière.
-static ENGLISH_SIGNS: LazyLock<[(Regex, &str); 17]> = LazyLock::new(|| {
-    [
-        (r"(^|[\s(])[-−–]([$€£¥]?[0-9])", "${1}minus ${2}"),
-        (r"(^|[^\d/\p{L}])1/2($|[^\d/])", "${1}½${2}"),
-        (r"(^|[^\d/\p{L}])1/3($|[^\d/])", "${1}⅓${2}"),
-        (r"(^|[^\d/\p{L}])2/3($|[^\d/])", "${1}⅔${2}"),
-        (r"(^|[^\d/\p{L}])1/4($|[^\d/])", "${1}¼${2}"),
-        (r"(^|[^\d/\p{L}])3/4($|[^\d/])", "${1}¾${2}"),
-        ("([0-9])~½", "${1} and a half"),
-        ("([0-9])~¼", "${1} and a quarter"),
-        ("([0-9])~¾", "${1} and three quarters"),
-        ("([0-9])~⅓", "${1} and a third"),
-        ("([0-9])~⅔", "${1} and two thirds"),
-        (r"([\w-])@([\w-])", "${1} at ${2}"),
-        (r"([0-9])~\+~", "${1} plus "),
-        ("([0-9]~| )=~", "${1} equals "),
-        // « £5-10 ».
-        ("([€£¥])~([0-9]+)[-–]([0-9])", "${2} to ${1}${3}"),
-        (
-            r"([$€£¥]~[0-9][0-9.,]*(?:~(?:thousand|million|billion|trillion|[kKmM]|bn)\b)?)/(\p{L})",
-            "${1} per ${2}",
-        ),
-        (r"([0-9]~[€£¥])/(\p{L})", "${1} per ${2}"),
-    ]
-    .map(|(p, said)| (rules::pattern(p, ""), said))
-});
-
-/// Unités : « ² » et « / » se perdraient. Les lettres seules (« 5 m ») disent
-/// aussi autre chose.
-static UNITS: LazyLock<Units> = LazyLock::new(|| {
-    let units: &[Unit] = &[
-        ("km/h", "kilometer per hour", "kilometers per hour"),
-        ("m/s", "meter per second", "meters per second"),
-        ("km²", "square kilometer", "square kilometers"),
-        ("m²", "square meter", "square meters"),
-        ("m³", "cubic meter", "cubic meters"),
-        ("cm²", "square centimeter", "square centimeters"),
-        ("mm²", "square millimeter", "square millimeters"),
-        ("km³", "cubic kilometer", "cubic kilometers"),
-        ("cm³", "cubic centimeter", "cubic centimeters"),
-        ("mm³", "cubic millimeter", "cubic millimeters"),
-        ("km", "kilometer", "kilometers"),
-        ("cm", "centimeter", "centimeters"),
-        ("mm", "millimeter", "millimeters"),
-        ("kg", "kilogram", "kilograms"),
-        ("ml", "milliliter", "milliliters"),
-        ("min", "minute", "minutes"),
-    ];
-    Units::new(units, Language::English)
-});
+fn on_a_day(c: &Captures, after: &str) -> String {
+    let next = first_word(after);
+    let measure = ["", "s", "es"].iter().any(|plural| {
+        next.strip_suffix(plural)
+            .is_some_and(|word| AFTER_A_PART.contains(&word))
+    });
+    let part = measure && rules::fraction(&c[2], &c[3]).is_some();
+    if part || after.starts_with('/') {
+        c[0].to_owned()
+    } else {
+        format!("{}{} {}", &c[1], &c[2], &c[3])
+    }
+}
 
 /// « 3/5 of » : « three fifths of » ; les autres fractions ont leur signe.
 static PARTS: LazyLock<Regex> =
     LazyLock::new(|| rules::pattern(r"(^|[^\d/\p{L}])([1-9])/([5-9]|10) of\b", ""));
-
-fn part(c: &Captures) -> Option<String> {
-    const NAMES: [&str; 6] = ["fifth", "sixth", "seventh", "eighth", "ninth", "tenth"];
-    let (part, whole): (usize, usize) = (c[2].parse().ok()?, c[3].parse().ok()?);
-    let name = NAMES.get(whole.checked_sub(5)?)?;
-    (part < whole).then(|| match part {
-        1 => format!("{}one {name} of", &c[1]),
-        _ => format!("{}{part} {name}s of", &c[1]),
-    })
-}
 
 /// « 9.58 s », « 5 l » : l'espace distingue l'unité de « the 90s ». L'article
 /// d'abord, s'il y en a un : lui aussi change les unités qu'[`UNITS`] lit.
@@ -119,13 +397,22 @@ static LETTERS: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 
-/// Ce qui suit une durée au pluriel, même après « a » ou « this » ; un autre
+/// Ce qui suit une mesure au pluriel, même après « a » ou « this » ; un autre
 /// nom la porte (« a 5 h drive » : « a 5 hour drive »). Les autres mots ne le
 /// prouvent pas (« the 40 km between the towns », « every 10 km there is »).
 const AFTER_A_LENGTH: [&str; 14] = [
     "after", "and", "at", "before", "for", "from", "in", "is", "of", "on", "or", "that", "to",
     "was",
 ];
+
+/// La mesure, après « a » ou « this », se rapporte au nom qui la suit : au
+/// singulier.
+fn carried(after: &str) -> bool {
+    let next = first_word(after);
+    after.starts_with([' ', '-'])
+        && next.starts_with(char::is_lowercase)
+        && !AFTER_A_LENGTH.contains(&next)
+}
 
 fn letter_unit(c: &Captures, after: &str) -> String {
     let (number, unit) = (c.get(2).or(c.get(4)), c.get(3).or(c.get(5)));
@@ -147,11 +434,7 @@ fn letter_unit(c: &Captures, after: &str) -> String {
     if c.get(6).is_some() || longer || name == "second" && (year || numbered) {
         return c[0].to_owned();
     }
-    let next = first_word(after);
-    let carried = c.get(1).is_some()
-        && after.starts_with(' ')
-        && next.starts_with(char::is_lowercase)
-        && !AFTER_A_LENGTH.contains(&next);
+    let carried = c.get(1).is_some() && carried(after);
     let article = c
         .get(1)
         .map_or_else(String::new, |m| format!("{} ", m.as_str()));
@@ -159,125 +442,328 @@ fn letter_unit(c: &Captures, after: &str) -> String {
     format!("{article}{number} {name}{plural}")
 }
 
-/// « €5bn » → « 5 billion euros » ; `amount` : groupe du nombre, suivi des
-/// deux de l'échelle ; `sign` : celui du signe.
-fn english_money(c: &Captures, amount: usize, sign: usize) -> String {
-    let scale = c.get(amount + 1).map(|m| m.as_str()).or_else(|| {
-        c.get(amount + 2).map(|m| match m.as_str() {
-            "k" | "K" => "thousand",
-            "bn" => "billion",
-            _ => "million",
-        })
+/// Montant : le nombre, puis son échelle, écrite (« million ») ou abrégée
+/// (« bn »).
+const AMOUNT: &str =
+    r"(\d[\d,.]*\d|\d)(?:(?:~|-)(thousand|million|billion|trillion)\b|([kKmMB]|bn|tn)\b)?";
+
+/// Signe devant le montant, puis signe derrière.
+static MONEY: LazyLock<[Regex; 2]> = LazyLock::new(|| {
+    [
+        // Un chiffre avant le signe (« 5€50 ») : la seconde le prend.
+        format!(r"(\d~)?(?:\b([aA]n?|[tT]his) )?({SIGN})(~){AMOUNT}"),
+        format!(r"{AMOUNT}~({SIGN})(\d|\p{{L}})?"),
+    ]
+    .map(|p| rules::pattern(&p, ""))
+});
+
+/// Ce qui se dit autour d'un montant, avant que sa monnaie ne passe derrière.
+static AROUND_MONEY: LazyLock<[(Regex, &str); 5]> = LazyLock::new(|| {
+    [
+        // « A$5 », « HK$5 ».
+        (r"\b(A|AU|C|CA|HK|NZ|S)\$~(\d)".to_owned(), "${1} $$${2}"),
+        // « £5-10 », puis « £5-£10 ».
+        (
+            format!(r"({SIGN})~(\d[\d,.]*)~[-–]~(\d)"),
+            "${2} to ${1}${3}",
+        ),
+        (
+            format!(r"(\d(?:[kKmMB]|bn|tn)?)~[-–]~({SIGN})"),
+            "${1} to ${2}",
+        ),
+        // « $30/month », « £5bn/year », « 30 €/h ».
+        (format!(r"((?:{SIGN})~{AMOUNT})/(\p{{L}})"), "${1} per ${5}"),
+        (format!(r"(\d~(?:{SIGN}))/(\p{{L}})"), "${1} per ${2}"),
+    ]
+    .map(|(p, said)| (rules::pattern(&p, ""), said))
+});
+
+/// « $5bn » → « 5 billion dollars », « $4.99 » → « 4 dollars and 99 cents » ;
+/// `scale` : écrite ou abrégée ; `single` : le montant se rapporte au nom qui
+/// le suit (« a $5 bill », « 5 $10 bills »).
+fn money(number: &str, scale: Option<&str>, sign: &str, single: bool) -> String {
+    let ((one, many), _) = currency(&ENGLISH, sign);
+    let named = |count: &str| if single || count == "1" { one } else { many };
+    let scale = scale.map(|scale| match scale {
+        "k" | "K" => "thousand",
+        "m" | "M" => "million",
+        "B" | "bn" => "billion",
+        "tn" => "trillion",
+        written => written,
     });
-    let number = &c[amount];
-    let (one, many) = match &c[sign] {
-        "€" => ("euro", "euros"),
-        "¥" => ("yen", "yen"),
-        _ => ("pound", "pounds"),
+    if let Some(scale) = scale {
+        return format!("{number} {scale} {}", named(""));
+    }
+    let hundredths = match sign {
+        "£" => Some(("penny", "pence")),
+        "¥" | "R$" => None,
+        _ => Some(("cent", "cents")),
     };
-    match scale {
-        Some(scale) => format!("{number} {scale} {many}"),
-        None if number == "1" => format!("{number} {one}"),
-        None => format!("{number} {many}"),
+    let (Some((whole, cents)), Some((cent, several))) = (number.split_once('.'), hundredths) else {
+        return format!("{number} {}", named(number));
+    };
+    let count = cents.trim_start_matches('0');
+    let cent = if single || count == "1" {
+        cent
+    } else {
+        several
+    };
+    match (whole, count) {
+        _ if cents.len() != 2 => format!("{number} {many}"),
+        (_, "") => format!("{whole} {}", named(whole)),
+        ("0", _) => format!("{count} {cent}"),
+        _ => format!("{whole} {} and {count} {cent}", named(whole)),
     }
 }
 
-/// Anglais : chiffres laissés (la voix les lit) ; les signes absents de son
-/// vocabulaire (« € », « ° », « ½ », « + »…) deviennent des mots.
-pub(crate) fn english(text: &str) -> String {
-    let mut signs = replace(&LETTERS, text, letter_unit);
-    signs = UNITS.in_full(&signs, "per", " of a");
-    // « 6 l/100 km » : l'unité seule depuis que l'autre est lue.
-    signs = replace(&LETTERS, &signs, letter_unit);
-    signs = replace(&ON_A_DAY, &signs, |c, after| {
-        let next = first_word(after);
-        let measure = ["", "s", "es"].iter().any(|plural| {
-            next.strip_suffix(plural)
-                .is_some_and(|word| AFTER_A_PART.contains(&word))
-        });
-        let part = measure && rules::fraction(&c[2], &c[3]).is_some();
-        if part || after.starts_with('/') {
-            c[0].to_owned()
-        } else {
-            format!("{}{} {}", &c[1], &c[2], &c[3])
-        }
-    });
-    signs = replace(&PARTS, &signs, |c, _| {
-        part(c).unwrap_or_else(|| c[0].into())
-    });
-    for (re, said) in &*ENGLISH_SIGNS {
-        signs = re.replace_all(&signs, *said).into_owned();
+fn amounts(text: &str) -> String {
+    let mut s = text.to_owned();
+    for (re, said) in &*AROUND_MONEY {
+        s = re.replace_all(&s, *said).into_owned();
     }
-    let signs = signs
-        .replace('½', "one half")
-        .replace('¼', "one quarter")
-        .replace('¾', "three quarters")
-        .replace('⅓', "one third")
-        .replace('⅔', "two thirds");
-    let [before, after] = &*ENGLISH_MONEY;
-    let s = before.replace_all(&signs, |c: &Captures| {
-        if c.get(1).is_some() {
-            c[0].to_owned()
-        } else {
-            english_money(c, 3, 2)
+    let scale = |c: &Captures, i| c.get(i).or(c.get(i + 1)).map(|m| m.as_str().to_owned());
+    let [before, behind] = &*MONEY;
+    s = replace(before, &s, |c, after| {
+        let digit = c.get(1).map_or("", |m| m.as_str());
+        // « 5 $10 bills » : le signe est collé à son montant.
+        let next = digit.ends_with(char::is_whitespace) && c[4].is_empty();
+        if !digit.is_empty() && !next {
+            return c[0].to_owned();
         }
+        let article = c.get(2).map(|m| m.as_str());
+        let single = (article.is_some() || next) && carried(after);
+        let said = money(&c[5], scale(c, 6).as_deref(), &c[3], single);
+        let article = article.map_or_else(String::new, |a| format!("{a} "));
+        format!("{digit}{article}{said}")
     });
-    let s = after.replace_all(&s, |c: &Captures| {
-        let money = english_money(c, 1, 4);
-        money + &apart(c.get(5))
+    replace(behind, &s, |c, _| {
+        money(&c[1], scale(c, 2).as_deref(), &c[4], false) + &apart(c.get(5))
+    })
+}
+
+/// « 68 °F » : les règles communes ne disent pas l'échelle, « C » le plus
+/// souvent.
+static FAHRENHEIT: LazyLock<Regex> = LazyLock::new(|| rules::pattern(r"(\d~°)~F\b", ""));
+
+/// « .5 ».
+static NO_WHOLE: LazyLock<Regex> = LazyLock::new(|| rules::pattern(r"(^|[\s(])\.(\d)", ""));
+
+/// Un nombre et ses séparateurs.
+static NUMBER: LazyLock<Regex> = LazyLock::new(|| rules::pattern(r"\d[\d.,]*\d", ""));
+
+/// « 1,234.5 » → « 1.234,5 », comme l'attendent les règles communes ;
+/// « 1,2,3 » est une liste.
+fn separators(text: &str) -> String {
+    replace(&NUMBER, text, |c, _| {
+        let (whole, decimals) = c[0].split_once('.').unwrap_or((&c[0], ""));
+        let mut groups = whole.split(',');
+        let first = groups.next().unwrap_or_default();
+        let thousands = whole == first || first.len() <= 3 && groups.all(|g| g.len() == 3);
+        if !thousands || decimals.contains([',', '.']) {
+            return c[0].replace(',', ", ");
+        }
+        let comma = if decimals.is_empty() { "" } else { "," };
+        format!("{}{comma}{decimals}", whole.replace(',', "."))
+    })
+}
+
+/// Ce qui est propre à l'anglais, mis en mots ; les nombres qui restent le
+/// sont par les règles communes.
+pub(super) fn prepared(text: &str) -> String {
+    let mut s = text.to_owned();
+    for re in &*PHONES {
+        s = replace(re, &s, phone);
+    }
+    s = replace(&EMERGENCY, &s, emergency);
+    s = replace(&LETTERS, &s, letter_unit);
+    s = UNITS.in_full(&s, "per", " of a");
+    // « 6 l/100 km » : l'unité seule depuis que l'autre est lue.
+    s = replace(&LETTERS, &s, letter_unit);
+    s = replace(&DATES, &s, numeric_date);
+    s = replace(&VERSIONS, &s, |c, _| {
+        format!("{} {}", &c[1], c[2].replace('.', " point "))
+            .trim_start()
+            .to_owned()
     });
-    ENGLISH_DEGREES
-        .replace_all(&s, |c: &Captures| {
-            let unit = if &c[1] == "1" { "degree" } else { "degrees" };
-            let scale = match c.get(2).map(|m| m.as_str()) {
-                Some("F") => " Fahrenheit",
-                _ => "",
-            };
-            format!("{} {unit}{scale}{}", &c[1], apart(c.get(3)))
-        })
-        .into_owned()
+    s = replace(&ON_A_DAY, &s, on_a_day);
+    s = replace(&PARTS, &s, |c, _| {
+        part_of_a_whole(&ENGLISH, &c[2], &c[3], "")
+            .map_or_else(|| c[0].to_owned(), |part| format!("{}{part} of", &c[1]))
+    });
+    s = replace(&DAYS, &s, day_of_a_month);
+    s = replace(&CLOCK, &s, clock);
+    s = replace(&HALF_DAY, &s, half_day);
+    s = replace(&DURATION, &s, |c, _| {
+        format!("{} {} {}", &c[1], &c[2], &c[3])
+    });
+    s = replace(&RATIO, &s, ratio);
+    s = replace(&ORDINALS, &s, |c, _| counted(c, |n| ordinal(n, false)));
+    s = replace(&PLURALS, &s, |c, _| counted(c, plural));
+    s = amounts(&s);
+    s = replace(&FAHRENHEIT, &s, |c, _| format!("{} Fahrenheit", &c[1]));
+    s = replace(&NO_WHOLE, &s, |c, _| format!("{}0.{}", &c[1], &c[2]));
+    separators(&s)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::numbers::spell_out;
+
+    fn all_said(phrases: &[(&str, &str)]) {
+        for (written, said) in phrases {
+            assert_eq!(spell_out(written, Language::English), *said, "{written}");
+        }
+    }
 
     #[test]
-    fn english_keeps_digits_but_names_currencies() {
-        assert_eq!(
-            english("costs €25 and 3% more"),
-            "costs 25 euros and 3% more"
-        );
-        assert_eq!(english("10 £ or 1,500€"), "10 pounds or 1,500 euros");
-        assert_eq!(english("In 2016, $5"), "In 2016, $5");
-        assert_eq!(english("It costs 5€50."), "It costs 5 euros 50.");
-        assert_eq!(english("5€ 10€"), "5 euros 10 euros");
-        assert_eq!(
-            english("-5 degrees, −1°C"),
-            "minus 5 degrees, minus 1 degree"
-        );
-        assert_eq!(
-            english("20°C or 68 °F"),
-            "20 degrees or 68 degrees Fahrenheit"
-        );
-        assert_eq!(english("from 10-20, 2020-2021"), "from 10-20, 2020-2021");
-        for (written, said) in [
-            ("2½ hours", "2 and a half hours"),
-            ("1/2 cup", "one half cup"),
-            ("on 1/2/2020", "on 1/2/2020"),
-            ("5+ years", "5 plus years"),
-            ("2+2=4", "2 plus 2 equals 4"),
-            ("$30/month", "$30 per month"),
-            ("£5bn/year", "5 billion pounds per year"),
-            ("£5-10", "5 to 10 pounds"),
-            ("£50K", "50 thousand pounds"),
-            ("−$5", "minus $5"),
-            ("-£5", "minus 5 pounds"),
-            ("¥500", "500 yen"),
-            ("45°N", "45 degrees N"),
-            ("ann@example.com", "ann at example.com"),
+    fn english_numbers() {
+        for (n, said) in [
+            (0, "zero"),
+            (14, "fourteen"),
+            (90, "ninety"),
+            (208, "two hundred eight"),
+            (5280, "five thousand two hundred eighty"),
+            (10_000, "ten thousand"),
+            (7_300_000, "seven million three hundred thousand"),
+            (1_000_000_000_001, "one trillion one"),
         ] {
-            assert_eq!(english(written), said, "{written}");
+            assert_eq!(cardinal(n), said, "{n}");
         }
+        for (n, said) in [
+            (1066, "ten sixty-six"),
+            (1500, "fifteen hundred"),
+            (1905, "nineteen oh five"),
+            (2000, "two thousand"),
+            (2008, "two thousand eight"),
+            (2016, "twenty sixteen"),
+        ] {
+            assert_eq!(year(n), said, "{n}");
+        }
+        for (n, said) in [
+            (1, "first"),
+            (12, "twelfth"),
+            (20, "twentieth"),
+            (23, "twenty-third"),
+            (208, "two hundred eighth"),
+            (1000, "one thousandth"),
+        ] {
+            assert_eq!(ordinal(n, false), said, "{n}");
+        }
+    }
+
+    #[test]
+    fn prices_name_their_currency_and_its_cents() {
+        all_said(&[
+            ("$1.25 million", "one point two five million dollars"),
+            (
+                "$3bn, $30K",
+                "three billion dollars, thirty thousand dollars",
+            ),
+            (
+                "$1,299.99",
+                "one thousand two hundred ninety-nine dollars and ninety-nine cents",
+            ),
+            ("$1.00, $1.01", "one dollar, one dollar and one cent"),
+            ("$0.99", "ninety-nine cents"),
+            ("£12.50", "twelve pounds and fifty pence"),
+            ("5€50, 5€ 10€", "five euros fifty, five euros ten euros"),
+            (
+                "10 £ or 1,500€",
+                "ten pounds or one thousand five hundred euros",
+            ),
+            ("US$ 5, ¥500", "five dollars, five hundred yen"),
+            // Le montant porté par un nom reste au singulier.
+            (
+                "a $5 bill, this $20 million deal, 5 $10 bills",
+                "a five dollar bill, this twenty million dollar deal, five ten dollar bills",
+            ),
+            ("a price of $5 to pay", "a price of five dollars to pay"),
+            (
+                "$5-10, $5M-$10M",
+                "five to ten dollars, five million dollars to ten million dollars",
+            ),
+            (
+                "£5bn/year, $30/month",
+                "five billion pounds per year, thirty dollars per month",
+            ),
+            ("−$5, (-£5)", "minus five dollars, (minus five pounds)"),
+        ]);
+    }
+
+    #[test]
+    fn dates_and_hours_are_said_the_american_way() {
+        all_said(&[
+            ("12/25/2025", "December twenty-fifth, twenty twenty-five"),
+            ("25.12.2025", "December twenty-fifth, twenty twenty-five"),
+            ("2025-12-25", "December twenty-fifth, twenty twenty-five"),
+            // Le jour ou le mois d'abord ? Rien ne le dit.
+            ("1/2/2020", "one two twenty twenty"),
+            ("July 4, 2021", "July fourth, twenty twenty-one"),
+            ("July 4-7", "July four to seven"),
+            ("In May 20 people came", "In May twenty people came"),
+            ("9:00 tomorrow, 9:00 am", "nine o'clock tomorrow, nine a.m."),
+            ("9:05 p.m., 9.30pm", "nine oh five p.m., nine thirty p.m."),
+            (
+                "0:00, 20:00, 18:45",
+                "midnight, twenty hundred, eighteen forty-five",
+            ),
+            ("at 7AM.", "at seven a.m."),
+            ("in 2:45:30", "in two forty-five thirty"),
+            ("won 3:1, John 3:5", "won three to one, John three five"),
+        ]);
+    }
+
+    #[test]
+    fn a_phone_number_is_read_digit_by_digit() {
+        let said = "four one five, five five five, zero one three two";
+        for written in ["415-555-0132", "(415) 555-0132", "415.555.0132"] {
+            all_said(&[(written, said)]);
+        }
+        all_said(&[
+            ("+1 415 555 0132", &format!("one, {said}")),
+            ("555-0132", "five five five, zero one three two"),
+            ("500-1000 words", "five hundred to one thousand words"),
+            ("Call 911", "Call nine one one"),
+            ("911 people", "nine hundred eleven people"),
+        ]);
+    }
+
+    #[test]
+    fn separators_follow_the_english_way() {
+        all_said(&[
+            ("1,234.5", "one thousand two hundred thirty-four point five"),
+            (
+                "1.234 and .5",
+                "one point two three four and zero point five",
+            ),
+            ("1,2,3", "one, two, three"),
+            ("7.125%", "seven point one two five percent"),
+            ("2.0.1", "two point zero point one"),
+            ("3.100.200", "three point one hundred point two hundred"),
+        ]);
+    }
+
+    #[test]
+    fn ranks_decades_and_signs() {
+        all_said(&[
+            ("the 21st, 1,000th", "the twenty-first, one thousandth"),
+            ("the 1990s, his 30s", "the nineteen nineties, his thirties"),
+            ("the 1900s", "the nineteen hundreds"),
+            (
+                "from 10-20, 2020-2021",
+                "from ten to twenty, twenty twenty to twenty twenty-one",
+            ),
+            ("2½ hours, 1/2 cup", "two and a half hours, one half cup"),
+            (
+                "5+ years, 2+2=4",
+                "five plus years, two plus two equals four",
+            ),
+            (
+                "−1°C, 68 °F, 45°N",
+                "minus one degree, sixty-eight degrees Fahrenheit, forty-five degrees N",
+            ),
+            ("ann@example.com", "ann at example dot com"),
+        ]);
     }
 }

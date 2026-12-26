@@ -1,9 +1,8 @@
-//! Nombres en toutes lettres pour l'allemand, l'espagnol, l'italien, le
-//! portugais et le néerlandais : leurs voix lisent les chiffres comme du
-//! charabia (« 8% » → « Gasmarkt » ; essai du 2026-12-18, retranscrit par
-//! Nemotron). L'anglais lit les siens, pas tous les signes ([`english`]). Le
-//! français a [`crate::letters`]. Chaque langue a ses mots dans son fichier ;
-//! les règles, communes, sont ici.
+//! Nombres en toutes lettres pour l'anglais, l'allemand, l'espagnol,
+//! l'italien, le portugais et le néerlandais : leurs voix lisent les chiffres
+//! de travers ou comme du charabia (« 8% » → « Gasmarkt » ; essai du
+//! 2026-12-18, retranscrit par Nemotron). Le français a [`crate::letters`].
+//! Chaque langue a ses mots dans son fichier ; les règles, communes, sont ici.
 //!
 //! Ce qui revient dans une traduction parlée : nombres, décimales, pour cent,
 //! monnaies, heures, dates, années, signes « - » et « – » entre nombres.
@@ -26,15 +25,14 @@ use regex::{Captures, Regex};
 use crate::Language;
 use crate::rules::{self, SIGN, apart};
 
-pub(crate) use english::english;
-
 use abbreviated::Unit;
 
 /// Mots d'échelle que la monnaie suit (« $5 Millionen » se dit « fünf
 /// Millionen Dollar »), toutes langues confondues.
 const SCALE: &str = "Billionen|Billion|billones|billón|Milliarden|Milliarde|miliardi|miliardo|\
                      miljard|Millionen|Million|millones|millón|milioni|milione|milhões|milhão|\
-                     bilhões|bilhão|miljoen|Tausend|tausend|duizend|mille|mila|mil";
+                     bilhões|bilhão|miljoen|Tausend|tausend|duizend|mille|mila|mil|\
+                     thousand|million|billion|trillion";
 
 /// Mots d'une langue.
 struct Tongue {
@@ -100,12 +98,13 @@ struct Tongue {
 
 fn tongue(language: Language) -> &'static Tongue {
     match language {
+        Language::English => &english::ENGLISH,
         Language::German => &german::GERMAN,
         Language::Spanish => &spanish::SPANISH,
         Language::Italian => &italian::ITALIAN,
         Language::Portuguese => &portuguese::PORTUGUESE,
         Language::Dutch => &dutch::DUTCH,
-        Language::English | Language::French => unreachable!("pas de règles ici"),
+        Language::French => unreachable!("pas de règles ici"),
     }
 }
 
@@ -553,15 +552,15 @@ fn time(t: &Tongue, h: &str, m: &str) -> String {
     (t.time)(h, m)
 }
 
-/// Écrit en toutes lettres tout ce qui contient un chiffre (allemand,
-/// espagnol, italien, portugais, néerlandais).
+/// Écrit en toutes lettres tout ce qui contient un chiffre, sauf en français.
 pub(crate) fn spell_out(text: &str, language: Language) -> String {
     let t = tongue(language);
-    let mut s = roman::in_full(text, language, t);
-    s = abbreviated::in_full(&s, language, t);
-    if language == Language::German {
-        s = german::in_full(&s);
-    }
+    let own = |text: &str| abbreviated::in_full(&roman::in_full(text, language, t), language, t);
+    let s = match language {
+        Language::English => english::prepared(text),
+        Language::German => german::in_full(&own(text)),
+        _ => own(text),
+    };
     rules::apply(s, &RULES, |f, c| f(t, c))
 }
 
@@ -748,16 +747,11 @@ mod tests {
 
     #[test]
     fn no_digit_is_left() {
-        let alphabet: Vec<char> = "0123456789012345,.:/- hke€%°MXIVnm$+x\u{a0}²ºª£Uhr"
+        let alphabet: Vec<char> = "0123456789012345,.:/- hke€%°MXIVnm$+x\u{a0}²ºª£Uhrst()"
             .chars()
             .collect();
-        for language in [
-            Language::German,
-            Language::Spanish,
-            Language::Italian,
-            Language::Portuguese,
-            Language::Dutch,
-        ] {
+        let spelled = |l: &Language| *l != Language::French;
+        for language in Language::ALL.into_iter().filter(spelled) {
             let mut x = 12345u64;
             for _ in 0..5_000 {
                 let s: String = (0..14)
@@ -781,7 +775,7 @@ mod tests {
     /// « US$ » et « R$ » sont lus en entier.
     #[test]
     fn a_currency_follows_the_scale_word() {
-        use Language::{Dutch, German, Italian, Portuguese, Spanish};
+        use Language::{Dutch, English, German, Italian, Portuguese, Spanish};
         for (language, written, said) in [
             (German, "$5 Millionen", "fünf Millionen Dollar"),
             (German, "$1 Million", "eine Million Dollar"),
@@ -802,19 +796,19 @@ mod tests {
             (Portuguese, "R$ 5", "cinco reais"),
             (Portuguese, "R$1.000", "mil reais"),
             (Portuguese, "US$ 5 milhões", "cinco milhões de dólares"),
+            (English, "€5 million", "five million euros"),
+            (English, "€5bn", "five billion euros"),
+            (English, "£10k", "ten thousand pounds"),
+            (English, "5M€", "five million euros"),
+            (English, "2 billion £", "two billion pounds"),
+            (English, "€1 or 2 €", "one euro or two euros"),
+            (
+                English,
+                "£5 minimum, €5 m",
+                "five pounds minimum, five euros m",
+            ),
         ] {
             assert_eq!(spell_out(written, language), said, "{written}");
-        }
-        for (written, said) in [
-            ("€5 million", "5 million euros"),
-            ("€5bn", "5 billion euros"),
-            ("£10k", "10 thousand pounds"),
-            ("5M€", "5 million euros"),
-            ("2 billion £", "2 billion pounds"),
-            ("€1 or 2 €", "1 euro or 2 euros"),
-            ("£5 minimum, €5 m", "5 pounds minimum, 5 euros m"),
-        ] {
-            assert_eq!(english(written), said, "{written}");
         }
     }
 }

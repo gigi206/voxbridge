@@ -1,7 +1,7 @@
 //! Texte quelconque → morceaux que le modèle lit bien. Il ne sait lire ni
-//! guillemet, ni parenthèse, ni tiret long ; seul l'anglais lit les chiffres
-//! (essais du 2026-12-18, retranscrits par Nemotron) : nombres en toutes
-//! lettres en français ([`crate::letters`]) et dans les autres langues
+//! guillemet, ni parenthèse, ni tiret long, et se trompe sur les chiffres
+//! (essais des 2026-12-18 et 26, retranscrits) : nombres en toutes lettres en
+//! français ([`crate::letters`]) et dans les autres langues
 //! ([`crate::numbers`]), le reste remplacé ou retiré. Les lettres rares (K, W,
 //! ï, Ê…) et « ! » ne sont pas dans le vocabulaire français, mais il les
 //! prononce bien (essayé le 2026-12-16, retranscrit par deux moteurs).
@@ -90,8 +90,7 @@ static LABEL: LazyLock<Regex> =
 static PRICE_DASH: LazyLock<Regex> =
     LazyLock::new(|| rules::pattern(r"(\d),[-–—]{1,2}($|[^\d\p{L}–—-])", ""));
 
-/// Texte sur une ligne, sans signe inconnu du modèle (ni chiffre, sauf en
-/// anglais).
+/// Texte sur une ligne, sans chiffre ni signe inconnu du modèle.
 fn readable(text: &str, language: Language) -> String {
     let mut out = String::new();
     for line in lines(&signs::plain(text)) {
@@ -102,7 +101,6 @@ fn readable(text: &str, language: Language) -> String {
         let line = signs::in_words(&line, language);
         let line = match language {
             Language::French => letters::spell_out(&line),
-            Language::English => numbers::english(&line),
             other => numbers::spell_out(&line, other),
         };
         // Deux phrases, même collées (« Je pense…oui »).
@@ -206,11 +204,11 @@ fn capital_word(word: &str, shout: bool, language: Language) -> String {
     }
 }
 
-/// Signe absent du vocabulaire → ce qui se lit à la place. L'anglais garde
-/// ses chiffres et les signes qu'il lit (« 8% », « 3:30 », « $5 »).
+/// Signe absent du vocabulaire → ce qui se lit à la place. L'anglais lit
+/// aussi « & », « : » et, sans nombre, « % » et « $ ».
 fn character(c: char, language: Language) -> char {
     match c {
-        c if language == Language::English && (c.is_ascii_digit() || "$%:&".contains(c)) => c,
+        '&' | ':' | '%' | '$' if language == Language::English => c,
         '’' | '‘' | 'ʼ' | '´' => '\'',
         ';' | ':' | '–' | '—' | '(' | ')' | '[' | ']' | '{' | '}' | '|' => ',',
         '‑' | '‐' => '-',
@@ -248,7 +246,9 @@ fn tidy(text: &str) -> String {
     for c in text.chars() {
         match c {
             ' ' => space = !out.is_empty(),
-            ',' if out.is_empty() || out.ends_with([',', '.', '!', '?']) => {}
+            ',' if out.is_empty() || out.ends_with([',', '!', '?']) => {}
+            // Celle de « 3 p.m., we left » reste.
+            ',' if out.ends_with('.') && (space || !inner_dot(&out, 'A')) => {}
             ',' | '.' | '!' | '?' => {
                 if out.ends_with(',') {
                     out.pop();
@@ -262,16 +262,7 @@ fn tidy(text: &str) -> String {
                 space = false;
             }
             _ => {
-                // « 3.5 », « 1,500 » (anglais, seul à garder ses chiffres) :
-                // pas d'espace entre les chiffres.
-                let mut tail = out.chars().rev();
-                let inside_number = !space
-                    && c.is_ascii_digit()
-                    && matches!(tail.next(), Some('.' | ','))
-                    && tail.next().is_some_and(|d| d.is_ascii_digit());
-                if space
-                    || !inside_number && out.ends_with([',', '.', '!', '?']) && !inner_dot(&out, c)
-                {
+                if space || out.ends_with([',', '.', '!', '?']) && !inner_dot(&out, c) {
                     out.push(' ');
                 }
                 out.push(c);
@@ -388,30 +379,31 @@ mod tests {
     }
 
     #[test]
-    fn english_keeps_its_numbers_whole() {
+    fn english_is_read_in_words() {
         let en = |t: &str| pieces(t, Language::English, 1000, words).join(" | ");
         assert_eq!(
             en("GDP is 3.5% lower, or $1.5 billion; 1,500 jobs at 3:30 pm."),
-            "GDP is 3.5% lower, or $1.5 billion, 1,500 jobs at 3:30 pm."
+            "GDP is three point five percent lower, or one point five billion dollars, \
+             one thousand five hundred jobs at three thirty p.m."
         );
         assert_eq!(
             en("The UK and the US: €25 each."),
-            "The UK and the US: 25 euros each."
+            "The UK and the US: twenty-five euros each."
         );
         assert_eq!(en("One.Two"), "One. Two.");
-        for text in [
-            "At 3 p.m. the U.S. economy grew.",
-            "See example.com today.",
-            "The year 2020 ended.",
-        ] {
+        assert_eq!(
+            en("At 3 p.m. the U.S. economy grew."),
+            "At three p.m. the U.S. economy grew."
+        );
+        for text in ["R&D: the % of what we do.", "In the U.S., it grew."] {
             assert_eq!(en(text), text);
         }
         // Le signe moins en tête, pris sinon pour un tiret ou une puce.
         for (text, read) in [
-            ("-5 degrees tonight.", "Minus 5 degrees tonight."),
-            ("It was −5", "It was minus 5."),
-            ("–5°C tonight.", "Minus 5 degrees tonight."),
-            ("– 5 people came.", "5 people came."),
+            ("-5 degrees tonight.", "Minus five degrees tonight."),
+            ("It was −5", "It was minus five."),
+            ("–5°C tonight.", "Minus five degrees tonight."),
+            ("– 5 people came.", "Five people came."),
         ] {
             assert_eq!(en(text), read, "{text:?}");
         }

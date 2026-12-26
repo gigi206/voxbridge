@@ -7,7 +7,7 @@
 //! ([`native_voice`]), en français « Estelle » (choisie à l'écoute contre
 //! siwis).
 //!
-//! Modèles CC-BY 4.0. Seul l'anglais sait lire les chiffres : voir [`text`].
+//! Modèles CC-BY 4.0. Aucun ne lit bien les chiffres : voir [`text`].
 
 mod abbreviations;
 mod letters;
