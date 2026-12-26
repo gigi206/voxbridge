@@ -16,8 +16,8 @@ use crate::i18n::tr;
 
 use super::portal::{Portal, PortalEvent};
 use super::{
-    AppProfile, Dictation, DictationEvent, DictationSettings, TranslationResult, Update, focus,
-    join_within,
+    AppProfile, Dictation, DictationEvent, DictationSettings, Said, TranslationResult, Update,
+    focus, join_within,
 };
 
 /// Événement montré par la fenêtre.
@@ -223,17 +223,52 @@ impl<'a> Running<'a> {
     }
 }
 
-/// Met `text` dans le presse-papiers. Il reste ouvert tant que la dictée
-/// tourne : ici, celui qui copie sert le texte à qui le colle.
-fn copy(board: &mut Option<arboard::Clipboard>, text: &str) -> Result<(), String> {
-    let done = match board {
-        Some(open) => open.set_text(text),
-        None => arboard::Clipboard::new().and_then(|open| board.insert(open).set_text(text)),
-    };
-    if done.is_err() {
-        *board = None;
+/// Par où sort le texte dicté, et la bulle qui dit où il en est.
+trait Outlets {
+    /// Tape `text`, dit à `said`, dans la fenêtre active.
+    fn type_text(&mut self, text: &str, said: Said);
+    /// Demande l'autorisation de frappe sans rien taper.
+    fn authorize(&mut self);
+    /// Met `text` dans le presse-papiers.
+    fn copy(&mut self, text: &str) -> Result<(), String>;
+    /// Montre `order` dans la bulle ; faux la fois où elle ne répond plus.
+    fn tell(&mut self, order: &Order) -> bool;
+}
+
+/// Ceux de la session.
+struct Desktop {
+    portal: Portal,
+    bubble: Option<BubbleProcess>,
+    /// Reste ouvert tant que la dictée tourne : ici, celui qui copie sert le
+    /// texte à qui le colle.
+    clipboard: Option<arboard::Clipboard>,
+}
+
+impl Outlets for Desktop {
+    fn type_text(&mut self, text: &str, said: Said) {
+        self.portal.type_text(text, said);
     }
-    done.map_err(|e| e.to_string())
+
+    fn authorize(&mut self) {
+        self.portal.authorize();
+    }
+
+    fn copy(&mut self, text: &str) -> Result<(), String> {
+        let done = match &mut self.clipboard {
+            Some(open) => open.set_text(text),
+            None => arboard::Clipboard::new()
+                .and_then(|open| self.clipboard.insert(open).set_text(text)),
+        };
+        if done.is_err() {
+            self.clipboard = None;
+        }
+        done.map_err(|e| e.to_string())
+    }
+
+    fn tell(&mut self, order: &Order) -> bool {
+        let stopped = self.bubble.take_if(|b| !b.send(order));
+        stopped.is_none()
+    }
 }
 
 /// Rien n'a été écrit dans l'appli visée : le texte va au presse-papiers (par
@@ -347,47 +382,54 @@ fn run(
         let _ = events.send(event);
         notify();
     };
-    let mut dictation = Running::start(pw, settings, key, tx);
+    let dictation = Running::start(pw, settings, key, tx);
     let (ptx, prx) = mpsc::channel();
     forward(prx, tx.clone(), Msg::Portal);
     // Frappe seulement : le raccourci est déclaré par l'appli (`crate::shortcuts`).
     let portal = Portal::spawn(false, ptx, Arc::new(|| {}));
-    let mut bubble = match BubbleProcess::spawn() {
-        Ok(bubble) => Some(bubble),
-        Err(e) => {
-            show(ServiceEvent::NoBubble(e));
-            None
-        }
+    let bubble = BubbleProcess::spawn()
+        .map_err(|e| show(ServiceEvent::NoBubble(e)))
+        .ok();
+    let desktop = Desktop {
+        portal,
+        bubble,
+        clipboard: None,
     };
+    serve(dictation, desktop, rx, show);
+}
+
+/// Suit les messages jusqu'à l'arrêt : les appuis vont à `dictation`, ses
+/// textes à `outlets`, et la fenêtre voit tout passer (`show`).
+fn serve(
+    mut dictation: Running,
+    mut outlets: impl Outlets,
+    rx: &mpsc::Receiver<Msg>,
+    show: impl Fn(ServiceEvent),
+) {
     let mut notice = TypingNotice::default();
-    let mut clipboard = None;
-    let mut tell = |order: &Order| {
-        if let Some(b) = &mut bubble
-            && !b.send(order)
-        {
-            bubble = None;
-            show(ServiceEvent::NoBubble(
-                crate::i18n::tr!("dictation_service.the_bubble_stopped").into(),
-            ));
+    let tell = |outlets: &mut dyn Outlets, order: &Order| {
+        if !outlets.tell(order) {
+            let stopped = tr!("dictation_service.the_bubble_stopped");
+            show(ServiceEvent::NoBubble(stopped.into()));
         }
     };
     for msg in rx {
         match msg {
             Msg::TrialPress => dictation.awake().press(),
             Msg::TrialRelease => dictation.dictation.release(),
-            Msg::Authorize => portal.authorize(),
+            Msg::Authorize => outlets.authorize(),
             Msg::Reconfigure(update) => dictation.update(update),
             Msg::ModelsChanged => dictation.awake().models_changed(),
             Msg::Quit => break,
             Msg::Portal(mut event) => {
-                let copied = keep_in_clipboard(&mut event, |text| copy(&mut clipboard, text));
+                let copied = keep_in_clipboard(&mut event, |text| outlets.copy(text));
                 match &event {
                     PortalEvent::Pressed => {
                         notice.pressed();
                         let profile = profile_here(&dictation.settings);
                         dictation.awake().press_to_deliver(profile);
                         if dictation.loading {
-                            tell(&Order::Load);
+                            tell(&mut outlets, &Order::Load);
                         }
                     }
                     PortalEvent::Released => dictation.dictation.release(),
@@ -402,7 +444,7 @@ fn run(
                         if starts {
                             notice.pressed();
                             if dictation.loading {
-                                tell(&Order::Load);
+                                tell(&mut outlets, &Order::Load);
                             }
                         }
                     }
@@ -413,12 +455,12 @@ fn run(
                             tr!("bubble.not_all_typed")
                         };
                         if let Some(order) = notice.typing_lost_text(message) {
-                            tell(&order);
+                            tell(&mut outlets, &order);
                         }
                     }
                     PortalEvent::Typed { missing, .. } if !missing.is_empty() => {
                         if let Some(order) = notice.typing_lost_text(tr!("bubble.not_all_typed")) {
-                            tell(&order);
+                            tell(&mut outlets, &order);
                         }
                     }
                     _ => {}
@@ -431,10 +473,10 @@ fn run(
                 let delivered = match &event {
                     DictationEvent::Done(o) if !o.text.is_empty() => match o.deliver {
                         Some(DictationOutput::Type) => {
-                            portal.type_text(&o.text, o.said);
+                            outlets.type_text(&o.text, o.said);
                             None
                         }
-                        Some(DictationOutput::Copy) => Some(match copy(&mut clipboard, &o.text) {
+                        Some(DictationOutput::Copy) => Some(match outlets.copy(&o.text) {
                             Ok(()) => ServiceEvent::Copied {
                                 chars: o.text.chars().count(),
                             },
@@ -452,7 +494,7 @@ fn run(
                     _ => bubble_order(&event),
                 };
                 if let Some(order) = order {
-                    tell(&notice.dictation(order));
+                    tell(&mut outlets, &notice.dictation(order));
                 }
                 show(ServiceEvent::Dictation(event));
                 if let Some(delivered) = delivered {
@@ -466,12 +508,97 @@ fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
+    use std::rc::Rc;
     use std::time::Instant;
 
+    use voxbridge_audio_pw::PwThread;
     use voxbridge_core::catalog::{self, Activity};
     use voxbridge_core::config::AppConfig;
 
-    use crate::dictation::{CorrectionResult, Outcome, Said};
+    use crate::dictation::{CorrectionResult, Outcome};
+
+    /// Ce qui est sorti du service d'essai, dans l'ordre.
+    #[derive(Debug, PartialEq)]
+    enum Out {
+        Typed(String),
+        Copied(String),
+        Authorized,
+        Told(Order),
+        Shown(Box<ServiceEvent>),
+    }
+    use Out::{Authorized, Copied, Shown, Told, Typed};
+
+    fn shown(event: ServiceEvent) -> Out {
+        Shown(Box::new(event))
+    }
+
+    /// Ni clavier, ni presse-papiers, ni bulle : un relevé.
+    #[derive(Clone, Default)]
+    struct Record {
+        out: Rc<RefCell<Vec<Out>>>,
+        clipboard_busy: bool,
+        bubble_gone: bool,
+    }
+
+    impl Record {
+        fn keep(&self, out: Out) {
+            self.out.borrow_mut().push(out);
+        }
+    }
+
+    impl Outlets for Record {
+        fn type_text(&mut self, text: &str, _said: Said) {
+            self.keep(Typed(text.into()));
+        }
+
+        fn authorize(&mut self) {
+            self.keep(Authorized);
+        }
+
+        fn copy(&mut self, text: &str) -> Result<(), String> {
+            if self.clipboard_busy {
+                return Err("occupé".into());
+            }
+            self.keep(Copied(text.into()));
+            Ok(())
+        }
+
+        fn tell(&mut self, order: &Order) -> bool {
+            self.keep(Told(order.clone()));
+            !self.bubble_gone
+        }
+    }
+
+    /// Réglages d'une dictée sans moteur : elle échoue en se chargeant.
+    fn no_engine() -> DictationSettings {
+        let cfg = AppConfig::default();
+        let chain = catalog::chain_of(&cfg, &Default::default(), Activity::Dictation);
+        DictationSettings {
+            listen: None,
+            relays: Vec::new(),
+            ..DictationSettings::new(&cfg, &chain)
+        }
+    }
+
+    fn silent() -> SharedPw {
+        Arc::new(std::sync::Mutex::new(PwThread::lost()))
+    }
+
+    /// Ce qui sort d'un service qui reçoit ces messages.
+    fn served(record: Record, settings: DictationSettings, messages: Vec<Msg>) -> Vec<Out> {
+        let (tx, rx) = mpsc::channel();
+        messages.into_iter().for_each(|m| tx.send(m).unwrap());
+        drop(tx);
+        // Ce que dit la dictée elle-même reste à part.
+        let (own, _heard) = mpsc::channel();
+        let dictation = Running::start(silent(), settings, None, &own);
+        let show = record.clone();
+        serve(dictation, record.clone(), &rx, |event| {
+            show.keep(shown(event));
+        });
+        record.out.take()
+    }
 
     /// Le texte ne va au presse-papiers que si rien n'a été écrit ; le
     /// message ne le dit que s'il y est.
@@ -572,23 +699,139 @@ mod tests {
         assert!(matches!(ignored, Some(Order::Error(_))));
     }
 
+    /// Chaque texte va où l'appui l'a demandé avant que la bulle ne le dise ;
+    /// celui d'un essai de la page, ou vide, ne va nulle part.
+    #[test]
+    fn a_text_goes_where_it_was_asked() {
+        let (typed, copied) = (Some(DictationOutput::Type), Some(DictationOutput::Copy));
+        let seen = |event: &DictationEvent| shown(ServiceEvent::Dictation(event.clone()));
+        let of = |record: Record, event: &DictationEvent| {
+            served(record, no_engine(), vec![Msg::Dictation(event.clone())])
+        };
+        let event = done("tapé", typed);
+        assert_eq!(
+            of(Record::default(), &event),
+            [Typed("tapé".into()), Told(Order::Hide), seen(&event)]
+        );
+        let event = done("copié", copied);
+        assert_eq!(
+            of(Record::default(), &event),
+            [
+                Copied("copié".into()),
+                Told(Order::Copied),
+                seen(&event),
+                shown(ServiceEvent::Copied { chars: 5 }),
+            ]
+        );
+        // Presse-papiers pris : le texte est montré, et la bulle dit pourquoi.
+        let busy = Record {
+            clipboard_busy: true,
+            ..Record::default()
+        };
+        let why = tr!("dictation_service.not_copied", error = "occupé");
+        assert_eq!(
+            of(busy, &event),
+            [
+                Told(Order::Error(why.clone())),
+                seen(&event),
+                shown(ServiceEvent::NotCopied {
+                    why,
+                    text: "copié".into(),
+                }),
+            ]
+        );
+        let event = done("essai", None);
+        assert_eq!(
+            of(Record::default(), &event),
+            [Told(Order::Hide), seen(&event)]
+        );
+        let event = done("", typed);
+        assert_eq!(
+            of(Record::default(), &event),
+            [Told(Order::Nothing), seen(&event)]
+        );
+    }
+
+    /// Un texte que le clavier n'a pas pris est gardé dans le presse-papiers ;
+    /// une bulle qui s'est arrêtée le dit à la fenêtre.
+    #[test]
+    fn a_text_never_typed_is_kept_and_told() {
+        let failed = |why: String| PortalEvent::TypeFailed {
+            why,
+            text: "bonjour".into(),
+            untouched: true,
+        };
+        let record = Record {
+            bubble_gone: true,
+            ..Record::default()
+        };
+        let messages = vec![Msg::Authorize, Msg::Portal(failed("refus".into()))];
+        let stopped = tr!("dictation_service.the_bubble_stopped");
+        let kept = tr!("dictation_service.copied_instead", error = "refus");
+        assert_eq!(
+            served(record, no_engine(), messages),
+            [
+                Authorized,
+                Copied("bonjour".into()),
+                Told(Order::Error(tr!("bubble.not_typed_copied").into())),
+                shown(ServiceEvent::NoBubble(stopped.into())),
+                shown(ServiceEvent::Portal(failed(kept))),
+            ]
+        );
+        // Des lettres que le clavier n'a pas : dites aussi, sans rien copier.
+        let typed = |missing: &[char]| {
+            let event = PortalEvent::Typed {
+                chars: 3,
+                missing: missing.to_vec(),
+                text: "abc".into(),
+                took: Duration::ZERO,
+            };
+            let mut out = served(Record::default(), no_engine(), vec![Msg::Portal(event)]);
+            out.pop();
+            out
+        };
+        let lost = Order::Error(tr!("bubble.not_all_typed").into());
+        assert_eq!(typed(&['ж']), [Told(lost)]);
+        assert_eq!(typed(&[]), []);
+    }
+
+    /// Un appui pendant un chargement le montre, une fois prêt non ; enfoncé
+    /// de nouveau, le raccourci n'ouvre une écoute qu'en mains libres.
+    #[test]
+    fn a_press_while_loading_is_shown() {
+        let told = |trigger, messages| {
+            let settings = DictationSettings {
+                trigger,
+                ..no_engine()
+            };
+            let mut out = served(Record::default(), settings, messages);
+            out.retain(|o| matches!(o, Told(_)));
+            out
+        };
+        let press = || Msg::Portal(PortalEvent::Pressed);
+        let again = || Msg::Portal(PortalEvent::PressedAgain);
+        let ready = Msg::Dictation(DictationEvent::Ready {
+            engine: "essai".into(),
+            load: Duration::ZERO,
+        });
+        let (hold, free) = (DictationTrigger::Hold, DictationTrigger::HandsFree);
+        assert_eq!(told(hold, vec![press()]), [Told(Order::Load)]);
+        assert_eq!(told(hold, vec![again()]), []);
+        assert_eq!(told(free, vec![again()]), [Told(Order::Load)]);
+        assert_eq!(told(free, vec![ready, press(), again()]), []);
+    }
+
     /// Une dictée qui a planté repart à l'appui suivant, avec les réglages du
     /// moment.
     #[test]
-    #[ignore = "serveur PipeWire"]
     fn a_crashed_dictation_starts_again() {
-        let pw = voxbridge_audio_pw::PwThread::spawn().unwrap();
-        let cfg = AppConfig::default();
-        let chain = catalog::chain_of(&cfg, &Default::default(), Activity::Dictation);
-        let mut settings = DictationSettings::new(&cfg, &chain);
-        (settings.listen, settings.relays) = (None, Vec::new());
+        let mut settings = no_engine();
         let (tx, rx) = mpsc::channel();
         let next = || match rx.recv_timeout(Duration::from_secs(5)) {
             Ok(Msg::Dictation(event)) => event,
             _ => panic!("rien de la dictée"),
         };
-        let pw = Arc::new(std::sync::Mutex::new(pw));
-        let mut running = Running::start(pw, settings.clone(), None, &tx);
+        let mut running = Running::start(silent(), settings.clone(), None, &tx);
         // Aucun moteur choisi : le chargement échoue aussitôt.
         assert_eq!(next(), DictationEvent::Loading);
         let failed = next();

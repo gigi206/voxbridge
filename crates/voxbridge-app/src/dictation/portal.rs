@@ -1206,17 +1206,56 @@ mod tests {
         assert!(t.pressed_at.is_none());
     }
 
+    /// Clavier qui note ses touches, et refuse celle de ce code.
+    #[derive(Default)]
+    struct Keys(std::cell::RefCell<Vec<(u32, bool)>>, Option<u32>);
+
+    impl Keyboard for Keys {
+        async fn key(&self, code: u32, pressed: bool) -> Result<(), String> {
+            if self.1 == Some(code) {
+                return Err("clavier parti".into());
+            }
+            self.0.borrow_mut().push((code, pressed));
+            Ok(())
+        }
+    }
+
+    /// Une touche refusée en route : ce qui est enfoncé est relâché, Verr. Maj
+    /// revient d'après ce qui est parti, et l'échec dit s'il y a eu frappe.
+    #[tokio::test]
+    async fn a_key_refused_on_the_way_leaves_nothing_held() {
+        let events = [(42, true), (30, true), (30, false), (42, false)];
+        let caps = |sent: &[(u32, bool)]| vec![(58, true); sent.len()];
+        let typed = async |refused| {
+            let keys = Keys(Default::default(), Some(refused));
+            let failed = send_keys(&keys, &events, caps, || None).await.unwrap_err();
+            assert_eq!(failed.why, "clavier parti");
+            (failed.untouched, keys.0.take())
+        };
+        let released = vec![(42, true), (42, false), (58, true)];
+        assert_eq!(typed(30).await, (false, released));
+        assert_eq!(typed(42).await, (true, Vec::new()));
+    }
+
+    /// Le jeton de frappe n'est lisible que par l'utilisateur, et remplace
+    /// l'ancien en entier.
+    #[test]
+    fn the_typing_token_is_kept_private() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = std::env::temp_dir().join(format!("voxbridge-jeton-{}", std::process::id()));
+        let path = dir.join("voxbridge/jeton");
+        for token in ["un-jeton-long", "court"] {
+            save_token(&path, token).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), token);
+        }
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// Arrêtée au milieu d'une frappe : rien ne reste enfoncé.
     #[tokio::test]
     async fn stopping_mid_typing_releases_what_is_held() {
-        #[derive(Default)]
-        struct Keys(std::cell::RefCell<Vec<(u32, bool)>>);
-        impl Keyboard for Keys {
-            async fn key(&self, code: u32, pressed: bool) -> Result<(), String> {
-                self.0.borrow_mut().push((code, pressed));
-                Ok(())
-            }
-        }
         let keys = Keys::default();
         // Maj, puis « A », relâchés dans l'ordre inverse.
         let events = [(42, true), (30, true), (30, false), (42, false)];

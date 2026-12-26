@@ -335,16 +335,7 @@ impl Dictation {
         let join = std::thread::Builder::new()
             .name("dictation".into())
             .spawn(move || {
-                let mut worker = Worker {
-                    pw,
-                    settings,
-                    key,
-                    events,
-                    notify,
-                    primary: Primary::None(String::new()),
-                    relays: Relays::new(Vec::new()),
-                    corrections_paused: HashMap::new(),
-                };
+                let mut worker = Worker::new(pw, settings, key, events, notify);
                 if let Some(message) = crash_of(|| worker.run(&rx)) {
                     worker.send(DictationEvent::Stopped(message));
                 }
@@ -497,6 +488,25 @@ struct Worker {
 }
 
 impl Worker {
+    fn new(
+        pw: SharedPw,
+        settings: DictationSettings,
+        key: Option<String>,
+        events: mpsc::Sender<DictationEvent>,
+        notify: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        Self {
+            pw,
+            settings,
+            key,
+            events,
+            notify,
+            primary: Primary::None(String::new()),
+            relays: Relays::new(Vec::new()),
+            corrections_paused: HashMap::new(),
+        }
+    }
+
     fn send(&self, event: DictationEvent) {
         let _ = self.events.send(event);
         (self.notify)();
@@ -1044,19 +1054,11 @@ impl Worker {
         if text.is_empty() {
             return CorrectionResult::NotAsked;
         }
-        let model = match (&correction.pick.engine, &correction.pick.model) {
-            (EngineId::Gemini(GeminiFamily::Text), Some(model)) => model.clone(),
-            _ => {
-                return CorrectionResult::Skipped(Skip::Failed(
-                    tr!("dictation.this_model_cant_correct_dictation_yet").into(),
-                ));
-            }
-        };
         let (timeout, key) = (correction.timeout, key.clone());
-        let paused = |until: &Instant| Instant::now() < *until;
-        if self.corrections_paused.get(&model).is_some_and(paused) {
-            return CorrectionResult::Skipped(Skip::Quota);
-        }
+        let model = match self.corrector(&correction.pick) {
+            Ok(model) => model,
+            Err(skip) => return CorrectionResult::Skipped(skip),
+        };
         self.send(DictationEvent::Correcting);
         let t = Instant::now();
         let vocabulary = words::vocabulary(&self.settings.words);
@@ -1079,6 +1081,19 @@ impl Worker {
                 CorrectionResult::Skipped(Skip::Quota)
             }
             Err(e) => CorrectionResult::Skipped(Skip::Failed(e.to_string())),
+        }
+    }
+
+    /// Le modèle de `pick`, s'il peut corriger maintenant.
+    fn corrector(&self, pick: &Pick) -> Result<String, Skip> {
+        let (EngineId::Gemini(GeminiFamily::Text), Some(model)) = (&pick.engine, &pick.model)
+        else {
+            let why = tr!("dictation.this_model_cant_correct_dictation_yet");
+            return Err(Skip::Failed(why.into()));
+        };
+        match self.corrections_paused.get(model) {
+            Some(until) if Instant::now() < *until => Err(Skip::Quota),
+            _ => Ok(model.clone()),
         }
     }
 
@@ -1151,7 +1166,446 @@ pub(crate) fn level(samples: &[f32]) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::AtomicUsize;
+
+    use voxbridge_audio_pw::{AudioError, PwThread};
+
+    use super::listeners::ServiceListener;
     use super::*;
+    use crate::services::http::testing::{http, serve};
+
+    /// Un service qui écoute à `url`, sans clé.
+    fn service(model: &str, url: &str) -> Listener {
+        Listener::Service(ServiceListener {
+            id: model.into(),
+            keyless: true,
+            address: url.into(),
+            model: model.into(),
+            name: format!("{model} · Essai"),
+        })
+    }
+
+    /// Ce qu'un service entend.
+    fn text(text: &str) -> Vec<u8> {
+        let body = format!(r#"{{"text": "{text}"}}"#);
+        http("200 OK", "Content-Type: application/json\r\n", body)
+    }
+
+    /// Un service en panne.
+    fn down() -> Vec<u8> {
+        let body = r#"{"error": {"message": "surchargé"}}"#;
+        let json = "Content-Type: application/json\r\n";
+        http("500 Internal Server Error", json, body)
+    }
+
+    /// Dictée en français par ces moteurs, le premier et ses relais.
+    fn settings(listeners: Vec<Listener>) -> DictationSettings {
+        let mut listeners = listeners.into_iter();
+        DictationSettings {
+            listen: listeners.next(),
+            relays: listeners.collect(),
+            language: Lang::new("fr"),
+            smart: true,
+            correction: None,
+            translation: None,
+            mic: Some("micro".into()),
+            words: Vec::new(),
+            output: DictationOutput::Type,
+            trigger: DictationTrigger::Hold,
+            per_app: Vec::new(),
+        }
+    }
+
+    /// Dictée sans aucun son de l'ordinateur : ouvrir le micro échoue.
+    fn worker(settings: DictationSettings) -> (Worker, mpsc::Receiver<DictationEvent>) {
+        let (events, rx) = mpsc::channel();
+        let pw = Arc::new(std::sync::Mutex::new(PwThread::lost()));
+        let worker = Worker::new(pw, settings, None, events, Arc::new(|| {}));
+        (worker, rx)
+    }
+
+    /// Son d'un appui relâché, en échantillons.
+    const SPOKEN: usize = STT_RATE as usize / 2;
+
+    /// Appui relâché, au son de cette force.
+    fn spoken(amplitude: f32) -> Listening {
+        let (mut producer, consumer) = rtrb::RingBuffer::new(RING);
+        for _ in 0..SPOKEN {
+            producer.push(amplitude).unwrap();
+        }
+        let now = Instant::now();
+        Listening {
+            consumer,
+            mic: None,
+            opened: now,
+            first_sound: None,
+            kept: Vec::new(),
+            total: 0,
+            peak: 0.0,
+            local: None,
+            gemini_failed: None,
+            translator: None,
+            released_at: Some(now),
+            last_level: now + Duration::from_secs(60),
+            to_deliver: true,
+            hands_free: None,
+            profile: None,
+            base: None,
+        }
+    }
+
+    /// Le seul texte rendu.
+    fn outcome(rx: &mpsc::Receiver<DictationEvent>) -> Outcome {
+        let mut texts = rx.try_iter().filter_map(|event| match event {
+            DictationEvent::Done(outcome) => Some(outcome),
+            _ => None,
+        });
+        let outcome = texts.next().expect("aucun texte");
+        assert!(texts.next().is_none(), "un seul texte");
+        outcome
+    }
+
+    /// L'énoncé entier part au service ; son texte, les mots de la liste
+    /// remplacés, sort comme le profil de l'application le veut. Les réglages
+    /// d'avant reviennent ensuite.
+    #[test]
+    fn a_dictation_is_written_as_its_profile_asks() {
+        let (url, sent) = serve(vec![text(r"bonjour ibiki\n à tous ")]);
+        let before = settings(vec![service("whisper", &url)]);
+        let (mut worker, rx) = worker(before.clone());
+        worker.load();
+        let ready = DictationEvent::Ready {
+            engine: "whisper · Essai".into(),
+            load: Duration::ZERO,
+        };
+        assert_eq!(rx.try_iter().last(), Some(ready));
+        let mut mail = settings(Vec::new());
+        mail.output = DictationOutput::Copy;
+        mail.words = vec![Word {
+            from: "ibiki".into(),
+            to: "Hibiki".into(),
+        }];
+        let base = worker.wear(mail);
+        assert_eq!(worker.settings.listen, before.listen);
+        worker.finish(Listening {
+            profile: Some("Mail".into()),
+            base: Some(Box::new(base)),
+            ..spoken(0.1)
+        });
+        assert_eq!(rx.try_recv(), Ok(DictationEvent::Transcribing));
+        let done = outcome(&rx);
+        assert_eq!(done.text, "bonjour Hibiki à tous");
+        assert_eq!(done.engine, "whisper · Essai");
+        assert_eq!(done.speech, Duration::from_millis(500));
+        assert_eq!(done.deliver, Some(DictationOutput::Copy));
+        assert_eq!(done.profile.as_deref(), Some("Mail"));
+        assert!(!done.mic_lost && done.mic_delay.is_some());
+        assert_eq!(worker.settings, before);
+        let sent = sent.recv().unwrap();
+        assert!(sent.body.len() > 2 * SPOKEN, "{}", sent.body.len());
+    }
+
+    /// Rien d'audible n'est envoyé ; un essai de la page n'est remis nulle
+    /// part.
+    #[test]
+    fn a_silent_press_is_sent_to_nobody() {
+        let (url, sent) = serve(vec![text("inventé")]);
+        let (mut worker, rx) = worker(settings(vec![service("whisper", &url)]));
+        worker.load();
+        worker.finish(Listening {
+            to_deliver: false,
+            ..spoken(SILENT_PEAK / 2.0)
+        });
+        let done = outcome(&rx);
+        assert_eq!((done.text.as_str(), done.deliver), ("", None));
+        assert_eq!(done.engine, "whisper · Essai");
+        assert!(sent.try_recv().is_err());
+    }
+
+    /// Un service en panne : son relais écrit le texte, et c'est dit ; sans
+    /// relais, la panne est dite et rien n'est écrit.
+    #[test]
+    fn a_service_that_fails_is_relayed_or_told() {
+        let (broken, _sent) = serve(vec![down(), down()]);
+        let (url, _heard) = serve(vec![text("relayé")]);
+        let listeners = vec![service("whisper", &broken), service("canary", &url)];
+        let (mut worker, rx) = worker(settings(listeners));
+        worker.load();
+        worker.finish(spoken(0.1));
+        let events: Vec<_> = rx.try_iter().skip(2).collect();
+        assert!(
+            matches!(&events[..], [
+                DictationEvent::Transcribing,
+                DictationEvent::Notice(relayed),
+                DictationEvent::Done(done),
+            ] if relayed.contains("canary") && done.text == "relayé"
+                && done.engine == i18n::as_relay("canary · Essai")),
+            "{events:?}"
+        );
+        worker.relays = Relays::new(Vec::new());
+        worker.finish(spoken(0.1));
+        let events: Vec<_> = rx.try_iter().collect();
+        assert!(
+            matches!(&events[..], [DictationEvent::Transcribing, DictationEvent::Failed(why)]
+                if why.starts_with("whisper · Essai") && why.contains("surchargé")),
+            "{events:?}"
+        );
+    }
+
+    /// Micro parti en route : dit avant le texte, qui n'est pas entier.
+    #[test]
+    fn a_microphone_lost_on_the_way_is_told_with_the_text() {
+        let (url, _sent) = serve(vec![text("bonjour")]);
+        let (mut worker, rx) = worker(settings(vec![service("whisper", &url)]));
+        worker.load();
+        let mic = OpenMic {
+            pw: worker.pw.clone(),
+            stats: Arc::default(),
+        };
+        worker.finish(Listening {
+            mic: Some(mic),
+            ..spoken(0.1)
+        });
+        let events: Vec<_> = rx.try_iter().skip(3).collect();
+        assert!(
+            matches!(&events[..], [DictationEvent::Notice(gone), DictationEvent::Done(done)]
+                if gone == tr!("dictation.the_microphone_went_away") && done.mic_lost),
+            "{events:?}"
+        );
+    }
+
+    /// Sans clé Gemini, le premier relais qui transcrit un énoncé entier
+    /// écoute à sa place, et les autres le relaient ; sans relais, la clé
+    /// manque.
+    #[test]
+    fn without_a_key_a_relay_stands_in_for_gemini() {
+        let (broken, _sent) = serve(vec![down()]);
+        let (url, _heard) = serve(vec![text("relayé")]);
+        let gemini = Listener::Gemini("gemini-a".into());
+        let mut listeners = vec![gemini.clone(), gemini.clone()];
+        listeners.extend([service("whisper", &broken), service("canary", &url)]);
+        let (mut worker, rx) = self::worker(settings(listeners));
+        worker.load();
+        let events: Vec<_> = rx.try_iter().collect();
+        assert!(
+            matches!(&events[..], [
+                DictationEvent::Loading,
+                DictationEvent::Notice(instead),
+                DictationEvent::Ready { engine, .. },
+            ] if instead.contains("whisper") && engine == "whisper · Essai"),
+            "{events:?}"
+        );
+        worker.finish(spoken(0.1));
+        assert_eq!(outcome(&rx).text, "relayé");
+        let (mut worker, rx) = self::worker(settings(vec![gemini]));
+        worker.load();
+        let no_key = DictationEvent::Failed(i18n::no_gemini_key().into());
+        assert_eq!(rx.try_iter().last(), Some(no_key));
+    }
+
+    /// Un texte sans traduction possible reste tel quel, et c'est dit ; déjà
+    /// dans la langue d'arrivée, il n'y a rien à traduire.
+    #[test]
+    fn a_text_that_cannot_be_translated_is_kept() {
+        let (url, _sent) = serve(vec![text("bonjour")]);
+        let mut settings = settings(vec![service("whisper", &url)]);
+        let into = |lang| {
+            Some(Translation {
+                pick: Pick::engine(EngineId::Nemotron),
+                target: Lang::new(lang),
+            })
+        };
+        settings.translation = into("en");
+        let (mut worker, rx) = worker(settings);
+        worker.load();
+        let translator = worker.translator();
+        worker.finish(Listening {
+            translator,
+            ..spoken(0.1)
+        });
+        let done = outcome(&rx);
+        assert_eq!(done.text, "bonjour");
+        let why = tr!("dictation.this_model_cant_translate_dictation_yet");
+        assert_eq!(done.translation, TranslationResult::Skipped(why.into()));
+        worker.settings.translation = into("fr");
+        assert!(worker.translator().is_none());
+        // Rien d'entendu : rien à traduire non plus.
+        let nothing = worker.translate(&mut String::new(), Some(Err(why.into())));
+        assert_eq!(nothing, TranslationResult::NotAsked);
+    }
+
+    /// Le quota du jour atteint suspend ce modèle, pas les autres ; un moteur
+    /// qui ne corrige pas le dit.
+    #[test]
+    fn a_model_out_of_quota_does_not_correct_for_a_while() {
+        let (mut worker, _rx) = worker(settings(Vec::new()));
+        let gemini = |model| Pick::gemini(GeminiFamily::Text, model);
+        let later = Instant::now() + QUOTA_PAUSE;
+        worker.corrections_paused.insert("a".into(), later);
+        worker.corrections_paused.insert("b".into(), Instant::now());
+        assert_eq!(worker.corrector(&gemini("a")), Err(Skip::Quota));
+        assert_eq!(worker.corrector(&gemini("b")).as_deref(), Ok("b"));
+        let other = worker.corrector(&Pick::engine(EngineId::Cohere));
+        assert!(matches!(other, Err(Skip::Failed(_))), "{other:?}");
+        // Sans clé, rien n'est corrigé, ni dit.
+        worker.settings.correction = Some(Correction {
+            pick: gemini("b"),
+            timeout: Duration::ZERO,
+        });
+        let nothing = worker.correct(&mut "bonjour".into());
+        assert_eq!(nothing, CorrectionResult::NotAsked);
+    }
+
+    /// Ce qui arrive pendant un chargement : l'appui tenu ouvre le micro
+    /// ensuite, l'appui relâché est dit perdu, les réglages sont pris avant.
+    #[test]
+    fn what_comes_while_loading_is_done_after() {
+        let told = |settings: DictationSettings, cmds: Vec<Cmd>| {
+            let (mut worker, rx) = worker(settings);
+            let (tx, commands) = mpsc::channel();
+            cmds.into_iter().for_each(|cmd| tx.send(cmd).unwrap());
+            drop(tx);
+            worker.run(&commands);
+            rx.try_iter().collect::<Vec<_>>()
+        };
+        let press = || Cmd::Press(Press::now(true, None));
+        let e = AudioError::Lost;
+        let no_sound = tr!("dictation.microphone");
+        // Aucune adresse n'est appelée : le micro ne s'ouvre pas.
+        let ready = settings(vec![service("whisper", "http://127.0.0.1:9")]);
+        let events = told(ready.clone(), vec![press()]);
+        assert!(
+            matches!(&events[..], [_, DictationEvent::Ready { .. }, DictationEvent::Failed(why)]
+                if *why == no_sound),
+            "{events:?}"
+        );
+        let events = told(ready.clone(), vec![press(), Cmd::Release]);
+        assert_eq!(events.last(), Some(&DictationEvent::Ignored));
+        assert_eq!(told(ready.clone(), Vec::new()).len(), 2);
+        let update = Cmd::Update(Box::new(Update {
+            settings: ready,
+            key: None,
+            reread: false,
+        }));
+        let nothing = tr!("dictation.no_listening_engine_chosen");
+        let events = told(settings(Vec::new()), vec![press(), Cmd::Release, update]);
+        assert!(
+            matches!(&events[..], [
+                DictationEvent::Loading,
+                DictationEvent::Failed(why),
+                DictationEvent::Loading,
+                DictationEvent::Ready { .. },
+                DictationEvent::Ignored,
+            ] if why == nothing),
+            "{events:?}"
+        );
+    }
+
+    /// Un appui passé pendant qu'un modèle arrivé se recharge en vain ne redit
+    /// pas l'échec.
+    #[test]
+    fn a_press_during_a_second_load_is_not_a_new_one() {
+        let (events, rx) = mpsc::channel();
+        let (tx, commands) = mpsc::channel();
+        tx.send(Cmd::ModelsChanged).unwrap();
+        // Au troisième événement, le second chargement commence.
+        let (tx, told) = (std::sync::Mutex::new(Some(tx)), AtomicUsize::new(0));
+        let notify = move || {
+            if told.fetch_add(1, Ordering::Relaxed) == 2 {
+                let tx = tx.lock().unwrap().take().unwrap();
+                for cmd in [Cmd::Press(Press::now(true, None)), Cmd::Release] {
+                    tx.send(cmd).unwrap();
+                }
+            }
+        };
+        let pw = Arc::new(std::sync::Mutex::new(PwThread::lost()));
+        Worker::new(pw, settings(Vec::new()), None, events, Arc::new(notify)).run(&commands);
+        let events: Vec<_> = rx.try_iter().collect();
+        assert!(
+            matches!(
+                &events[..],
+                [
+                    DictationEvent::Loading,
+                    DictationEvent::Failed(_),
+                    DictationEvent::Loading,
+                    DictationEvent::Failed(_),
+                ]
+            ),
+            "{events:?}"
+        );
+    }
+
+    /// Seul ce qui écoute recharge le moteur ; un modèle arrivé fait réessayer
+    /// celui qui n'avait pas pu se charger.
+    #[test]
+    fn only_what_listens_reloads_the_engine() {
+        let whisper = |model| service(model, "http://127.0.0.1:9");
+        let (mut worker, rx) = worker(settings(Vec::new()));
+        worker.load();
+        assert!(worker.retry_loading());
+        let mut next = settings(vec![whisper("whisper")]);
+        let mut take = |settings: &DictationSettings| {
+            worker.apply_update(Update {
+                settings: settings.clone(),
+                key: None,
+                reread: true,
+            })
+        };
+        assert!(take(&next));
+        next.output = DictationOutput::Copy;
+        assert!(!take(&next));
+        next.relays = vec![whisper("canary")];
+        assert!(take(&next));
+        assert_eq!(worker.settings, next);
+        assert!(!worker.retry_loading());
+        assert_eq!(worker.primary_name(), "whisper · Essai");
+        let loads = rx.try_iter().filter(|e| *e == DictationEvent::Loading);
+        assert_eq!(loads.count(), 4);
+    }
+
+    /// Le micro ne s'ouvre pas sous le profil d'une application : les réglages
+    /// d'avant reviennent.
+    #[test]
+    fn a_press_that_cannot_listen_gives_the_settings_back() {
+        let before = settings(vec![service("whisper", "http://127.0.0.1:9")]);
+        let (mut worker, rx) = worker(before.clone());
+        worker.load();
+        let mut mail = before.clone();
+        mail.output = DictationOutput::Copy;
+        let profile = AppProfile {
+            name: "Mail".into(),
+            apps: Vec::new(),
+            settings: mail,
+        };
+        assert!(worker.press(Press::now(true, Some(profile))).is_none());
+        let last = rx.try_iter().last();
+        assert!(matches!(last, Some(DictationEvent::Failed(_))), "{last:?}");
+        assert_eq!(worker.settings, before);
+    }
+
+    /// Gemini rend un texte, une erreur, ou s'arrête sans rien dire.
+    #[test]
+    fn gemini_is_waited_for_until_it_answers_or_stops() {
+        let answer = |event: Option<SttEvent>| {
+            let (tx, rx) = mpsc::channel();
+            tx.send(SttEvent::Notice("connexion".into())).unwrap();
+            event.into_iter().for_each(|e| tx.send(e).unwrap());
+            drop(tx);
+            wait_gemini(&rx)
+        };
+        let done = SttEvent::Final {
+            id: 0,
+            text: "bonjour".into(),
+            start: None,
+            end: None,
+            provisional: false,
+        };
+        assert_eq!(answer(Some(done)), Ok("bonjour".into()));
+        let failed = SttEvent::Failed("refusé".into());
+        assert_eq!(answer(Some(failed)), Err("refusé".into()));
+        let nothing = tr!("dictation.gemini_no_answer").to_owned();
+        assert_eq!(answer(None), Err(nothing));
+    }
 
     /// Sans micro à elle, la dictée écoute celui des Réglages.
     #[test]
@@ -1232,21 +1686,11 @@ mod tests {
     #[test]
     #[ignore = "serveur PipeWire"]
     fn a_crash_gives_the_microphone_back() {
-        let pw: SharedPw = Arc::new(std::sync::Mutex::new(
-            voxbridge_audio_pw::PwThread::spawn().unwrap(),
-        ));
-        let cfg = AppConfig::default();
-        let chain = catalog::chain_of(&cfg, &Default::default(), Activity::Dictation);
-        let mut settings = DictationSettings::new(&cfg, &chain);
-        settings.mic = Some("faux_micro".into());
-        settings.relays.clear();
-        settings.listen = Some(Listener::Service(listeners::ServiceListener {
-            id: "essai".into(),
-            keyless: true,
-            address: "http://127.0.0.1:9".into(),
-            model: "m".into(),
-            name: "m · Essai".into(),
-        }));
+        let pw: SharedPw = Arc::new(std::sync::Mutex::new(PwThread::spawn().unwrap()));
+        let settings = DictationSettings {
+            mic: Some("faux_micro".into()),
+            ..settings(vec![service("m", "http://127.0.0.1:9")])
+        };
         // Plante à l'annonce suivante une fois `armed`.
         let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let press = |armed: &Arc<std::sync::atomic::AtomicBool>| {
@@ -1276,6 +1720,51 @@ mod tests {
             dictation.release();
             assert!(rx.iter().any(|e| matches!(e, DictationEvent::Done(_))));
         }
+    }
+
+    /// Relâché un instant, le même énoncé continue ; en mains libres, c'est le
+    /// second appui qui l'arrête. Demande une source `faux_micro`.
+    #[test]
+    #[ignore = "serveur PipeWire"]
+    fn a_sentence_ends_when_the_shortcut_says_so() {
+        let pw = Arc::new(std::sync::Mutex::new(PwThread::spawn().unwrap()));
+        let mut settings = DictationSettings {
+            mic: Some("faux_micro".into()),
+            ..settings(vec![service("m", "http://127.0.0.1:9")])
+        };
+        let (tx, rx) = mpsc::channel();
+        let dictation = Dictation::spawn(pw, settings.clone(), None, tx, Arc::new(|| {}));
+        let next = |wanted: fn(&DictationEvent) -> bool| {
+            std::iter::from_fn(|| rx.recv_timeout(Duration::from_secs(5)).ok())
+                .find(wanted)
+                .expect("rien n'est venu")
+        };
+        let listens = |e: &DictationEvent| matches!(e, DictationEvent::Listening);
+        let ends = |e: &DictationEvent| matches!(e, DictationEvent::Done(_));
+        // L'écoute continue pendant ce temps.
+        let goes_on = || {
+            std::thread::sleep(RELEASE_TAIL * 3);
+            assert!(!rx.try_iter().any(|e| ends(&e)));
+        };
+        dictation.press();
+        next(listens);
+        dictation.release();
+        dictation.press();
+        goes_on();
+        dictation.release();
+        next(ends);
+        settings.trigger = DictationTrigger::HandsFree;
+        dictation.update(Box::new(Update {
+            settings,
+            key: None,
+            reread: false,
+        }));
+        dictation.press();
+        next(listens);
+        dictation.release();
+        goes_on();
+        dictation.press();
+        next(ends);
     }
 
     /// Une phrase entière perdue passe avant le début perdu d'une autre.

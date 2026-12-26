@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 
 use icu_normalizer::ComposingNormalizerBorrowed;
-use x11rb::protocol::xkb::{ConnectionExt as _, ID, MapPart, NameDetail};
+use x11rb::protocol::xkb::{ConnectionExt as _, ID, KeySymMap, KeyType, MapPart, NameDetail};
 use x11rb::protocol::xproto::ConnectionExt as _;
 use xkeysym::Keysym;
 
@@ -143,39 +143,7 @@ impl Keymap {
             gnome_keyboard::group_of(&String::from_utf8_lossy(&symbols), layout)
         });
         let group = named.unwrap_or_else(|| usize::from(u8::from(state.group)));
-        let mut keys = Vec::new();
-        for (i, km) in syms.iter().enumerate() {
-            let x_code = u32::from(reply.first_key_sym) + i as u32;
-            let groups = usize::from(km.group_info & 0x0f);
-            if groups == 0 || km.width == 0 || x_code < 8 {
-                continue;
-            }
-            // Groupe actif, ramené dans ceux de la touche.
-            let g = group % groups;
-            let Some(kt) = types.get(usize::from(km.kt_index[g])) else {
-                continue;
-            };
-            let width = usize::from(km.width);
-            let levels = (0..width.min(usize::from(kt.num_levels)))
-                .map(|level| {
-                    let keysym = km.syms.get(g * width + level).copied().unwrap_or(0);
-                    let mods = if level == 0 {
-                        Some(0)
-                    } else {
-                        kt.map
-                            .iter()
-                            .filter(|e| e.active && usize::from(e.level) == level)
-                            .map(|e| u16::from(e.mods_mask))
-                            .min_by_key(|m| m.count_ones())
-                    };
-                    (keysym, mods)
-                })
-                .collect();
-            keys.push(KeyLevels {
-                code: x_code - 8,
-                levels,
-            });
-        }
+        let keys = keys_of(reply.first_key_sym, &syms, &types, group);
         let caps_locked = caps.unwrap_or_else(|| u16::from(state.locked_mods) & 0x02 != 0);
         Ok(Self::from_keys(&keys, caps_locked))
     }
@@ -318,6 +286,39 @@ impl Keymap {
     }
 }
 
+/// Touches de la table XKB (`syms`, la première au code X `first`) pour le
+/// groupe actif : une touche qui en a moins le ramène dans les siens.
+fn keys_of(first: u8, syms: &[KeySymMap], types: &[KeyType], group: usize) -> Vec<KeyLevels> {
+    let key = |(x_code, km): (u32, &KeySymMap)| {
+        let groups = usize::from(km.group_info & 0x0f);
+        if groups == 0 || km.width == 0 {
+            return None;
+        }
+        // Les codes X commencent à 8.
+        let code = x_code.checked_sub(8)?;
+        let g = group % groups;
+        let kt = types.get(usize::from(km.kt_index[g]))?;
+        let width = usize::from(km.width);
+        let levels = (0..width.min(usize::from(kt.num_levels)))
+            .map(|level| {
+                let keysym = km.syms.get(g * width + level).copied().unwrap_or(0);
+                let mods = if level == 0 {
+                    Some(0)
+                } else {
+                    kt.map
+                        .iter()
+                        .filter(|e| e.active && usize::from(e.level) == level)
+                        .map(|e| u16::from(e.mods_mask))
+                        .min_by_key(|m| m.count_ones())
+                };
+                (keysym, mods)
+            })
+            .collect();
+        Some(KeyLevels { code, levels })
+    };
+    (u32::from(first)..).zip(syms).filter_map(key).collect()
+}
+
 /// `base` avec `accent`, en une seule lettre si elle existe : « â » et le point
 /// souscrit donnent « ậ ».
 fn with_accent(base: char, accent: char) -> Option<char> {
@@ -400,7 +401,69 @@ const DEAD_KEYS: &[(u32, char)] = &[
 
 #[cfg(test)]
 mod tests {
+    use x11rb::protocol::xkb::KTMapEntry;
+    use x11rb::protocol::xproto::ModMask;
+
     use super::*;
+
+    /// Table XKB à deux dispositions : le groupe actif donne ses signes et ses
+    /// modificateurs, une touche qui n'en a qu'un le garde.
+    #[test]
+    fn keys_are_read_for_the_active_layout() {
+        let entry = |level, mods: u16, active| KTMapEntry {
+            active,
+            mods_mask: ModMask::from(mods),
+            level,
+            mods_mods: ModMask::from(mods),
+            mods_vmods: 0u16.into(),
+        };
+        let kind = |num_levels, map| KeyType {
+            mods_mask: ModMask::from(0u16),
+            mods_mods: ModMask::from(0u16),
+            mods_vmods: 0u16.into(),
+            num_levels,
+            has_preserve: false,
+            map,
+            preserve: Vec::new(),
+        };
+        let types = [
+            kind(1, Vec::new()),
+            // Le plus simple des modificateurs actifs mène au niveau.
+            kind(
+                3,
+                vec![
+                    entry(1, SHIFT_MASK | LEVEL3_MASK, true),
+                    entry(1, SHIFT_MASK, true),
+                    entry(2, LEVEL3_MASK, false),
+                ],
+            ),
+        ];
+        let key = |kt_index, group_info, width, syms: &[u32]| KeySymMap {
+            kt_index,
+            group_info,
+            width,
+            syms: syms.to_vec(),
+        };
+        let syms = [
+            // Avant la première touche d'un clavier.
+            key([0; 4], 1, 1, &[0x20]),
+            key([1, 1, 0, 0], 2, 3, &[0x61, 0x41, 0xe6, 0x71, 0x51]),
+            key([0; 4], 1, 1, &[0x20]),
+            // Sans signe, ou d'un type inconnu.
+            key([0; 4], 0, 0, &[]),
+            key([9; 4], 1, 1, &[0x62]),
+        ];
+        let read = |group| {
+            let keys = keys_of(7, &syms, &types, group);
+            let keys = keys.into_iter().map(|k| (k.code, k.levels));
+            keys.collect::<Vec<_>>()
+        };
+        let space = (1, vec![(0x20, Some(0))]);
+        let french = vec![(0x61, Some(0)), (0x41, Some(SHIFT_MASK)), (0xe6, None)];
+        assert_eq!(read(0), [(0, french), space.clone()]);
+        let other = vec![(0x71, Some(0)), (0x51, Some(SHIFT_MASK)), (0, None)];
+        assert_eq!(read(1), [(0, other), space]);
+    }
 
     const DEAD_ACUTE: u32 = 0xfe51;
     const DEAD_CIRCUMFLEX: u32 = 0xfe52;
