@@ -1,0 +1,68 @@
+# Un tag « v<version> », la version de Cargo.toml, construit l'AppImage et la
+# publie. Le dépôt est privé : la publication l'est aussi.
+name: AppImage
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+jobs:
+  appimage:
+    # Même CUDA (12.4) et même g++-13 qu'ici : ceux des paquets d'Ubuntu.
+    runs-on: ubuntu-26.04
+    timeout-minutes: 300
+    permissions:
+      contents: write # créer la publication
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Comparer le tag à la version de Cargo.toml
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          if [[ $GITHUB_REF_NAME != "v$version" ]]; then
+            echo "::error::le tag $GITHUB_REF_NAME ne correspond pas à la version $version de Cargo.toml"
+            exit 1
+          fi
+          {
+            echo "VOXBRIDGE_VERSION=$version"
+            echo "VOXBRIDGE_APPIMAGE_OUT=dist/voxbridge-$version-x86_64.AppImage"
+          } >>"$GITHUB_ENV"
+
+      - name: Installer les paquets nécessaires
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            g++-13 libpipewire-0.3-dev libspa-0.2-dev nvidia-cuda-toolkit \
+            pkg-config squashfs-tools
+
+      # Rust et libclang : ceux de mise.toml. Pas de cache : celui d'un tag ne
+      # sert pas au suivant.
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+        with:
+          cache: false
+
+      - name: Construire l'AppImage
+        env:
+          VOXBRIDGE_APPIMAGE_FETCH: "1"
+        run: mise run appimage
+
+      - name: Lancer l'AppImage
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: "1" # sans FUSE
+        run: |
+          shown=$("$VOXBRIDGE_APPIMAGE_OUT" --version)
+          echo "$shown"
+          [[ $shown == "voxbridge $VOXBRIDGE_VERSION" ]]
+
+      - name: Publier
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd dist && sha256sum ./*.AppImage >SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes \
+            --title "voxbridge $VOXBRIDGE_VERSION" \
+            "$VOXBRIDGE_APPIMAGE_OUT" dist/SHA256SUMS
