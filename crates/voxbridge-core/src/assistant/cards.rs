@@ -373,7 +373,7 @@ mod tests {
     use super::super::tests::{dialogue, fin, partial};
     use super::*;
     use crate::stt::SttEvent;
-    use crate::transcript::Voice;
+    use crate::transcript::{Track, Voice};
 
     impl Auto {
         /// Sans tri : la demande à envoyer à `now`, s'il y en a une.
@@ -415,6 +415,28 @@ mod tests {
             AutoStep::Send(req) => req,
             other => panic!("demande attendue : {other:?}"),
         }
+    }
+
+    /// Appli traduite : la phrase suivante commence avant que la traduction de
+    /// la précédente arrive ; la réplique n'est pas finie.
+    #[test]
+    fn a_translated_sentence_under_way_holds_the_cards() {
+        let flow = Track::Flow(Voice::Them);
+        let heard = |id: u64, text: &str| SttEvent::OriginalPartial {
+            id: Some(id),
+            text: text.into(),
+        };
+        let mut t = Transcript::default();
+        let mut auto = Auto::new();
+        t.open(flow, true);
+        t.apply(flow, &heard(0, "Our provider guarantees 99.99%,"), 1.0);
+        t.apply(flow, &heard(1, "how much"), 2.5);
+        let first = fin(0, "Notre prestataire garantit 99,99 %,", 0.0, 2.0);
+        t.apply(flow, &first, 3.0);
+        assert!(auto.next(&t, 4.0).is_none(), "il parle encore");
+        t.apply(flow, &heard(1, ""), 4.5);
+        t.apply(flow, &fin(1, "ça fait combien ?", 2.0, 4.0), 5.0);
+        assert!(auto.next(&t, 5.0).is_some());
     }
 
     /// Une réplique de l'interlocuteur en trois segments, interrogée toutes les 100 ms.

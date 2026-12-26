@@ -388,19 +388,15 @@ fn pieces(text: &str, max_chars: usize) -> Vec<&str> {
             for word in split_after(sentence, |s, i| {
                 s[i..].starts_with(char::is_whitespace) && !s[..i].ends_with(char::is_whitespace)
             }) {
-                if word.chars().count() <= max_chars {
-                    out.push(word);
-                } else {
-                    // Mot plus long que la limite : coupé brutalement.
-                    let mut rest = word;
-                    while !rest.is_empty() {
-                        let end = rest
-                            .char_indices()
-                            .nth(max_chars)
-                            .map_or(rest.len(), |(i, _)| i);
-                        out.push(&rest[..end]);
-                        rest = &rest[end..];
-                    }
+                // Un mot plus long que la limite est coupé brutalement.
+                let mut rest = word;
+                while !rest.is_empty() {
+                    let end = rest
+                        .char_indices()
+                        .nth(max_chars)
+                        .map_or(rest.len(), |(i, _)| i);
+                    out.push(&rest[..end]);
+                    rest = &rest[end..];
                 }
             }
         }

@@ -241,6 +241,23 @@ mod tests {
         assert!(!caps.supports(Some(&Lang::new("es")), &en));
     }
 
+    /// L'arrêt lève le drapeau du moteur et attend sa fin.
+    #[test]
+    fn a_stopped_session_has_ended() {
+        let (ended, end) = std::sync::mpsc::channel();
+        let session = spawn_session("essai", move |stop| {
+            while !stop.load(Ordering::Relaxed) {
+                std::thread::yield_now();
+            }
+            ended.send(()).unwrap();
+        })
+        .unwrap();
+        let stopping = std::thread::spawn(move || session.stop());
+        let wait = std::time::Duration::from_secs(10);
+        end.recv_timeout(wait).expect("le moteur tourne encore");
+        stopping.join().unwrap();
+    }
+
     #[test]
     fn gemini_supports_any_pair_and_auto_detect() {
         let caps = EngineKind::Gemini.caps();

@@ -583,6 +583,18 @@ mod tests {
         // Première phrase de la session, même courte : elle ouvre une voix.
         let mut c = Clusters::default();
         assert_eq!(c.assign(&voice(3, 0.0), 0.5).cluster, 0);
+        assert_eq!(c.assign(&voice(3, 0.0), 2.0).cluster, 0);
+    }
+
+    /// Le centre suit une voix qui change : loin de sa première phrase, une
+    /// autre lui revient encore.
+    #[test]
+    fn a_long_phrase_moves_its_centre() {
+        let at = |degrees: f32| vec![degrees.to_radians().cos(), degrees.to_radians().sin()];
+        let mut c = Clusters::default();
+        for degrees in [0.0, 50.0, 80.0] {
+            assert_eq!(c.assign(&at(degrees), 2.0).cluster, 0, "{degrees}");
+        }
     }
 
     #[test]
@@ -753,6 +765,28 @@ mod tests {
         assert!(a.len() == 1 && b.len() == 1 && a != b, "{done:?}");
         // B reste une voix provisoire, jamais confirmée : « ? ».
         assert_eq!(known.confirmed(), 1);
+    }
+
+    /// Des bouts de parole trop courts pour une empreinte, sans pause entre
+    /// eux, en font une ensemble.
+    #[test]
+    fn speech_that_comes_in_bits_is_learned_whole() {
+        let world = World::new(&[(0.0, 3.0, 0)]);
+        let mut bridge = Bridge::new(true);
+        for bit in 0..5 {
+            let range = bit * RATE * 6 / 10..(bit + 1) * RATE * 6 / 10;
+            let upto = range.end;
+            let at = Assignment {
+                cluster: 0,
+                confirmed_now: false,
+            };
+            bridge.listen(&[(range, at)], upto, |r| world.audio(r), World::embed);
+        }
+        assert!(bridge.voices[0].own.main().is_none(), "encore en cours");
+        bridge.end(|r| world.audio(r), World::embed);
+        let (print, seconds) = bridge.voices[0].own.main().unwrap();
+        assert!(cosine(&print, &voice(0, 0.0)) > 0.9);
+        assert_eq!(seconds, 3.0);
     }
 
     #[test]

@@ -369,6 +369,11 @@ mod tests {
             ["Das ist z. B. ein Haus, d. h. ein Heim.", ""]
         );
         assert_eq!(cut("Il en a 3. Mais non."), ["Il en a 3.", "Mais non.", ""]);
+        // Une lettre seule finit la phrase quand rien ne s'abrège après elle.
+        assert_eq!(
+            cut("Siehe Anhang d. Danach geht es weiter."),
+            ["Siehe Anhang d.", "Danach geht es weiter.", ""]
+        );
         for whole in [
             "Im 19. Jahrhundert, d. h. Autos gab es nicht.",
             "Siehe Nr. 5 oder ca. 30 Seiten.",
