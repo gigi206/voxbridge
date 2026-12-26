@@ -16,13 +16,15 @@ use sherpa_onnx::{
 use voxbridge_core::i18n::tr;
 use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedArchive, PinnedFile};
 
+use crate::folder::Folder;
 use crate::gate::{self, Gated};
 use crate::spoken;
 
-const DIR: &str = "piper-fr_FR-siwis-medium-2026-11";
-/// Ancienne version (archive de sherpa-onnx), supprimée avec la voix ou une
-/// fois la nouvelle installée.
-const OLD_DIR: &str = "vits-piper-fr_FR-siwis-medium";
+/// La version précédente venait d'une archive de sherpa-onnx.
+const FOLDER: Folder = Folder::replacing(
+    "piper-fr_FR-siwis-medium-2026-11",
+    "vits-piper-fr_FR-siwis-medium",
+);
 
 /// Modèle d'origine, épinglé (révision, taille et SHA-256 de Hugging Face,
 /// vérifiés au téléchargement le 2026-12-16).
@@ -119,30 +121,20 @@ fn models_dir() -> Result<PathBuf, String> {
 
 /// Dossier de la voix si elle est complète.
 pub fn local_dir() -> Option<PathBuf> {
-    let dir = models_dir().ok()?.join(DIR);
+    let dir = models_dir().ok()?.join(FOLDER.name);
     voxbridge_fetch::is_complete(&dir, VOICE.check).then_some(dir)
 }
 
-/// Place libérée en supprimant la voix. L'ancienne version ne compte
-/// qu'avec la nouvelle installée : seule, elle n'est pas un téléchargement
-/// commencé.
+/// Place libérée en supprimant la voix.
 pub fn removable_size() -> u64 {
     let installed = local_dir().is_some();
-    models_dir().map_or(0, |root| {
-        [DIR, OLD_DIR]
-            .iter()
-            .filter(|&&d| installed || d == DIR)
-            .map(|d| voxbridge_fetch::removable_size(&root.join(d)))
-            .sum()
-    })
+    models_dir().map_or(0, |root| FOLDER.removable_size(&root, installed))
 }
 
-/// Supprime la voix, ancienne version comprise (refusé pendant son
-/// téléchargement) ; renvoie les octets libérés.
+/// Supprime la voix (refusé pendant son téléchargement) ; renvoie les octets
+/// libérés.
 pub fn remove() -> Result<u64, String> {
-    let root = models_dir()?;
-    Ok(voxbridge_fetch::remove_install(&root.join(DIR))?
-        + voxbridge_fetch::remove_install(&root.join(OLD_DIR))?)
+    FOLDER.remove(&models_dir()?)
 }
 
 /// Télécharge (fichiers vérifiés) et convertit la voix, puis supprime
@@ -152,12 +144,9 @@ pub fn download(
     cancel: &AtomicBool,
 ) -> Result<PathBuf, String> {
     let root = models_dir()?;
-    let dir = root.join(DIR);
+    let dir = root.join(FOLDER.name);
     install(&dir, on_progress, cancel)?;
-    // Sans effet sur la nouvelle voix : un échec laisse seulement un dossier.
-    if root.join(OLD_DIR).exists() {
-        let _ = voxbridge_fetch::remove_install(&root.join(OLD_DIR));
-    }
+    FOLDER.drop_old(&root);
     Ok(dir)
 }
 
@@ -337,7 +326,7 @@ mod tests {
     #[ignore = "télécharge 70 Mo"]
     fn installs_and_speaks() {
         let root = std::env::temp_dir().join(format!("voxbridge-siwis-{}", std::process::id()));
-        let dir = root.join(DIR);
+        let dir = root.join(FOLDER.name);
         let mut last = 0;
         install(
             &dir,

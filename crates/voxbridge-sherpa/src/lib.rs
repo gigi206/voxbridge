@@ -7,6 +7,7 @@
 
 pub mod asr;
 pub mod diarize;
+mod folder;
 mod gate;
 pub mod piper;
 pub mod speakers;

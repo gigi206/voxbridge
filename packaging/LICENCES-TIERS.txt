@@ -78,10 +78,11 @@ Téléchargés à la demande, absents de l'AppImage :
   entraînée par Piper à partir d'une voix Hi-Fi TTS, CC-BY 4.0  https://www.openslr.org/109/
   https://huggingface.co/rhasspy/piper-voices (modèle converti au format de sherpa-onnx)
 - poids Hibiki (Kyutai) : CC-BY 4.0  https://huggingface.co/kyutai/hibiki-1b-rs-q8
-- reconnaissance vocale (exports sherpa-onnx, release asr-models), vérifié le 2026-10-16 :
+- reconnaissance vocale (export sherpa-onnx, release asr-models), vérifié le 2026-10-16 :
   - Nemotron 3.5 ASR streaming 0.6B (NVIDIA) : OpenMDW-1.1  https://openmdw.ai/license/1-1/
     https://huggingface.co/nvidia/nemotron-3.5-asr-streaming-0.6b
-  - Silero VAD : MIT  https://github.com/snakers4/silero-vad
+- détection de la parole : Silero VAD 6.3, du dépôt de ses auteurs, vérifié le 2026-12-26 :
+  MIT  https://github.com/snakers4/silero-vad
 - Cohere Transcribe 2.0, GGUF Q4_K_M de l'auteur de transcribe.cpp, vérifié le 2026-12-17 :
   Apache-2.0  https://huggingface.co/CohereLabs/cohere-transcribe-2.0
   https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf
