@@ -14,17 +14,14 @@ use sherpa_onnx::{
     OfflineTtsVitsModelConfig,
 };
 use voxbridge_core::i18n::tr;
-use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedArchive, PinnedFile};
+use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedArchive, PinnedFile, Place, Previous};
 
-use crate::folder::Folder;
 use crate::gate::{self, Gated};
 use crate::spoken;
 
-/// La version précédente venait d'une archive de sherpa-onnx.
-const FOLDER: Folder = Folder::replacing(
-    "piper-fr_FR-siwis-medium-2026-11",
-    "vits-piper-fr_FR-siwis-medium",
-);
+const FOLDER: &str = "piper-fr_FR-siwis-medium-2026-11";
+/// La version précédente venait d'une archive de sherpa-onnx, rangée autrement.
+const PREVIOUS: &[Previous] = &[Previous::retired("vits-piper-fr_FR-siwis-medium")];
 
 /// Modèle d'origine, épinglé (révision, taille et SHA-256 de Hugging Face,
 /// vérifiés au téléchargement le 2026-12-16).
@@ -115,26 +112,15 @@ pub const DOWNLOAD_SIZE: u64 = VOICE.file.1 + MODEL.1;
 /// Place occupée une fois installée, en octets.
 pub const DISK_SIZE: u64 = VOICE.installed;
 
-fn models_dir() -> Result<PathBuf, String> {
-    Ok(voxbridge_paths::models_dir("sherpa").ok_or(tr!("common.home_folder_not_found"))?)
+/// Dossiers de la voix.
+pub fn place() -> Option<Place> {
+    let dir = voxbridge_paths::models_dir("sherpa")?.join(FOLDER);
+    Some(Place::among_others(dir, VOICE.check, PREVIOUS))
 }
 
 /// Dossier de la voix si elle est complète.
 pub fn local_dir() -> Option<PathBuf> {
-    let dir = models_dir().ok()?.join(FOLDER.name);
-    voxbridge_fetch::is_complete(&dir, VOICE.check).then_some(dir)
-}
-
-/// Place libérée en supprimant la voix.
-pub fn removable_size() -> u64 {
-    let installed = local_dir().is_some();
-    models_dir().map_or(0, |root| FOLDER.removable_size(&root, installed))
-}
-
-/// Supprime la voix (refusé pendant son téléchargement) ; renvoie les octets
-/// libérés.
-pub fn remove() -> Result<u64, String> {
-    FOLDER.remove(&models_dir()?)
+    place()?.installed()
 }
 
 /// Télécharge (fichiers vérifiés) et convertit la voix, puis supprime
@@ -143,11 +129,10 @@ pub fn download(
     on_progress: impl FnMut(&DownloadProgress),
     cancel: &AtomicBool,
 ) -> Result<PathBuf, String> {
-    let root = models_dir()?;
-    let dir = root.join(FOLDER.name);
-    install(&dir, on_progress, cancel)?;
-    FOLDER.drop_old(&root);
-    Ok(dir)
+    let place = place().ok_or(tr!("common.home_folder_not_found"))?;
+    install(place.dir(), on_progress, cancel)?;
+    place.drop_old();
+    Ok(place.dir().to_owned())
 }
 
 fn install(
@@ -277,6 +262,16 @@ impl PiperVoice {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Une autre version prend un autre dossier : l'ancien va dans
+    /// [`PREVIOUS`].
+    #[test]
+    fn each_version_has_its_own_folder() {
+        assert_eq!(
+            (FOLDER, &MODEL.2[..8], &VOICE.file.2[..8]),
+            ("piper-fr_FR-siwis-medium-2026-11", "b1d946fd", "4135ccf8")
+        );
+    }
     use std::sync::{Arc, Mutex};
 
     #[test]
@@ -326,7 +321,7 @@ mod tests {
     #[ignore = "télécharge 70 Mo"]
     fn installs_and_speaks() {
         let root = std::env::temp_dir().join(format!("voxbridge-siwis-{}", std::process::id()));
-        let dir = root.join(FOLDER.name);
+        let dir = root.join(FOLDER);
         let mut last = 0;
         install(
             &dir,

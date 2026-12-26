@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::atomic::AtomicBool;
 
-use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedZip};
+use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedZip, Place};
 
 use crate::i18n::tr;
 
@@ -80,16 +80,19 @@ pub fn licence() -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|e| crate::i18n::io_reason(&e))
 }
 
-pub fn dir() -> Option<PathBuf> {
-    voxbridge_paths::cache_dir(format!("{FOLDER}/{}", release()?.folder))
+/// Leurs dossiers : un par version de CUDA.
+pub fn place() -> Option<Place> {
+    let release = release()?;
+    let dir = voxbridge_paths::cache_dir(format!("{FOLDER}/{}", release.folder))?;
+    let files = voxbridge_fetch::zip_files(&release.wheels);
+    Some(Place::alone(dir, files, |folder| {
+        Some(format!("CUDA {}", version_of(folder)))
+    }))
 }
 
 /// Téléchargées par voxbridge, complètes.
 pub fn installed() -> bool {
-    let files = release().map(|r| voxbridge_fetch::zip_files(&r.wheels));
-    dir()
-        .zip(files)
-        .is_some_and(|(d, files)| voxbridge_fetch::is_complete(&d, &files))
+    place().is_some_and(|p| p.installed().is_some())
 }
 
 /// À télécharger, puis sur le disque (octets).
@@ -106,85 +109,16 @@ pub fn download(
     progress: &mut dyn FnMut(&DownloadProgress),
     cancel: &AtomicBool,
 ) -> Result<(), String> {
-    let (dir, release) = dir().zip(release()).ok_or_else(crate::i18n::no_home)?;
+    let (place, release) = place().zip(release()).ok_or_else(crate::i18n::no_home)?;
     voxbridge_fetch::install_zips(
-        &dir,
+        place.dir(),
         &release.wheels,
         progress,
         cancel,
         FetchLimits::DEFAULT,
     )?;
-    remove_others(&dir);
+    place.drop_old();
     Ok(())
-}
-
-/// Celles d'une autre version de CUDA, laissées par une autre version de
-/// voxbridge : leurs dossiers à côté de `dir`.
-fn others(dir: &Path) -> Vec<PathBuf> {
-    let entries = dir.parent().and_then(|p| std::fs::read_dir(p).ok());
-    let mut others: Vec<PathBuf> = entries
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_dir())
-        .map(|p| {
-            let name = p.to_string_lossy();
-            PathBuf::from(name.strip_suffix(".partial").unwrap_or(&name))
-        })
-        .filter(|p| p != dir)
-        .collect();
-    others.sort();
-    others.dedup();
-    others
-}
-
-/// Retire celles d'une autre version, que `dir` remplace ; pas grave si elles
-/// restent.
-fn remove_others(dir: &Path) {
-    for other in others(dir) {
-        let _ = voxbridge_fetch::remove_install(&other);
-    }
-}
-
-/// Place qu'elles prennent, téléchargement commencé compris.
-pub fn removable_size() -> u64 {
-    dir().map_or(0, |d| voxbridge_fetch::removable_size(&d))
-}
-
-/// Les supprime, autres versions comprises ; renvoie les octets libérés.
-pub fn remove() -> Result<u64, String> {
-    let dir = dir().ok_or_else(crate::i18n::no_home)?;
-    let mut freed = voxbridge_fetch::remove_install(&dir)?;
-    for other in others(&dir) {
-        freed += voxbridge_fetch::remove_install(&other)?;
-    }
-    Ok(freed)
-}
-
-/// Celles d'une autre version, encore sur le disque.
-#[derive(Clone, Debug)]
-pub struct Old {
-    pub version: String,
-    pub size: u64,
-}
-
-pub fn old() -> Option<Old> {
-    old_beside(&dir()?)
-}
-
-fn old_beside(dir: &Path) -> Option<Old> {
-    let others = others(dir);
-    let size = others
-        .iter()
-        .map(|d| voxbridge_fetch::removable_size(d))
-        .sum();
-    let versions: Vec<_> = others
-        .iter()
-        .filter_map(|d| Some(version_of(d.file_name()?.to_str()?)))
-        .collect();
-    let version = versions.join(", ");
-    (size > 0).then_some(Old { version, size })
 }
 
 /// `cuda-12.4.127` : sa version.
@@ -198,7 +132,8 @@ pub fn version() -> &'static str {
 }
 
 /// Leur nom, avec la version de CUDA.
-pub fn title(version: &str) -> String {
+pub fn title() -> String {
+    let version = version();
     tr!("nvidia.libraries")
 }
 
@@ -280,7 +215,7 @@ pub fn foreign() -> Option<&'static Path> {
     static FOREIGN: OnceLock<Option<PathBuf>> = OnceLock::new();
     let find = || {
         let maps = std::fs::read_to_string("/proc/self/maps").ok()?;
-        loaded_elsewhere(&maps, &dir()?)
+        loaded_elsewhere(&maps, place()?.dir())
     };
     if libraries() != Libraries::InUse {
         return None;
@@ -377,33 +312,6 @@ mod tests {
         ] {
             assert!(read_list(bad).is_none(), "{bad}");
         }
-    }
-
-    /// Seules celles de cette version restent, avec leur verrou.
-    #[test]
-    fn a_new_version_replaces_the_old_ones() {
-        let root = std::env::temp_dir().join(format!("voxbridge-nvidia-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        for name in ["cuda-2", "cuda-1", "cuda-1.partial", "cuda-0.partial"] {
-            std::fs::create_dir_all(root.join(name)).unwrap();
-            std::fs::write(root.join(name).join("lib.so"), "x").unwrap();
-        }
-        for name in ["cuda-2.lock", "cuda-1.lock"] {
-            std::fs::write(root.join(name), "").unwrap();
-        }
-        let new = root.join("cuda-2");
-        assert_eq!(others(&new), [root.join("cuda-0"), root.join("cuda-1")]);
-        let old = old_beside(&new).unwrap();
-        assert_eq!((old.version.as_str(), old.size), ("0, 1", 3));
-        remove_others(&new);
-        assert!(old_beside(&new).is_none());
-        let mut left: Vec<_> = std::fs::read_dir(&root)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().into_string().unwrap())
-            .collect();
-        left.sort();
-        assert_eq!(left, ["cuda-2", "cuda-2.lock"]);
-        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// Le lanceur lit la même liste et ouvre le même dossier.

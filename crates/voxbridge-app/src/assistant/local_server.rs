@@ -19,10 +19,9 @@ use voxbridge_core::local_decision::{
     self, GGUF_NAME, GGUF_SHA256, GGUF_SIZE, KNOWN_GGUF_SIZES, VRAM_NEEDED_MIB,
 };
 use voxbridge_core::sync::LockExt as _;
-use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedFile};
 
 use crate::i18n::tr;
-use crate::llama::{self, Launched, Loading, last_log_line, launch};
+use crate::llama::{self, Launched, Loading, OwnGguf, last_log_line, launch};
 
 /// Attente de `/health` avant de le dire en retard (chargement mesuré :
 /// quelques secondes).
@@ -31,39 +30,11 @@ const READY_LATE: Duration = Duration::from_secs(180);
 const READY_POLL: Duration = Duration::from_millis(500);
 
 /// Modèle téléchargé par voxbridge.
-const GGUF_FILES: [PinnedFile; 1] = [(GGUF_NAME, GGUF_SIZE, GGUF_SHA256)];
-
-/// Dossier du modèle téléchargé par voxbridge.
-pub fn own_gguf_dir() -> Option<PathBuf> {
-    voxbridge_paths::models_dir("d3-mini")
-}
-
-/// Modèle téléchargé par voxbridge, complet.
-pub fn own_gguf() -> Option<PathBuf> {
-    own_gguf_dir()
-        .filter(|d| voxbridge_fetch::is_complete(d, &GGUF_FILES))
-        .map(|d| d.join(GGUF_NAME))
-}
-
-/// Tailles du modèle : à télécharger, puis sur le disque.
-pub const GGUF_SIZES: (u64, u64) = (GGUF_SIZE, GGUF_SIZE);
-
-/// Télécharge le modèle (version épinglée, SHA-256 vérifié).
-pub fn download_gguf(
-    progress: &mut dyn FnMut(&DownloadProgress),
-    cancel: &AtomicBool,
-) -> Result<(), String> {
-    let dir = own_gguf_dir().ok_or_else(crate::i18n::no_home)?;
-    voxbridge_fetch::install(
-        &dir,
-        &GGUF_FILES,
-        |_| local_decision::gguf_url(),
-        Vec::new,
-        progress,
-        cancel,
-        FetchLimits::DEFAULT,
-    )
-}
+pub const GGUF: OwnGguf = OwnGguf {
+    folder: "d3-mini",
+    file: &[(GGUF_NAME, GGUF_SIZE, GGUF_SHA256)],
+    url: local_decision::gguf_url,
+};
 
 /// GGUF de d3-mini d'un autre programme (dossier du garde d'opencode,
 /// `D3_HOME` compris), à la taille d'une version publiée.
@@ -90,7 +61,7 @@ pub fn foreign_gguf() -> Option<PathBuf> {
 /// GGUF de d3-mini servi : celui de voxbridge, sinon celui d'un autre
 /// programme.
 pub fn find_gguf() -> Option<PathBuf> {
-    own_gguf().or_else(foreign_gguf)
+    GGUF.path().or_else(foreign_gguf)
 }
 
 /// Quelque chose écoute déjà sur ce port.
@@ -260,8 +231,10 @@ impl Drop for LocalServer {
 mod tests {
     use std::path::Path;
 
+    use voxbridge_fetch::DownloadProgress;
+
     use super::*;
-    use crate::llama::{download_server, own_server, own_server_dir};
+    use crate::llama::{download_server, own_server};
 
     /// Lâché avant d'avoir répondu : sa mémoire est rendue aussitôt, le
     /// suivant peut se lancer.
@@ -303,14 +276,14 @@ mod tests {
                 }
             };
             let result = match item {
-                "modele" => download_gguf(&mut progress, &cancel),
+                "modele" => GGUF.download(&mut progress, &cancel),
                 "serveur" => download_server(&mut progress, &cancel),
                 other => panic!("{other} : modele ou serveur"),
             };
             println!("{item} : {result:?} en {:.0} s", t0.elapsed().as_secs_f64());
             result.unwrap();
         }
-        println!("modèle : {:?}\nserveur : {:?}", own_gguf(), own_server());
+        println!("modèle : {:?}\nserveur : {:?}", GGUF.path(), own_server());
     }
 
     /// Essai réel de Supprimer (même appel que le bouton) : copies de
@@ -323,11 +296,11 @@ mod tests {
             return println!("VOXBRIDGE_TEST_D3_REMOVE=1 pour supprimer");
         }
         let foreign = foreign_gguf();
-        for dir in [own_gguf_dir(), own_server_dir()].into_iter().flatten() {
-            let freed = voxbridge_fetch::remove_install(&dir).unwrap();
-            println!("{} : {freed} octets libérés", dir.display());
+        for place in [GGUF.place(), llama::place()].into_iter().flatten() {
+            let freed = place.remove().unwrap();
+            println!("{} : {freed} octets libérés", place.dir().display());
         }
-        assert!(own_gguf().is_none() && own_server().is_none());
+        assert!(GGUF.path().is_none() && own_server().is_none());
         assert_eq!(foreign_gguf(), foreign);
     }
 

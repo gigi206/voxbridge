@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use voxbridge_core::config::{Lang, LocalVoice};
-use voxbridge_fetch::DownloadProgress;
+use voxbridge_fetch::{DownloadProgress, Place};
 use voxbridge_pocket::{Language, PocketVoice};
 use voxbridge_sherpa::piper::{self, PiperVoice};
 
@@ -82,17 +82,11 @@ pub fn sizes(voice: LocalVoice) -> (u64, u64) {
     }
 }
 
-pub fn removable_size(voice: LocalVoice) -> u64 {
+/// Dossiers de la voix ; pour Pocket, le français entier.
+pub fn place(voice: LocalVoice) -> Option<Place> {
     match voice {
-        LocalVoice::Pocket => voxbridge_pocket::removable_size(),
-        LocalVoice::Siwis => piper::removable_size(),
-    }
-}
-
-pub fn remove(voice: LocalVoice) -> Result<u64, String> {
-    match voice {
-        LocalVoice::Pocket => voxbridge_pocket::remove(),
-        LocalVoice::Siwis => piper::remove(),
+        LocalVoice::Pocket => voxbridge_pocket::place(Language::French),
+        LocalVoice::Siwis => piper::place(),
     }
 }
 

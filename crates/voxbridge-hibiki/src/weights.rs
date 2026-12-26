@@ -7,7 +7,7 @@ use std::sync::atomic::AtomicBool;
 use voxbridge_core::config::HibikiWeights;
 use voxbridge_core::i18n::tr;
 pub use voxbridge_fetch::DownloadProgress;
-use voxbridge_fetch::{FetchLimits, PinnedFile};
+use voxbridge_fetch::{FetchLimits, PinnedFile, Place};
 
 /// Révision Hugging Face et fichiers attendus (nom, taille, SHA-256), relevés
 /// et vérifiés au spike S-b1.
@@ -73,8 +73,14 @@ fn pinned(weights: HibikiWeights) -> Pinned {
     }
 }
 
-fn target_dir(weights: HibikiWeights) -> Option<PathBuf> {
-    Some(voxbridge_paths::models_dir(weights.hf_repo())?.join(pinned(weights).revision))
+/// Dossiers de ces poids : un par révision du dépôt. Mimi et le tokenizer,
+/// s'ils sont partagés (liens physiques) avec l'autre variante, ne comptent pas
+/// et lui restent.
+pub fn place(weights: HibikiWeights) -> Option<Place> {
+    let pin = pinned(weights);
+    let dir = voxbridge_paths::models_dir(weights.hf_repo())?.join(pin.revision);
+    // Une révision est une empreinte : elle ne dirait rien.
+    Some(Place::alone(dir, pin.files, |_| None))
 }
 
 /// Dossier des poids s'il est complet : tous les fichiers épinglés, à la
@@ -82,26 +88,7 @@ fn target_dir(weights: HibikiWeights) -> Option<PathBuf> {
 /// téléchargement). Un fichier tronqué rend les poids absents : le
 /// téléchargement les répare.
 pub fn local_dir(weights: HibikiWeights) -> Option<PathBuf> {
-    let dir = target_dir(weights)?;
-    voxbridge_fetch::is_complete(&dir, pinned(weights).files).then_some(dir)
-}
-
-/// Place libérée en supprimant ces poids : Mimi et le tokenizer, s'ils sont
-/// partagés (liens physiques) avec l'autre variante, restent.
-pub fn removable_size(weights: HibikiWeights) -> u64 {
-    target_dir(weights).map_or(0, |dir| voxbridge_fetch::removable_size(&dir))
-}
-
-/// Supprime ces poids (refusé pendant leur téléchargement) ; renvoie les
-/// octets libérés. L'autre variante garde ses fichiers communs.
-pub fn remove(weights: HibikiWeights) -> Result<u64, String> {
-    let dir = target_dir(weights).ok_or_else(no_home)?;
-    let freed = voxbridge_fetch::remove_install(&dir)?;
-    // Dossier du dépôt (`kyutai/hibiki-1b-rs-q8`) vide : retiré aussi.
-    if let Some(repo) = dir.parent() {
-        let _ = std::fs::remove_dir(repo);
-    }
-    Ok(freed)
+    place(weights)?.installed()
 }
 
 /// Taille totale à télécharger, en octets.
@@ -118,7 +105,8 @@ pub fn download(
     cancel: &AtomicBool,
 ) -> Result<PathBuf, String> {
     let pin = pinned(weights);
-    let dir = target_dir(weights).ok_or_else(no_home)?;
+    let place = place(weights).ok_or(tr!("common.home_folder_not_found"))?;
+    let dir = place.dir();
     let url = |name: &str| {
         format!(
             "https://huggingface.co/{}/resolve/{}/{}",
@@ -136,7 +124,7 @@ pub fn download(
             .collect()
     };
     voxbridge_fetch::install(
-        &dir,
+        dir,
         pin.files,
         url,
         others,
@@ -144,11 +132,8 @@ pub fn download(
         cancel,
         FetchLimits::DEFAULT,
     )?;
-    Ok(dir)
-}
-
-fn no_home() -> String {
-    tr!("common.home_folder_not_found").to_owned()
+    place.drop_old();
+    Ok(dir.to_owned())
 }
 
 #[cfg(test)]

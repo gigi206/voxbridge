@@ -23,9 +23,8 @@ use voxbridge_core::i18n::tr;
 use voxbridge_core::stt::STT_RATE;
 use voxbridge_core::sync::LockExt as _;
 use voxbridge_core::text::unspaced;
-use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedArchive, PinnedFile};
+use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedArchive, PinnedFile, Place, Previous};
 
-use crate::folder::Folder;
 use crate::gate::{self, Gated};
 
 const RELEASE: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/";
@@ -59,7 +58,7 @@ pub const COHERE: PinnedFile = (
     "27ce7f9d9a69bf00353e8d69a17a4a79f070fad993a3e836ab76514589da8890",
 );
 const COHERE_REPO: &str = "https://huggingface.co/handy-computer/cohere-transcribe-2.0-gguf/resolve/c5ee570b152bafdede71a08da15a10526d889209/";
-const COHERE_DIR: Folder = Folder::new("cohere-transcribe-2.0-Q4_K_M");
+const COHERE_DIR: &str = "cohere-transcribe-2.0-Q4_K_M";
 
 /// Cohere Transcribe 2.0 Nano (456 M, Q8_0) : sous-titres en direct. Moins
 /// juste, et invente du texte sur un son entièrement nul : à n'utiliser que
@@ -70,7 +69,7 @@ pub const COHERE_NANO: PinnedFile = (
     "2afb16bce03e75f2c25aefc3dbc0eaba8734a98a6ddb3bba50147d6b6fcbcd89",
 );
 const COHERE_NANO_REPO: &str = "https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf/resolve/e964315c3683c5c767418452ccce0819f455ac11/";
-const COHERE_NANO_DIR: Folder = Folder::new("cohere-transcribe-2.0-nano-Q8_0");
+const COHERE_NANO_DIR: &str = "cohere-transcribe-2.0-nano-Q8_0";
 
 /// Détecteur de parole (un seul fichier ONNX), version 6.3 du dépôt de ses
 /// auteurs : sherpa-onnx ne publie que la 4, qui prend des souffles pour de la
@@ -81,7 +80,20 @@ pub const SILERO: PinnedFile = (
     "f6f4407b41e05e277e7f5cfd9b9ae957b1dfe763c6076a934734c0b448e09b31",
 );
 const SILERO_REPO: &str = "https://raw.githubusercontent.com/snakers4/silero-vad/63d4a2a7bfce8cd9bb39ed8fa0afcb5236d73e01/src/silero_vad/data/";
-const SILERO_DIR: Folder = Folder::replacing("silero-vad-6.3", "silero-vad");
+const SILERO_DIR: &str = "silero-vad-6.3";
+/// La 4 se charge et découpe la parole avec le même moteur et les mêmes
+/// réglages (essai du 2026-12-27) : elle sert jusqu'à la mise à jour.
+const SILERO_4: PinnedFile = (
+    SILERO.0,
+    643_854,
+    "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6",
+);
+const SILERO_PREVIOUS: &[Previous] = &[Previous::serving(
+    "silero-vad",
+    &[SILERO_4],
+    "Silero 4",
+    "Silero 6.3",
+)];
 
 /// Empreinte de voix (plusieurs interlocuteurs) : NeMo TitaNet small, release
 /// `speaker-recongition-models` (sic) de sherpa-onnx ; SHA-256 de son
@@ -93,7 +105,7 @@ pub const TITANET: PinnedFile = (
 );
 const SPEAKERS_RELEASE: &str =
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/";
-const TITANET_DIR: Folder = Folder::new("titanet-small");
+const TITANET_DIR: &str = "titanet-small";
 
 /// Qui parle quand (Nemotron 3 Diarization, 100 M, Q8_0, 8 voix au plus) :
 /// distinction « précise » des interlocuteurs. SHA-256 vérifiée au
@@ -104,7 +116,7 @@ pub const DIARIZER: PinnedFile = (
     "8bb6dbb3de10c94f2b413e83e0219f6a7c4a86e3a9be3074e2b46e17b9770028",
 );
 const DIARIZER_REPO: &str = "https://huggingface.co/handy-computer/Nemotron-3-Diarization-gguf/resolve/dfb4385f5adcd8a108821404b787dbf3835b4590/";
-const DIARIZER_DIR: Folder = Folder::new("nemotron-3-diarization-Q8_0");
+const DIARIZER_DIR: &str = "nemotron-3-diarization-Q8_0";
 
 /// Modèle local de reconnaissance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -135,9 +147,9 @@ macro_rules! all_asr_models {
 all_asr_models!(Nemotron, Cohere, CohereNano, Silero, Speakers, Diarizer);
 
 impl AsrModel {
-    fn folder(self) -> Folder {
+    fn folder(self) -> &'static str {
         match self {
-            AsrModel::Nemotron => Folder::new(NEMOTRON.root),
+            AsrModel::Nemotron => NEMOTRON.root,
             AsrModel::Cohere => COHERE_DIR,
             AsrModel::CohereNano => COHERE_NANO_DIR,
             AsrModel::Silero => SILERO_DIR,
@@ -146,10 +158,18 @@ impl AsrModel {
         }
     }
 
-    /// Dossier d'installation sous `root` (par défaut
+    /// Ses dossiers sous `root` (par défaut
     /// `~/.cache/voxbridge/models/sherpa`).
-    pub fn dir_in(self, root: &Path) -> PathBuf {
-        root.join(self.folder().name)
+    pub fn place_in(self, root: &Path) -> Place {
+        let previous = match self {
+            AsrModel::Silero => SILERO_PREVIOUS,
+            _ => &[],
+        };
+        Place::among_others(root.join(self.folder()), self.files(), previous)
+    }
+
+    pub fn place(self) -> Option<Place> {
+        Some(self.place_in(&default_root()?))
     }
 
     fn files(self) -> &'static [PinnedFile] {
@@ -161,11 +181,6 @@ impl AsrModel {
             AsrModel::Speakers => std::slice::from_ref(&TITANET),
             AsrModel::Diarizer => std::slice::from_ref(&DIARIZER),
         }
-    }
-
-    /// Le dossier contient tous les fichiers, à la bonne taille.
-    pub fn complete_in(self, dir: &Path) -> bool {
-        voxbridge_fetch::is_complete(dir, self.files())
     }
 
     /// Octets à télécharger, puis occupés une fois installé.
@@ -180,20 +195,10 @@ impl AsrModel {
         }
     }
 
-    /// Dossier installé, s'il est complet.
+    /// Dossier installé, s'il est complet : une version précédente qui sert
+    /// encore, faute de la nouvelle.
     pub fn local_dir(self) -> Option<PathBuf> {
-        let dir = self.dir_in(&default_root()?);
-        self.complete_in(&dir).then_some(dir)
-    }
-
-    pub fn removable_size(self) -> u64 {
-        let installed = self.local_dir().is_some();
-        default_root().map_or(0, |root| self.folder().removable_size(&root, installed))
-    }
-
-    pub fn remove(self) -> Result<u64, String> {
-        let root = default_root().ok_or(tr!("common.home_folder_not_found"))?;
-        self.folder().remove(&root)
+        self.place()?.installed()
     }
 
     /// Télécharge (SHA-256 vérifié, place libre contrôlée) et installe.
@@ -212,19 +217,20 @@ impl AsrModel {
         on_progress: impl FnMut(&DownloadProgress),
         cancel: &AtomicBool,
     ) -> Result<PathBuf, String> {
-        let dir = self.dir_in(root);
+        let place = self.place_in(root);
+        let dir = place.dir();
         let source = match self {
             AsrModel::Nemotron => {
                 let url = format!("{RELEASE}{}", NEMOTRON.file.0);
                 voxbridge_fetch::install_archive(
-                    &dir,
+                    dir,
                     &NEMOTRON,
                     &url,
                     on_progress,
                     cancel,
                     FetchLimits::DEFAULT,
                 )?;
-                return Ok(dir);
+                return Ok(installed(&place));
             }
             AsrModel::Cohere => COHERE_REPO,
             AsrModel::CohereNano => COHERE_NANO_REPO,
@@ -233,7 +239,7 @@ impl AsrModel {
             AsrModel::Diarizer => DIARIZER_REPO,
         };
         voxbridge_fetch::install(
-            &dir,
+            dir,
             self.files(),
             |name| format!("{source}{name}"),
             Vec::new,
@@ -241,9 +247,14 @@ impl AsrModel {
             cancel,
             FetchLimits::DEFAULT,
         )?;
-        self.folder().drop_old(root);
-        Ok(dir)
+        Ok(installed(&place))
     }
+}
+
+/// La version attendue est là : les précédentes partent.
+fn installed(place: &Place) -> PathBuf {
+    place.drop_old();
+    place.dir().to_owned()
 }
 
 fn default_root() -> Option<PathBuf> {
@@ -776,8 +787,36 @@ mod tests {
         assert_eq!(at, [text, "12時", "時"]);
     }
 
-    /// Mise à jour réelle, dans un dossier temporaire : l'ancien détecteur ne
-    /// passe pas pour le nouveau, et part une fois celui-ci installé.
+    /// Une autre version prend un autre dossier (`voxbridge_fetch::Place`) :
+    /// changer une empreinte ici, c'est changer le dossier à côté et déclarer
+    /// l'ancien dans [`AsrModel::place_in`].
+    #[test]
+    fn each_version_has_its_own_folder() {
+        let pinned = AsrModel::ALL.map(|m| {
+            let (_, _, sha256) = match m {
+                AsrModel::Nemotron => NEMOTRON.file,
+                other => other.files()[0],
+            };
+            (m.folder(), &sha256[..8])
+        });
+        assert_eq!(
+            pinned,
+            [
+                (
+                    "sherpa-onnx-nemotron-3.5-asr-streaming-0.6b-560ms-int8-2026-06-11",
+                    "c6bf5e0d"
+                ),
+                ("cohere-transcribe-2.0-Q4_K_M", "27ce7f9d"),
+                ("cohere-transcribe-2.0-nano-Q8_0", "2afb16bc"),
+                ("silero-vad-6.3", "f6f4407b"),
+                ("titanet-small", "ad4a1802"),
+                ("nemotron-3-diarization-Q8_0", "8bb6dbb3"),
+            ]
+        );
+    }
+
+    /// Mise à jour réelle, dans un dossier temporaire : l'ancien détecteur
+    /// sert en attendant, et part une fois le nouveau installé.
     /// `cargo test -p voxbridge-sherpa -- --ignored replaces`
     #[test]
     #[ignore = "télécharge 2 Mo"]
@@ -787,17 +826,18 @@ mod tests {
         std::fs::create_dir_all(&old).unwrap();
         std::fs::write(old.join(SILERO.0), vec![0; 643_854]).unwrap();
         let model = AsrModel::Silero;
-        assert!(!model.complete_in(&model.dir_in(&root)));
+        assert_eq!(model.place_in(&root).installed(), Some(old.clone()));
         let dir = model
             .download_in(&root, |_| {}, &AtomicBool::new(false))
             .unwrap();
-        assert!(model.complete_in(&dir) && !old.exists());
+        assert_eq!(model.place_in(&root).installed(), Some(dir.clone()));
+        assert!(!old.exists());
         // De la parole n'est pas inventée dans une minute de silence.
         let mut vad = Vad::load(&dir.join(SILERO.0), 0.5, 20.0).unwrap();
         let mut heard = 0;
         vad.accept(&vec![0.0; 960_000], |_, events| heard += events.len());
         assert_eq!(heard, 0);
-        assert_eq!(model.folder().remove(&root), Ok(SILERO.1));
+        assert_eq!(model.place_in(&root).remove(), Ok(SILERO.1));
         std::fs::remove_dir_all(root).unwrap();
     }
 

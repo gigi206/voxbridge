@@ -116,11 +116,14 @@ fn model_dir(args: &TranscribeArgs, model: AsrModel) -> Result<PathBuf> {
         Some(dir) => dir.clone(),
         None => voxbridge_paths::models_dir("sherpa").context("HOME absent")?,
     };
-    let dir = model.dir_in(&root);
-    if !model.complete_in(&dir) {
-        bail!("{model:?} absent ou incomplet dans {}", dir.display());
+    let place = model.place_in(&root);
+    match place.installed() {
+        Some(dir) => Ok(dir),
+        None => bail!(
+            "{model:?} absent ou incomplet dans {}",
+            place.dir().display()
+        ),
     }
-    Ok(dir)
 }
 
 fn gemini(args: &TranscribeArgs, mode: Mode) -> Result<(GeminiStt, mpsc::Receiver<SttEvent>)> {

@@ -4,6 +4,8 @@
 //! `.tar.bz2` et `.tar.gz` épinglées sont vérifiées puis extraites (chemins
 //! contrôlés) ; d'une archive `.zip`, seuls les fichiers épinglés sont pris.
 
+mod place;
+
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::ops::Range;
@@ -13,6 +15,8 @@ use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 use voxbridge_i18n::{colon, io_reason, net_reason, number, tr};
+
+pub use place::{NameOf, Old, Place, Previous};
 
 /// Fichier attendu : nom (relatif au dossier), taille en octets, SHA-256.
 pub type PinnedFile = (&'static str, u64, &'static str);

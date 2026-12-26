@@ -16,7 +16,7 @@ use eframe::egui;
 use voxbridge_core::catalog::{Chains, EngineId};
 use voxbridge_core::config::{AppConfig, EngineKind, HibikiWeights, Lang, LocalVoice, Side};
 use voxbridge_core::usages::{self, LocalPart};
-use voxbridge_fetch::{DownloadProgress, EXTRACTING};
+use voxbridge_fetch::{DownloadProgress, EXTRACTING, Old, Place};
 use voxbridge_pocket::Language;
 use voxbridge_sherpa::asr::AsrModel;
 
@@ -30,7 +30,7 @@ use crate::nvidia::{self, Libraries};
 use crate::subtitles::local_translation as hy_mt3;
 use crate::theme::{pal, regular};
 use crate::weights_dl::{self, DownloadMsg};
-use crate::{flows, gpu, llama, local_voice};
+use crate::{gpu, llama, local_voice};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum LocalModel {
@@ -107,7 +107,7 @@ impl LocalModel {
             }
             LocalModel::D3Mini => tr!("local_models.d3_mini_model").to_owned(),
             LocalModel::LlamaCpp => tr!("local_models.llama_cpp_server").to_owned(),
-            LocalModel::NvidiaLibraries => nvidia::title(nvidia::version()),
+            LocalModel::NvidiaLibraries => nvidia::title(),
             LocalModel::HyMt3 => tr!("local_models.hy_mt3_translation").to_owned(),
             LocalModel::PocketLanguage(l) => {
                 let lang = pocket_language(l);
@@ -187,24 +187,42 @@ impl LocalModel {
         }
     }
 
-    fn present(self) -> bool {
+    /// Ses dossiers, copies de voxbridge seulement (celles d'un autre
+    /// programme : [`LocalModel::foreign`]) ; aucun pour une voix de Pocket,
+    /// rangée dans celui de sa langue.
+    fn place(self) -> Option<Place> {
         match self {
-            LocalModel::Hibiki(w) => flows::hibiki_weights_present(w),
-            // Comme les autres langues : la voix choisie, Estelle comprise,
-            // se vérifie à part ([`LocalModel::PocketVoice`]).
-            LocalModel::Voice(LocalVoice::Pocket) => {
-                voxbridge_pocket::language_installed(Language::French)
-            }
-            LocalModel::Voice(v) => local_voice::dir(v).is_some(),
-            LocalModel::Asr(m) => m.local_dir().is_some(),
-            // Copies de voxbridge ; celles d'un autre programme : `foreign`.
-            LocalModel::D3Mini => local_server::own_gguf().is_some(),
-            LocalModel::LlamaCpp => llama::own_server().is_some(),
-            LocalModel::NvidiaLibraries => nvidia::installed(),
-            LocalModel::HyMt3 => hy_mt3::own_gguf().is_some(),
-            LocalModel::PocketLanguage(l) => voxbridge_pocket::language_installed(l),
-            LocalModel::PocketVoice(l, v) => voxbridge_pocket::installed(l, v).is_some(),
+            LocalModel::Hibiki(w) => weights_dl::place(w),
+            LocalModel::Voice(v) => local_voice::place(v),
+            LocalModel::Asr(m) => m.place(),
+            LocalModel::D3Mini => local_server::GGUF.place(),
+            LocalModel::LlamaCpp => llama::place(),
+            LocalModel::NvidiaLibraries => nvidia::place(),
+            LocalModel::HyMt3 => hy_mt3::GGUF.place(),
+            LocalModel::PocketLanguage(l) => voxbridge_pocket::place(l),
+            LocalModel::PocketVoice(..) => None,
         }
+    }
+
+    /// Ce que voxbridge en a sur le disque.
+    fn on_disk(self) -> OnDisk {
+        if let LocalModel::PocketVoice(l, v) = self {
+            let present = voxbridge_pocket::installed(l, v).is_some();
+            return OnDisk {
+                present,
+                size: if present {
+                    voxbridge_pocket::sizes(l, v).1
+                } else {
+                    0
+                },
+                old: None,
+            };
+        }
+        self.place().map_or_else(OnDisk::default, |place| OnDisk {
+            present: place.installed().is_some(),
+            size: place.size(),
+            old: place.old(),
+        })
     }
 
     /// À télécharger, puis occupé sur le disque une fois installé (octets).
@@ -214,10 +232,10 @@ impl LocalModel {
             LocalModel::Hibiki(w) => weights_dl::download_size(w).map(|s| (s, s)),
             LocalModel::Voice(v) => Some(local_voice::sizes(v)),
             LocalModel::Asr(m) => Some(m.sizes()),
-            LocalModel::D3Mini => Some(local_server::GGUF_SIZES),
+            LocalModel::D3Mini => Some(local_server::GGUF.sizes()),
             LocalModel::LlamaCpp => Some(llama::SERVER_SIZES),
             LocalModel::NvidiaLibraries => nvidia::sizes(),
-            LocalModel::HyMt3 => Some(hy_mt3::GGUF_SIZES),
+            LocalModel::HyMt3 => Some(hy_mt3::GGUF.sizes()),
             // La langue : son modèle et la voix par défaut.
             LocalModel::PocketLanguage(l) => {
                 let (all, _) = voxbridge_pocket::sizes(l, voxbridge_pocket::DEFAULT_VOICE);
@@ -316,7 +334,7 @@ impl LocalModel {
     /// télécharge à sa place.
     pub(super) fn foreign(self) -> Option<(PathBuf, bool)> {
         match self {
-            LocalModel::D3Mini if local_server::own_gguf().is_none() => {
+            LocalModel::D3Mini if local_server::GGUF.path().is_none() => {
                 local_server::foreign_gguf().map(|p| (p, true))
             }
             LocalModel::LlamaCpp if llama::own_server().is_none() => {
@@ -331,46 +349,11 @@ impl LocalModel {
         }
     }
 
-    fn removable(self) -> u64 {
-        match self {
-            LocalModel::Hibiki(w) => weights_dl::removable_size(w),
-            LocalModel::Voice(v) => local_voice::removable_size(v),
-            LocalModel::Asr(m) => m.removable_size(),
-            LocalModel::D3Mini => {
-                local_server::own_gguf_dir().map_or(0, |d| voxbridge_fetch::removable_size(&d))
-            }
-            LocalModel::LlamaCpp => {
-                llama::own_server_dir().map_or(0, |d| voxbridge_fetch::removable_size(&d))
-            }
-            LocalModel::NvidiaLibraries => nvidia::removable_size(),
-            LocalModel::HyMt3 => {
-                hy_mt3::own_gguf_dir().map_or(0, |d| voxbridge_fetch::removable_size(&d))
-            }
-            LocalModel::PocketLanguage(l) => voxbridge_pocket::language_removable_size(l),
-            LocalModel::PocketVoice(l, v) => {
-                voxbridge_pocket::installed(l, v).map_or(0, |_| voxbridge_pocket::sizes(l, v).1)
-            }
-        }
-    }
-
     fn remove(self) -> Result<u64, String> {
-        match self {
-            LocalModel::Hibiki(w) => weights_dl::remove(w),
-            LocalModel::Voice(v) => local_voice::remove(v),
-            LocalModel::Asr(m) => m.remove(),
-            LocalModel::D3Mini => local_server::own_gguf_dir()
-                .ok_or_else(crate::i18n::no_home)
-                .and_then(|d| voxbridge_fetch::remove_install(&d)),
-            LocalModel::LlamaCpp => llama::own_server_dir()
-                .ok_or_else(crate::i18n::no_home)
-                .and_then(|d| voxbridge_fetch::remove_install(&d)),
-            LocalModel::NvidiaLibraries => nvidia::remove(),
-            LocalModel::HyMt3 => hy_mt3::own_gguf_dir()
-                .ok_or_else(crate::i18n::no_home)
-                .and_then(|d| voxbridge_fetch::remove_install(&d)),
-            LocalModel::PocketLanguage(l) => voxbridge_pocket::remove_language(l),
-            LocalModel::PocketVoice(l, v) => voxbridge_pocket::remove_voice(l, v),
+        if let LocalModel::PocketVoice(l, v) = self {
+            return voxbridge_pocket::remove_voice(l, v);
         }
+        self.place().ok_or_else(crate::i18n::no_home)?.remove()
     }
 
     fn spawn_download(
@@ -388,7 +371,7 @@ impl LocalModel {
                 m.download(progress, cancel).map(|_| ())
             }),
             LocalModel::D3Mini => spawn_fetch(tx, cancel, notify, |progress, cancel| {
-                local_server::download_gguf(progress, cancel)
+                local_server::GGUF.download(progress, cancel)
             }),
             LocalModel::LlamaCpp => spawn_fetch(tx, cancel, notify, |progress, cancel| {
                 llama::download_server(progress, cancel)
@@ -397,7 +380,7 @@ impl LocalModel {
                 nvidia::download(progress, cancel)
             }),
             LocalModel::HyMt3 => spawn_fetch(tx, cancel, notify, |progress, cancel| {
-                hy_mt3::download_gguf(progress, cancel)
+                hy_mt3::GGUF.download(progress, cancel)
             }),
             LocalModel::PocketLanguage(l) => {
                 spawn_fetch(tx, cancel, notify, move |progress, cancel| {
@@ -552,11 +535,20 @@ enum Licence {
 }
 
 /// Ce que voxbridge a d'un modèle sur le disque.
+#[derive(Default)]
 struct OnDisk {
-    /// Complet.
+    /// Complet : la version attendue, ou une précédente qui sert encore.
     present: bool,
+    /// Place de la version attendue, téléchargement commencé compris.
     size: u64,
-    old: Option<nvidia::Old>,
+    old: Option<Old>,
+}
+
+impl OnDisk {
+    /// Une version précédente sert, faute de la nouvelle.
+    fn outdated(&self) -> bool {
+        self.old.as_ref().is_some_and(|old| old.serves)
+    }
 }
 
 #[derive(Default)]
@@ -578,17 +570,16 @@ pub(super) struct LocalModels {
 
 impl LocalModels {
     fn status(&mut self, model: LocalModel) -> &OnDisk {
-        self.status.entry(model).or_insert_with(|| OnDisk {
-            present: model.present(),
-            size: model.removable(),
-            old: (model == LocalModel::NvidiaLibraries)
-                .then(nvidia::old)
-                .flatten(),
-        })
+        self.status.entry(model).or_insert_with(|| model.on_disk())
     }
 
     pub(super) fn present(&mut self, model: LocalModel) -> bool {
         self.status(model).present
+    }
+
+    /// Une version précédente sert, faute de la nouvelle.
+    pub(super) fn outdated(&mut self, model: LocalModel) -> bool {
+        self.status(model).outdated()
     }
 
     /// Place libérée en le supprimant, ancienne version comprise.
@@ -597,21 +588,19 @@ impl LocalModels {
         status.size + status.old.as_ref().map_or(0, |old| old.size)
     }
 
-    /// Octets d'un téléchargement commencé d'un modèle absent : à reprendre
-    /// ou à supprimer.
+    /// Octets d'un téléchargement commencé d'un modèle absent, ou de sa mise
+    /// à jour : à reprendre ou à supprimer.
     pub(super) fn leftover(&mut self, model: LocalModel) -> u64 {
-        match self.status(model) {
-            OnDisk {
-                present: false,
-                size,
-                ..
-            } => *size,
-            _ => 0,
+        let status = self.status(model);
+        if status.present && !status.outdated() {
+            0
+        } else {
+            status.size
         }
     }
 
     /// Une ancienne version, que son téléchargement remplacerait.
-    pub(super) fn old(&mut self, model: LocalModel) -> Option<nvidia::Old> {
+    pub(super) fn old(&mut self, model: LocalModel) -> Option<Old> {
         self.status(model).old.clone()
     }
 
@@ -917,6 +906,7 @@ impl VoxApp {
         let old = self.local_models.old(LocalModel::NvidiaLibraries);
         let readable = !matches!(licence, Licence::Read(Err(_)));
         let version = nvidia::version();
+        let old = old.and_then(|old| old.names).map(|(old, _)| old);
         let ((accept, cancel), closed) = kit::modal(
             ctx,
             "licence-nvidia",
@@ -927,7 +917,7 @@ impl VoxApp {
                 let (download, disk) = nvidia::sizes().unwrap_or_default();
                 let (download, disk) = (i18n::size(download), i18n::size(disk));
                 kit::modal_text(ui, &tr!("nvidia.sizes_and_next_launch"), true);
-                if let Some(nvidia::Old { version: old, .. }) = &old {
+                if let Some(old) = &old {
                     kit::modal_text(ui, &tr!("nvidia.the_old_one_goes"), true);
                 }
                 ui.add_space(4.0);
@@ -995,11 +985,13 @@ impl VoxApp {
             .local_models
             .old(model)
             .filter(|_| !present && !started);
-        // Variantes de Hibiki : fichiers communs. Une langue Pocket n'en a pas
-        // (une voix plus légère qu'Estelle la rend seulement plus petite).
+        // Variantes de Hibiki : leurs fichiers communs ne sont pas comptés. Les
+        // autres modèles n'en ont pas (une ancienne version qui sert encore ou
+        // une langue Pocket peuvent seulement être plus légères).
+        let current = self.local_models.status(model).size;
         let shared = present
-            && model.pocket_language().is_none()
-            && model.sizes().is_some_and(|(_, disk)| removable < disk);
+            && matches!(model, LocalModel::Hibiki(_))
+            && model.sizes().is_some_and(|(_, disk)| current < disk);
         // Après suppression, la copie d'un autre programme sert à sa place.
         let foreign = match model {
             LocalModel::D3Mini => local_server::foreign_gguf(),
@@ -1010,8 +1002,11 @@ impl VoxApp {
             _ => None,
         };
         let title = match &old {
-            Some(old) => nvidia::title(&old.version),
-            None => model.title(),
+            Some(Old {
+                names: Some((old, _)),
+                ..
+            }) => old.clone(),
+            _ => model.title(),
         };
         let freed = crate::i18n::size(removable);
         let uses = self.uses();

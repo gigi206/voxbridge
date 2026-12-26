@@ -2,7 +2,6 @@
 //! Cohere (morceaux transcrits pendant l'appui, découpés par Silero).
 
 use std::ops::Range;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -16,10 +15,7 @@ use crate::listen_setup::{installed, language};
 /// Moteur local chargé.
 pub(crate) enum LocalEngine {
     Nemotron(Arc<Nemotron>),
-    Cohere {
-        worker: CohereWorker,
-        silero: PathBuf,
-    },
+    Cohere(CohereWorker),
 }
 
 impl LocalEngine {
@@ -33,7 +29,8 @@ impl LocalEngine {
                 LocalEngine::Nemotron(Nemotron::load(&dir)?)
             }
             LocalAsr::Cohere => {
-                let silero = installed(AsrModel::Silero)?.join(asr::SILERO.0);
+                // Dit tout de suite s'il manque.
+                installed(AsrModel::Silero)?;
                 let worker = CohereWorker::spawn(
                     installed(AsrModel::Cohere)?.join(asr::COHERE.0),
                     asr::cohere_threads(),
@@ -43,7 +40,7 @@ impl LocalEngine {
                     .submit(vec![0.0; STT_RATE as usize], "fr")
                     .recv()
                     .map_err(|_| local::cohere_stopped())??;
-                LocalEngine::Cohere { worker, silero }
+                LocalEngine::Cohere(worker)
             }
         };
         Ok((engine, t.elapsed()))
@@ -54,7 +51,7 @@ impl LocalEngine {
     pub(crate) fn groups(&self, phrases: &[Range<usize>]) -> Vec<Range<usize>> {
         match self {
             LocalEngine::Nemotron(_) => local::groups(phrases),
-            LocalEngine::Cohere { .. } => (0..phrases.len()).map(|i| i..i + 1).collect(),
+            LocalEngine::Cohere(_) => (0..phrases.len()).map(|i| i..i + 1).collect(),
         }
     }
 
@@ -77,7 +74,7 @@ impl LocalEngine {
                 ))
             }
             // Cohere reçoit la phrase élargie, sans second découpage.
-            LocalEngine::Cohere { worker, .. } => {
+            LocalEngine::Cohere(worker) => {
                 let lang = language(self.kind(), lang)?;
                 group
                     .map(|i| {
@@ -101,7 +98,7 @@ impl LocalEngine {
     fn kind(&self) -> LocalAsr {
         match self {
             LocalEngine::Nemotron(_) => LocalAsr::Nemotron,
-            LocalEngine::Cohere { .. } => LocalAsr::Cohere,
+            LocalEngine::Cohere(_) => LocalAsr::Cohere,
         }
     }
 
@@ -112,9 +109,12 @@ impl LocalEngine {
             LocalEngine::Nemotron(model) => {
                 LocalUtterance::Nemotron(NemotronStream::new(model.clone(), lang))
             }
-            LocalEngine::Cohere { worker, silero } => {
+            LocalEngine::Cohere(worker) => {
+                // Cherché à chaque énoncé : une mise à jour change son dossier
+                // pendant que la dictée est en marche.
+                let silero = installed(AsrModel::Silero)?.join(asr::SILERO.0);
                 let vad = Vad::load(
-                    silero,
+                    &silero,
                     local::DICTATION_SILENCE,
                     local::DICTATION_MAX_SPEECH,
                 )?;

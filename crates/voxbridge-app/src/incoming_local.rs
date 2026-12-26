@@ -124,7 +124,8 @@ pub fn missing(incoming: &IncomingConfig) -> Option<String> {
     listen
         .or_else(|| model(AsrModel::Silero))
         .or_else(|| {
-            hy_mt3::own_gguf()
+            hy_mt3::GGUF
+                .path()
                 .is_none()
                 .then(|| i18n::to_download(i18n::hy_mt3_model()))
         })

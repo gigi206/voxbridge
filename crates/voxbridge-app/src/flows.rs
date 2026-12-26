@@ -547,15 +547,7 @@ pub(crate) fn gemini_reconnect_config() -> Result<ReconnectConfig> {
 
 /// Poids Hibiki présents localement (révision épinglée).
 pub fn hibiki_weights_present(weights: HibikiWeights) -> bool {
-    #[cfg(feature = "hibiki")]
-    {
-        voxbridge_hibiki::weights::local_dir(weights).is_some()
-    }
-    #[cfg(not(feature = "hibiki"))]
-    {
-        let _ = weights;
-        false
-    }
+    crate::weights_dl::place(weights).is_some_and(|p| p.installed().is_some())
 }
 
 /// Hibiki peut tourner ici : version CUDA (il ne tient pas le direct sur le

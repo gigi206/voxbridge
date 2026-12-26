@@ -4,6 +4,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, mpsc};
 
 use voxbridge_core::config::HibikiWeights;
+use voxbridge_fetch::Place;
 
 pub enum DownloadMsg {
     Progress { file: String, done: u64, total: u64 },
@@ -23,30 +24,16 @@ pub fn download_size(weights: HibikiWeights) -> Option<u64> {
     }
 }
 
-/// Place libérée en supprimant ces poids (fichiers partagés avec l'autre
-/// variante exclus).
-pub fn removable_size(weights: HibikiWeights) -> u64 {
+/// Dossiers de ces poids ; aucun sans Hibiki dans le programme.
+pub fn place(weights: HibikiWeights) -> Option<Place> {
     #[cfg(feature = "hibiki")]
     {
-        voxbridge_hibiki::weights::removable_size(weights)
+        voxbridge_hibiki::weights::place(weights)
     }
     #[cfg(not(feature = "hibiki"))]
     {
         let _ = weights;
-        0
-    }
-}
-
-/// Supprime ces poids ; renvoie les octets libérés.
-pub fn remove(weights: HibikiWeights) -> Result<u64, String> {
-    #[cfg(feature = "hibiki")]
-    {
-        voxbridge_hibiki::weights::remove(weights)
-    }
-    #[cfg(not(feature = "hibiki"))]
-    {
-        let _ = weights;
-        Err(without_hibiki())
+        None
     }
 }
 

@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use voxbridge_core::local_decision::gpu_device;
 use voxbridge_core::sync::LockExt as _;
-use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedArchive};
+use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedArchive, PinnedFile, Place};
 use voxbridge_paths::{executable, programs};
 
 use crate::gpu::{self, SMI_RETRY, free_vram};
@@ -29,6 +29,9 @@ use crate::process::{from_root, output_within};
 /// juin vérifiée).
 const SERVER_URL: &str = "https://github.com/ggml-org/llama.cpp/releases/download/b11815/\
                           llama-b11815-bin-ubuntu-vulkan-x64.tar.gz";
+
+/// Son dossier, au nom de la publication.
+const OWN_SERVER: &str = "llama.cpp/b11815-vulkan";
 
 const SERVER_ARCHIVE: PinnedArchive = PinnedArchive {
     file: (
@@ -53,16 +56,17 @@ const SERVER_ARCHIVE: PinnedArchive = PinnedArchive {
     installed: 97_208_766,
 };
 
-/// Dossier de llama.cpp téléchargé par voxbridge.
-pub fn own_server_dir() -> Option<PathBuf> {
-    voxbridge_paths::cache_dir("llama.cpp/b11815-vulkan")
+/// Dossiers de llama.cpp téléchargé par voxbridge : un par publication.
+pub fn place() -> Option<Place> {
+    let dir = voxbridge_paths::cache_dir(OWN_SERVER)?;
+    Some(Place::alone(dir, SERVER_ARCHIVE.check, |folder| {
+        Some(format!("llama.cpp {}", folder.strip_suffix("-vulkan")?))
+    }))
 }
 
 /// llama.cpp téléchargé par voxbridge, complet.
 pub fn own_server() -> Option<PathBuf> {
-    own_server_dir()
-        .filter(|d| voxbridge_fetch::is_complete(d, SERVER_ARCHIVE.check))
-        .map(|d| d.join("llama-server"))
+    Some(place()?.installed()?.join("llama-server"))
 }
 
 /// Tailles de llama.cpp : à télécharger, puis sur le disque.
@@ -73,15 +77,64 @@ pub fn download_server(
     progress: &mut dyn FnMut(&DownloadProgress),
     cancel: &AtomicBool,
 ) -> Result<(), String> {
-    let dir = own_server_dir().ok_or_else(crate::i18n::no_home)?;
+    let place = place().ok_or_else(crate::i18n::no_home)?;
     voxbridge_fetch::install_archive(
-        &dir,
+        place.dir(),
         &SERVER_ARCHIVE,
         SERVER_URL,
         progress,
         cancel,
         FetchLimits::DEFAULT,
-    )
+    )?;
+    place.drop_old();
+    Ok(())
+}
+
+/// Modèle que voxbridge télécharge pour `llama-server` : un seul fichier, à une
+/// version épinglée.
+pub struct OwnGguf {
+    /// Son dossier, parmi ceux des modèles. Une autre version en prend un
+    /// autre : l'ancien se déclare dans [`OwnGguf::place`].
+    pub folder: &'static str,
+    pub file: &'static [PinnedFile; 1],
+    pub url: fn() -> String,
+}
+
+impl OwnGguf {
+    pub fn place(&self) -> Option<Place> {
+        let dir = voxbridge_paths::models_dir(self.folder)?;
+        Some(Place::among_others(dir, self.file, &[]))
+    }
+
+    /// Le fichier, s'il est là et complet.
+    pub fn path(&self) -> Option<PathBuf> {
+        Some(self.place()?.installed()?.join(self.file[0].0))
+    }
+
+    /// À télécharger, puis sur le disque.
+    pub const fn sizes(&self) -> (u64, u64) {
+        (self.file[0].1, self.file[0].1)
+    }
+
+    /// Télécharge le modèle (SHA-256 vérifié).
+    pub fn download(
+        &self,
+        progress: &mut dyn FnMut(&DownloadProgress),
+        cancel: &AtomicBool,
+    ) -> Result<(), String> {
+        let place = self.place().ok_or_else(crate::i18n::no_home)?;
+        voxbridge_fetch::install(
+            place.dir(),
+            self.file,
+            |_| (self.url)(),
+            Vec::new,
+            progress,
+            cancel,
+            FetchLimits::DEFAULT,
+        )?;
+        place.drop_old();
+        Ok(())
+    }
 }
 
 /// `llama-server` d'autres programmes : `PATH`, puis la version CUDA
@@ -383,6 +436,18 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 
     use super::*;
+    use crate::assistant::local_server;
+    use crate::subtitles::local_translation as hy_mt3;
+
+    /// Une autre version prend un autre dossier (`voxbridge_fetch::Place`).
+    #[test]
+    fn each_version_has_its_own_folder() {
+        let release = SERVER_ARCHIVE.root.strip_prefix("llama-").unwrap();
+        assert_eq!(OWN_SERVER, format!("llama.cpp/{release}-vulkan"));
+        assert!(SERVER_URL.contains(&format!("/{release}/")));
+        let pinned = [local_server::GGUF, hy_mt3::GGUF].map(|m| (m.folder, &m.file[0].2[..8]));
+        assert_eq!(pinned, [("d3-mini", "ab3d4378"), ("hy-mt3", "bae6e591")]);
+    }
 
     #[test]
     fn two_servers_do_not_count_the_same_free_memory() {

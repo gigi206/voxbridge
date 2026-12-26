@@ -8,6 +8,7 @@ use eframe::egui::{self, Align, Layout, Margin, RichText, Ui, vec2};
 use voxbridge_core::catalog::Activity;
 use voxbridge_core::config::{HibikiWeights, LocalVoice};
 use voxbridge_core::usages::{self, Sink, Usage};
+use voxbridge_fetch::Old;
 use voxbridge_pocket::Language;
 use voxbridge_sherpa::asr::AsrModel;
 
@@ -535,11 +536,12 @@ impl VoxApp {
                     continue;
                 }
                 total += match model {
-                    LocalModel::Hibiki(w) if hibiki_seen => crate::weights_dl::removable_size(w),
+                    LocalModel::Hibiki(_) if hibiki_seen => self.local_models.removable(model),
                     LocalModel::Hibiki(_) => {
                         hibiki_seen = true;
                         model.sizes().map_or(0, |(_, disk)| disk)
                     }
+                    _ if self.local_models.outdated(model) => self.local_models.removable(model),
                     // Un dossier de langue, voix ajoutées comprises.
                     LocalModel::PocketLanguage(_) | LocalModel::Voice(LocalVoice::Pocket) => {
                         self.local_models.removable(model)
@@ -804,6 +806,10 @@ impl VoxApp {
                 });
             }
             (None, Fetch::Present) => {
+                if view.outdated() {
+                    let size = model.sizes().map(|(download, _)| download);
+                    self.get_button(ui, ctx, model, view, size, None);
+                }
                 let freed = crate::i18n::size(self.local_models.removable(model));
                 let delete = kit::button(
                     ui,
@@ -817,7 +823,7 @@ impl VoxApp {
                 if delete.clicked() {
                     self.ask_local_delete(model);
                 }
-                if let Some(size) = view.size {
+                if let Some(size) = view.size.filter(|_| !view.outdated()) {
                     ui.label(small(&crate::i18n::size(size)));
                 }
             }
@@ -830,26 +836,40 @@ impl VoxApp {
                     ..
                 },
             ) => {
-                let label = match size {
-                    Some(s) if view.old.is_some() => tr!("nvidia.update", crate::i18n::size(*s)),
-                    Some(s) => tr!("models_page.download", crate::i18n::size(*s)),
-                    None => tr!("models_page.download_2").to_owned(),
-                };
                 let busy = || {
                     busy.then(|| tr!("models_page.another_download_of_this_language_is").to_owned())
                 };
                 let why = blocked.clone().or_else(busy);
-                let enabled = size.is_some() && why.is_none();
-                let get = kit::button(ui, icons::DOWNLOAD_SIMPLE, &label, Button::Small, enabled)
-                    .on_hover_text(tr!("models_page.checked_on_arrival_free_space_is"))
-                    .on_disabled_hover_text(why.unwrap_or_else(|| {
-                        tr!("models_page.not_downloadable_in_this_version_of").to_owned()
-                    }));
-                if get.clicked() {
-                    self.start_local_download(model, ctx);
-                }
+                self.get_button(ui, ctx, model, view, *size, why);
                 self.delete_leftover_button(ui, model, view.removable());
             }
+        }
+    }
+
+    /// « Télécharger », ou « Mettre à jour » quand une version précédente est
+    /// là ; `why` : ce qui l'empêche.
+    fn get_button(
+        &mut self,
+        ui: &mut Ui,
+        ctx: &egui::Context,
+        model: LocalModel,
+        view: &LineView,
+        size: Option<u64>,
+        why: Option<String>,
+    ) {
+        let label = match size.map(crate::i18n::size) {
+            Some(size) if view.old.is_some() => tr!("models_page.update", size),
+            Some(size) => tr!("models_page.download", size),
+            None => tr!("models_page.download_2").to_owned(),
+        };
+        let enabled = size.is_some() && why.is_none();
+        let get = kit::button(ui, icons::DOWNLOAD_SIMPLE, &label, Button::Small, enabled)
+            .on_hover_text(tr!("models_page.checked_on_arrival_free_space_is"))
+            .on_disabled_hover_text(why.unwrap_or_else(|| {
+                tr!("models_page.not_downloadable_in_this_version_of").to_owned()
+            }));
+        if get.clicked() {
+            self.start_local_download(model, ctx);
         }
     }
 
@@ -886,7 +906,7 @@ struct LineView {
     /// Place prise par un téléchargement arrêté avant la fin.
     leftover: u64,
     /// Une ancienne version, encore sur le disque.
-    old: Option<nvidia::Old>,
+    old: Option<Old>,
     error: Option<String>,
     notice: Option<String>,
 }
@@ -895,6 +915,31 @@ impl LineView {
     /// Place que « Supprimer » rend d'un modèle absent.
     fn removable(&self) -> u64 {
         self.leftover + self.old.as_ref().map_or(0, |old| old.size)
+    }
+
+    /// Une version précédente sert, faute de la nouvelle.
+    fn outdated(&self) -> bool {
+        self.old.as_ref().is_some_and(|old| old.serves)
+    }
+
+    /// La version précédente encore sur le disque, et ce qu'elle devient.
+    fn old_version(&self) -> Option<String> {
+        let Old {
+            names,
+            size,
+            serves,
+        } = self.old.as_ref()?;
+        let size = crate::i18n::size(*size);
+        let Some((old, version)) = names else {
+            return Some(tr!("models_page.old_version_unnamed"));
+        };
+        Some(if *serves {
+            tr!("models_page.old_version_serves")
+        } else if self.foreign.is_some() || matches!(self.state, Fetch::Present) {
+            tr!("models_page.old_version")
+        } else {
+            tr!("models_page.old_version_to_replace")
+        })
     }
 
     /// À qui il sert, et la couleur de cette ligne : absent mais attendu, en
@@ -942,13 +987,7 @@ fn line_text(ui: &mut Ui, model: LocalModel, view: &LineView, depth: u8, width: 
             let size = crate::i18n::size(view.leftover);
             line(ui, &tr!("models_page.download_started"), p.faint);
         }
-        if let Some(nvidia::Old { version: old, size }) = &view.old {
-            let (size, version) = (crate::i18n::size(*size), nvidia::version());
-            let text = if view.foreign.is_some() {
-                tr!("nvidia.old_version")
-            } else {
-                tr!("nvidia.old_version_to_replace")
-            };
+        if let Some(text) = view.old_version() {
             line(ui, &text, p.faint);
         }
         if let Some((used, color)) = view.served(nested) {
@@ -1086,6 +1125,45 @@ mod tests {
             ..view(absent(), page())
         };
         assert_eq!(served(elsewhere, false), Some(("Dictée".into(), p.faint)));
+    }
+
+    /// Une version précédente : elle sert encore, sera remplacée, ou traîne.
+    #[test]
+    fn a_line_says_what_becomes_of_the_old_version() {
+        let line = |state, serves, named: bool| {
+            let names = named.then(|| ("Silero 4".to_owned(), "Silero 6.3".to_owned()));
+            let view = LineView {
+                state,
+                in_use: None,
+                foreign: None,
+                used: None,
+                size: None,
+                leftover: 0,
+                old: Some(Old {
+                    names,
+                    size: 644_000,
+                    serves,
+                }),
+                error: None,
+                notice: None,
+            };
+            (view.outdated(), view.old_version().unwrap())
+        };
+        let absent = || Fetch::Absent {
+            size: Some(1),
+            blocked: None,
+            busy: false,
+            error: None,
+        };
+        let (old, version, size) = ("Silero 4", "Silero 6.3", crate::i18n::size(644_000));
+        let serves = tr!("models_page.old_version_serves");
+        assert_eq!(line(Fetch::Present, true, true), (true, serves));
+        let replaced = tr!("models_page.old_version_to_replace");
+        assert_eq!(line(absent(), false, true), (false, replaced));
+        let left = tr!("models_page.old_version");
+        assert_eq!(line(Fetch::Present, false, true), (false, left));
+        let unnamed = tr!("models_page.old_version_unnamed");
+        assert_eq!(line(absent(), false, false), (false, unnamed));
     }
 
     #[test]

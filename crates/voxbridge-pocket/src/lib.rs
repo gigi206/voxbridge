@@ -25,7 +25,7 @@ use std::sync::atomic::AtomicBool;
 
 pub use model::PocketVoice;
 pub use pins::VOICES;
-use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedFile};
+use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedFile, Place};
 use voxbridge_i18n::tr;
 
 const WEIGHTS: &str = "model.safetensors";
@@ -165,12 +165,19 @@ fn pinned(language: Language, voice: &str) -> Option<[PinnedFile; 3]> {
     ])
 }
 
-fn models_dir() -> Result<PathBuf, String> {
-    Ok(voxbridge_paths::models_dir("pocket").ok_or(tr!("common.home_folder_not_found"))?)
+/// Dossiers d'une langue : son modèle, et ses voix à côté.
+///
+/// Changer [`pins::REVISION`], c'est changer ces dossiers et déclarer les
+/// anciens ici ; une mise à jour devra alors reprendre les voix déjà là.
+pub fn place(language: Language) -> Option<Place> {
+    let files = pinned(language, DEFAULT_VOICE)?[..2].to_vec();
+    let dir = voxbridge_paths::models_dir("pocket")?.join(language.dir_name());
+    Some(Place::among_others(dir, files, &[]))
 }
 
 fn language_dir(language: Language) -> Result<PathBuf, String> {
-    Ok(models_dir()?.join(language.dir_name()))
+    let place = place(language).ok_or(tr!("common.home_folder_not_found"))?;
+    Ok(place.dir().to_owned())
 }
 
 fn url(language: Language) -> impl Fn(&str) -> String {
@@ -194,10 +201,7 @@ pub fn installed(language: Language, voice: &str) -> Option<PathBuf> {
 
 /// Modèle de la langue complet (avec au moins une voix ou non).
 pub fn language_installed(language: Language) -> bool {
-    let (Ok(dir), Some(files)) = (language_dir(language), pinned(language, DEFAULT_VOICE)) else {
-        return false;
-    };
-    voxbridge_fetch::is_complete(&dir, &files[..2])
+    place(language).is_some_and(|p| p.installed().is_some())
 }
 
 /// Taille de la langue avec une voix (modèle compris), puis de la voix seule.
@@ -242,16 +246,6 @@ pub fn download_voice(
     Ok(dir)
 }
 
-/// Place libérée en supprimant la langue (toutes ses voix).
-pub fn language_removable_size(language: Language) -> u64 {
-    language_dir(language).map_or(0, |d| voxbridge_fetch::removable_size(&d))
-}
-
-/// Supprime la langue et ses voix (refusé pendant son téléchargement).
-pub fn remove_language(language: Language) -> Result<u64, String> {
-    voxbridge_fetch::remove_install(&language_dir(language)?)
-}
-
 /// Supprime une voix de la langue, le modèle restant (refusé pendant un
 /// téléchargement de la langue) ; renvoie les octets libérés.
 pub fn remove_voice(language: Language, voice: &str) -> Result<u64, String> {
@@ -273,16 +267,6 @@ const ESTELLE: usize = 9;
 /// Dossier de la voix de la lecture si elle est complète.
 pub fn local_dir() -> Option<PathBuf> {
     installed(READER.0, READER.1)
-}
-
-/// Place libérée en supprimant la voix de la lecture (le français entier).
-pub fn removable_size() -> u64 {
-    language_removable_size(READER.0)
-}
-
-/// Supprime la voix de la lecture (le français entier).
-pub fn remove() -> Result<u64, String> {
-    remove_language(READER.0)
 }
 
 /// Télécharge la voix de la lecture.
@@ -326,6 +310,24 @@ mod tests {
         assert!(files[1].2.starts_with("6211acff"));
         assert_eq!(files[2].0, "estelle.safetensors");
         assert!(files[2].2.starts_with("d9efd556"));
+    }
+
+    /// Une autre révision prend d'autres dossiers (voir [`place`]).
+    #[test]
+    fn each_version_has_its_own_folder() {
+        assert!(pins::REVISION.starts_with("0fc18535"));
+        assert_eq!(
+            Language::ALL.map(Language::dir_name),
+            [
+                "pocket-tts-english",
+                "pocket-tts-french-estelle",
+                "pocket-tts-german",
+                "pocket-tts-spanish",
+                "pocket-tts-italian",
+                "pocket-tts-portuguese",
+                "pocket-tts-dutch",
+            ]
+        );
     }
 
     #[test]

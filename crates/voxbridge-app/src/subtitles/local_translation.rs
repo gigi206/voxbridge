@@ -24,14 +24,19 @@ use voxbridge_core::local_translation::{
 };
 use voxbridge_core::stt::SttEvent;
 use voxbridge_core::sync::LockExt as _;
-use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedFile, network_cause};
+use voxbridge_fetch::network_cause;
 
 use crate::gpu;
 use crate::i18n::{self, tr};
-use crate::llama::{self, Loading};
+use crate::llama::{self, Loading, OwnGguf};
 use crate::shared::{Held, OnDemand};
 
-const GGUF_FILES: [PinnedFile; 1] = [(GGUF_NAME, GGUF_SIZE, GGUF_SHA256)];
+/// Modèle téléchargé par voxbridge.
+pub const GGUF: OwnGguf = OwnGguf {
+    folder: "hy-mt3",
+    file: &[(GGUF_NAME, GGUF_SIZE, GGUF_SHA256)],
+    url: mt::gguf_url,
+};
 /// Attente du serveur (chargement mesuré : 2 à 4 s).
 const READY_WAIT: Duration = Duration::from_secs(120);
 /// Serveur perdu après avoir servi au moins ce temps : relancé. Plus tôt, la
@@ -95,38 +100,6 @@ fn continuation(body: &str) -> Result<String, Miss> {
         .ok_or_else(|| Miss::Down(tr!("subtitles_local_translation.answer_without_text").into()))
 }
 
-/// Dossier du modèle téléchargé par voxbridge.
-pub fn own_gguf_dir() -> Option<PathBuf> {
-    voxbridge_paths::models_dir("hy-mt3")
-}
-
-/// Modèle téléchargé, complet.
-pub fn own_gguf() -> Option<PathBuf> {
-    own_gguf_dir()
-        .filter(|d| voxbridge_fetch::is_complete(d, &GGUF_FILES))
-        .map(|d| d.join(GGUF_NAME))
-}
-
-/// Taille à télécharger, puis sur le disque.
-pub const GGUF_SIZES: (u64, u64) = (GGUF_SIZE, GGUF_SIZE);
-
-/// Télécharge le modèle (version épinglée, SHA-256 vérifié).
-pub fn download_gguf(
-    progress: &mut dyn FnMut(&DownloadProgress),
-    cancel: &AtomicBool,
-) -> Result<(), String> {
-    let dir = own_gguf_dir().ok_or_else(i18n::no_home)?;
-    voxbridge_fetch::install(
-        &dir,
-        &GGUF_FILES,
-        |_| mt::gguf_url(),
-        Vec::new,
-        progress,
-        cancel,
-        FetchLimits::DEFAULT,
-    )
-}
-
 /// Ce qui manque pour traduire en local vers `target` ; rien : possible.
 pub fn missing(target: &voxbridge_core::config::Lang) -> Option<String> {
     missing_with(target, llama::usable_server_exists)
@@ -144,7 +117,7 @@ fn missing_with(
     if mt::target_name(target).is_none() {
         return Some(no_target(target));
     }
-    if own_gguf().is_none() {
+    if GGUF.path().is_none() {
         return Some(i18n::to_download(i18n::hy_mt3_model()));
     }
     // La carte d'abord : sans elle, « Télécharger » est grisé.
@@ -213,7 +186,9 @@ impl LocalTranslator {
     /// meurt avec ce fil.
     pub fn start(target: &voxbridge_core::config::Lang) -> Result<Self, String> {
         let name = mt::target_name(target).ok_or_else(|| no_target(target))?;
-        let gguf = own_gguf().ok_or_else(|| i18n::to_download(i18n::hy_mt3_model()))?;
+        let gguf = GGUF
+            .path()
+            .ok_or_else(|| i18n::to_download(i18n::hy_mt3_model()))?;
         let (input, rx) = mpsc::channel();
         let (tx, output) = mpsc::channel();
         let failure = Arc::new(OnceLock::new());
