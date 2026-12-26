@@ -2,7 +2,7 @@
 //! par tranches (`Range`) avec reprise, dossier `.partial` renommé une fois
 //! complet, un seul téléchargement à la fois par dossier. Les archives
 //! `.tar.bz2` et `.tar.gz` épinglées sont vérifiées puis extraites (chemins
-//! contrôlés).
+//! contrôlés) ; d'une archive `.zip`, seuls les fichiers épinglés sont pris.
 
 use std::fs::File;
 use std::io::{self, Read, Write};
@@ -432,14 +432,71 @@ pub fn install_archive_with(
     limits: FetchLimits,
     finish: impl FnOnce(&Path, &mut dyn FnMut(&DownloadProgress)) -> Result<(), String>,
 ) -> Result<(), String> {
-    if is_complete(dir, archive.check) {
+    let (archives, installed) = ([(archive.file, url)], archive.installed);
+    assemble(dir, archive.check, &archives, installed, |partial| {
+        fetch_archives(partial, &archives, &mut on_progress, cancel, limits)?;
+        extract(&partial.join(archive.file.0), archive.root, partial, cancel)?;
+        finish(partial, &mut on_progress)
+    })
+}
+
+/// Archive `.zip` épinglée (une roue de PyPI en est une), dont seuls certains
+/// fichiers servent.
+#[derive(Debug, Clone)]
+pub struct PinnedZip {
+    /// Nom du fichier, taille et SHA-256 de l'archive.
+    pub file: PinnedFile,
+    pub url: &'static str,
+    /// Chemin dans l'archive, et le fichier qu'il devient.
+    pub take: Vec<(&'static str, PinnedFile)>,
+}
+
+/// Les fichiers que `zips` laissent dans leur dossier commun.
+pub fn zip_files(zips: &[PinnedZip]) -> Vec<PinnedFile> {
+    let files = zips.iter().flat_map(|zip| &zip.take);
+    files.map(|&(_, file)| file).collect()
+}
+
+/// Rend `dir` complet des fichiers de `zips` ([`zip_files`]), comme
+/// [`install_archive`] pour une archive : toutes téléchargées, puis ouvertes.
+pub fn install_zips(
+    dir: &Path,
+    zips: &[PinnedZip],
+    mut on_progress: impl FnMut(&DownloadProgress),
+    cancel: &AtomicBool,
+    limits: FetchLimits,
+) -> Result<(), String> {
+    let archives: Vec<_> = zips.iter().map(|zip| (zip.file, zip.url)).collect();
+    let files = zip_files(zips);
+    let installed = files.iter().map(|(_, size, _)| size).sum();
+    assemble(dir, &files, &archives, installed, |partial| {
+        fetch_archives(partial, &archives, &mut on_progress, cancel, limits)?;
+        for zip in zips {
+            extract_zip(&partial.join(zip.file.0), &zip.take, partial, cancel)?;
+        }
+        Ok(())
+    })
+}
+
+/// Rend `dir` complet (`check`) : `fill` en remplit la copie partielle, où les
+/// `archives` d'un essai précédent (entières ou commencées) sont gardées, puis
+/// elles sont retirées et la copie mise en place. `installed` : octets que
+/// `fill` écrit en plus des archives.
+fn assemble(
+    dir: &Path,
+    check: &[PinnedFile],
+    archives: &[(PinnedFile, &str)],
+    installed: u64,
+    fill: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    if is_complete(dir, check) {
         return Ok(());
     }
     let parent = dir.parent().ok_or_else(bad_destination)?;
     std::fs::create_dir_all(parent).map_err(disk)?;
     let lock = File::create(sibling(dir, "lock")).map_err(disk)?;
     lock.try_lock().map_err(|_| busy_elsewhere())?;
-    if is_complete(dir, archive.check) {
+    if is_complete(dir, check) {
         return Ok(());
     }
     // Contenu extrait incomplet : on l'extrait de nouveau.
@@ -447,13 +504,11 @@ pub fn install_archive_with(
         std::fs::remove_dir_all(dir).map_err(disk)?;
     }
     let partial = sibling(dir, "partial");
-    let (name, size, sha256) = archive.file;
-    let archive_path = partial.join(name);
-    // Seule l'archive (entière ou commencée) d'un essai précédent est gardée.
+    let kept: Vec<PathBuf> = archives.iter().map(|(f, _)| partial.join(f.0)).collect();
     if partial.exists() {
         for entry in std::fs::read_dir(&partial).map_err(disk)? {
             let path = entry.map_err(disk)?.path();
-            if path != archive_path {
+            if !kept.contains(&path) {
                 let removed = if path.is_dir() {
                     std::fs::remove_dir_all(&path)
                 } else {
@@ -463,42 +518,107 @@ pub fn install_archive_with(
             }
         }
     }
-    // Pic : archive (sauf si déjà là, vérifiée plus bas) + contenu extrait.
-    let archive_there = archive_path.metadata().is_ok_and(|m| m.len() == size);
-    let to_fetch = if archive_there {
-        0
-    } else {
-        size - resumable(&archive_path, size)
+    // Pic : les archives (sauf ce qui en est déjà là, vérifié plus tard) et
+    // leur contenu.
+    let to_fetch = |(&((_, size, _), _), path): (&(PinnedFile, &str), &PathBuf)| {
+        if path.metadata().is_ok_and(|m| m.len() == size) {
+            0
+        } else {
+            size - resumable(path, size)
+        }
     };
-    check_space(parent, to_fetch + archive.installed)?;
+    let to_fetch: u64 = archives.iter().zip(&kept).map(to_fetch).sum();
+    check_space(parent, to_fetch + installed)?;
     std::fs::create_dir_all(&partial).map_err(disk)?;
-    let present = archive_path.metadata().is_ok_and(|m| m.len() == size)
-        && file_sha256(&archive_path)? == sha256;
-    if !present {
-        fetch(url, &archive_path, size, sha256, cancel, limits, |n| {
-            on_progress(&DownloadProgress {
-                file: name.to_owned(),
-                done: n,
-                total: size,
-            })
-        })?;
-    }
-    on_progress(&DownloadProgress {
-        file: EXTRACTING.to_owned(),
-        done: size,
-        total: size,
-    });
-    extract(&archive_path, archive.root, &partial, cancel)?;
-    finish(&partial, &mut on_progress)?;
-    // Écrits pour de bon avant de retirer l'archive dont ils viennent.
+    fill(&partial)?;
+    // Écrits pour de bon avant de retirer les archives dont ils viennent.
     let written = File::open(&partial).map_err(disk)?;
     rustix::fs::syncfs(written).map_err(|e| disk(e.into()))?;
-    std::fs::remove_file(&archive_path).map_err(disk)?;
-    if !is_complete(&partial, archive.check) {
+    for archive in &kept {
+        std::fs::remove_file(archive).map_err(disk)?;
+    }
+    if !is_complete(&partial, check) {
+        let names: Vec<&str> = archives.iter().map(|(f, _)| f.0).collect();
+        let name = names.join(", ");
         return Err(tr!("fetch.expected_files_missing_after_extraction"));
     }
     std::fs::rename(&partial, dir).map_err(disk)?;
     File::open(parent).and_then(|d| d.sync_all()).map_err(disk)
+}
+
+/// Télécharge dans `partial` les `archives` qui n'y sont pas déjà entières, puis
+/// annonce l'extraction.
+fn fetch_archives(
+    partial: &Path,
+    archives: &[(PinnedFile, &str)],
+    on_progress: &mut dyn FnMut(&DownloadProgress),
+    cancel: &AtomicBool,
+    limits: FetchLimits,
+) -> Result<(), String> {
+    let total = archives.iter().map(|((_, size, _), _)| size).sum();
+    let mut before = 0;
+    for &((name, size, sha256), url) in archives {
+        let path = partial.join(name);
+        let present =
+            path.metadata().is_ok_and(|m| m.len() == size) && file_sha256(&path)? == sha256;
+        if !present {
+            fetch(url, &path, size, sha256, cancel, limits, |n| {
+                on_progress(&DownloadProgress {
+                    file: name.to_owned(),
+                    done: before + n,
+                    total,
+                })
+            })?;
+        }
+        before += size;
+    }
+    on_progress(&DownloadProgress {
+        file: EXTRACTING.to_owned(),
+        done: total,
+        total,
+    });
+    Ok(())
+}
+
+/// Tire de l'archive `.zip` les fichiers `take`, à la taille et à l'empreinte
+/// attendues.
+fn extract_zip(
+    archive: &Path,
+    take: &[(&str, PinnedFile)],
+    dest: &Path,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    fn unreadable(e: impl std::fmt::Display) -> String {
+        tr!("fetch.unreadable_archive")
+    }
+    let file = io::BufReader::new(File::open(archive).map_err(disk)?);
+    let mut zip = zip::ZipArchive::new(file).map_err(unreadable)?;
+    let mut buf = vec![0u8; 1 << 20];
+    for &(inside, (name, size, sha256)) in take {
+        check_space(dest, size)?;
+        // Un octet de plus suffit à démentir l'empreinte.
+        let mut entry = zip.by_name(inside).map_err(unreadable)?.take(size + 1);
+        let target = dest.join(name);
+        let mut out = File::create(&target).map_err(disk)?;
+        let mut hasher = Sha256::new();
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(cancelled());
+            }
+            let n = entry.read(&mut buf).map_err(unreadable)?;
+            if n == 0 {
+                break;
+            }
+            out.write_all(&buf[..n]).map_err(disk)?;
+            hasher.update(&buf[..n]);
+        }
+        let got = hex(&hasher.finalize());
+        if got != sha256 {
+            let path = target.display();
+            return Err(tr!("fetch.corrupted_file_sha_256"));
+        }
+    }
+    Ok(())
 }
 
 /// Extrait le contenu du dossier `root` de l'archive dans `dest`. Seuls les
@@ -1559,6 +1679,84 @@ mod tests {
         run(&|partial| std::fs::write(partial.join("model.onnx"), b"abc").map_err(disk)).unwrap();
         assert!(is_complete(&dir, archive.check));
         std::fs::remove_dir_all(root_dir).unwrap();
+    }
+
+    /// Archive `.zip` compressée de test.
+    fn zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut zip = zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        for (name, data) in entries {
+            zip.start_file(*name, options).unwrap();
+            zip.write_all(data).unwrap();
+        }
+        zip.finish().unwrap().into_inner()
+    }
+
+    /// Deux archives, un dossier : seuls les fichiers épinglés y arrivent, à
+    /// leur nouveau nom ; une archive déjà là n'est pas redemandée ; un
+    /// contenu inattendu ou absent laisse le dossier absent.
+    #[test]
+    fn zips_leave_only_their_pinned_files_in_one_folder() {
+        fn pin(name: &'static str, data: &[u8]) -> PinnedFile {
+            let sha = hex(&Sha256::digest(data)).leak();
+            (name, data.len() as u64, sha)
+        }
+        let root = test_dir("zips");
+        let lib = pattern(3_000_000);
+        let one = zip_of(&[("pkg/lib/libun.so.1", &lib), ("../piege", b"non")]);
+        let two = zip_of(&[("pkg/lib/libdeux.so.1", b"deux"), ("pkg/entete.h", b"h")]);
+        let served = vec![("un.whl", one.clone()), ("deux.whl", two.clone())];
+        let server = serve(served, Serve::Ranges);
+        let zips = |lib: PinnedFile, inside: &'static str| {
+            let url = |name| &*format!("{}/{name}", server.base).leak();
+            [
+                PinnedZip {
+                    file: pin("un.whl", &one),
+                    url: url("un.whl"),
+                    take: vec![("pkg/lib/libun.so.1", lib)],
+                },
+                PinnedZip {
+                    file: pin("deux.whl", &two),
+                    url: url("deux.whl"),
+                    take: vec![(inside, pin("libdeux.so.1", b"deux"))],
+                },
+            ]
+        };
+        let dir = root.join("nvidia");
+        let run = |zips: &[PinnedZip], steps: &mut Vec<(String, u64, u64)>| {
+            let step = |p: &DownloadProgress| steps.push((p.file.clone(), p.done, p.total));
+            install_zips(&dir, zips, step, &AtomicBool::new(false), TEST_LIMITS)
+        };
+        let good = zips(pin("libun.so.1", &lib), "pkg/lib/libdeux.so.1");
+
+        let other = zips(pin("libun.so.1", b"autre"), "pkg/lib/libdeux.so.1");
+        let error = run(&other, &mut Vec::new()).unwrap_err();
+        assert!(error.contains("fichier corrompu"), "{error}");
+        let missing = zips(pin("libun.so.1", &lib), "pkg/lib/absent.so.1");
+        let error = run(&missing, &mut Vec::new()).unwrap_err();
+        assert!(error.contains("archive illisible"), "{error}");
+        assert!(!dir.exists());
+
+        // Les archives de ces essais servent encore.
+        let asked = server.requests.lock().unwrap().len();
+        let mut steps = Vec::new();
+        run(&good, &mut steps).unwrap();
+        assert_eq!(server.requests.lock().unwrap().len(), asked);
+        let total = (one.len() + two.len()) as u64;
+        assert_eq!(steps, [(EXTRACTING.to_owned(), total, total)]);
+        assert!(is_complete(&dir, &zip_files(&good)));
+        assert_eq!(std::fs::read(dir.join("libun.so.1")).unwrap(), lib);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2, "et le verrou");
+
+        // Depuis le début : la progression court sur les deux archives.
+        remove_install(&dir).unwrap();
+        steps.clear();
+        run(&good, &mut steps).unwrap();
+        assert!(steps.is_sorted_by_key(|(_, done, _)| *done));
+        assert!(steps.iter().all(|(_, _, t)| *t == total));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     /// Archive `.tar.gz` de test sous `root/` : un programme (exécutable) et
