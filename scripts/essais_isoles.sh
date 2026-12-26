@@ -138,7 +138,8 @@ for choix in "${CHOISIS[@]}"; do
     if grep -q '^test result: ok. 1 passed' "$sortie"; then
         echo "réussi  $essai"
         reussis=$((reussis + 1))
-    elif grep -qE '(modèle|voix|poids) absent' "$sortie"; then
+    # Le message de panique seul : l'essai des écrans cite des textes d'interface.
+    elif grep -qE '^(modèle absent|voix absente|poids absents)$' "$sortie"; then
         echo "sauté   $essai : modèle non téléchargé"
         sautes=$((sautes + 1))
     else
