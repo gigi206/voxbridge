@@ -1113,7 +1113,9 @@ mod tests {
         let mut second = open_attempt(&mut worker, &server, None).await;
         assert!(second.setup["inputAudioTranscription"]["customVocabulary"].is_null());
         second.next_sound().await.expect("le son de l'appui");
-        assert!(events.try_recv().is_err());
+        // L'appui dure encore : la fin d'une réponse ne le termine pas.
+        worker.dictation_item(Incoming::Complete);
+        assert!(worker.utterance.is_some() && events.try_recv().is_err());
     }
 
     /// Refusé sans la liste aussi (clé invalide…) : l'échec habituel, et la

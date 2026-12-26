@@ -604,6 +604,19 @@ mod tests {
         assert_eq!(a.latest(), Some(now.id));
     }
 
+    /// Appli écoutée, sans détection de la parole : la phrase suivante
+    /// commence avant que la précédente arrive ; la réplique n'est pas finie.
+    #[test]
+    fn anticipation_waits_for_the_sentence_under_way() {
+        let mut t = Transcript::default();
+        let mut a = Anticipation::with_delay(0.7, EarlyPress::AskNow);
+        t.apply(FLOW, &partial(1, "ça fait"), 2.5);
+        t.apply(FLOW, &fin(0, "On garantit 99,99 %,", 0.0, 2.0), 3.0);
+        assert!(a.poll(&t, 4.0).is_none(), "il parle encore");
+        t.apply(FLOW, &fin(1, "ça fait combien ?", 2.0, 4.0), 5.0);
+        assert!(asked(a.poll(&t, 5.8)).prompt.contains("combien ?"));
+    }
+
     #[test]
     fn anticipation_needs_some_text() {
         let mut t = Transcript::default();

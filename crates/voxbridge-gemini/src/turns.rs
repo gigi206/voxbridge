@@ -1610,6 +1610,25 @@ mod tests {
         running.await.unwrap();
     }
 
+    /// Google muet sur deux connexions de suite : la troisième attend.
+    #[tokio::test]
+    async fn a_connection_stalled_again_is_not_reopened_at_once() {
+        let server = FakeServer::start().await;
+        let (mut driver, events) = driver_on(&server);
+        let mut now = Instant::now();
+        connect(&mut driver.turns, now);
+        now += STALL_TIMEOUT;
+        let reopened = driver.turns.tick(now);
+        driver.apply(reopened).await;
+        assert!(driver.connecting.take().is_some());
+        driver.turns.connected(now);
+        now += STALL_TIMEOUT;
+        let waiting = driver.turns.tick(now);
+        driver.apply(waiting).await;
+        assert!(driver.connecting.is_none(), "rouverte sans attendre");
+        assert_eq!(events.try_iter().count(), 2);
+    }
+
     /// Une connexion qui ne sert plus est rendue ; pas avant, ni en plein tour.
     #[tokio::test]
     async fn an_idle_connection_is_closed() {
