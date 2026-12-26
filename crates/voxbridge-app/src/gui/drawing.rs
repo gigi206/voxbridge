@@ -89,7 +89,8 @@ fn fill(app: &mut VoxApp) {
         keyless: true,
         ..Default::default()
     });
-    for template in Template::ALL {
+    // Le dernier créé est celui qui se dessine : pas « Vide ».
+    for template in Template::ALL.into_iter().rev() {
         app.new_workflow(template);
     }
     for activity in Activity::ALL {
