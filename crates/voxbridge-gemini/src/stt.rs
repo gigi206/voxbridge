@@ -286,10 +286,7 @@ impl Worker {
     fn connect(&mut self) {
         if self.connecting.is_none() && !self.refused {
             let setup = setup_message(&self.config, self.mode);
-            let (url, key) = (self.url.clone(), self.key.clone());
-            self.connecting = Some(Box::pin(async move {
-                live::open_to(&url, key, setup, live::OPEN_TIMEOUT).await
-            }));
+            self.connecting = Some(live::opening(&self.url, &self.key, setup));
         }
     }
 
@@ -882,6 +879,7 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fake_server::{FakeConn, FakeServer, received};
     use crate::session::connect_to;
     use crate::session::tests::serve_setup;
     use futures_util::SinkExt;
@@ -970,7 +968,7 @@ mod tests {
     #[tokio::test]
     async fn an_utterance_that_times_out_drops_its_connection() {
         for texts in [Vec::new(), vec!["Bonjour".to_owned()]] {
-            let url = serve_setup(Ok(r#"{"setupComplete": {}}"#)).await;
+            let url = serve_setup(None).await;
             let mut ws = connect_to(&url, "cle-de-test").await.unwrap();
             let setup = setup_message(&config(), Mode::Dictation);
             ws.send(Message::text(setup)).await.unwrap();
@@ -1022,72 +1020,57 @@ mod tests {
         );
     }
 
-    /// Serveur local à deux connexions : ferme en 1007 la première (et la
-    /// seconde si `both`), sinon l'ouvre. Rend les messages de réglage reçus.
-    async fn refusing_server(both: bool) -> (String, mpsc::Receiver<String>) {
-        use futures_util::StreamExt;
-        use tokio_tungstenite::tungstenite::protocol::CloseFrame;
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("ws://{}", listener.local_addr().unwrap());
-        let (setups, received) = mpsc::channel();
-        tokio::spawn(async move {
-            for attempt in 0..2 {
-                let (stream, _) = listener.accept().await.unwrap();
-                let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
-                let setup = ws.next().await.unwrap().unwrap().into_text().unwrap();
-                setups.send(setup.to_string()).unwrap();
-                if both || attempt == 0 {
-                    let _ = ws
-                        .close(Some(CloseFrame {
-                            code: 1007.into(),
-                            reason: "Invalid argument".into(),
-                        }))
-                        .await;
-                    continue;
-                }
-                let done = Message::text(r#"{"setupComplete": {}}"#);
-                ws.send(done).await.unwrap();
-                // La connexion reste ouverte le temps de l'essai.
-                while ws.next().await.is_some() {}
-            }
-        });
-        (url, received)
-    }
-
-    fn worker_with_words(url: String) -> (Worker, mpsc::Receiver<SttEvent>) {
-        crate::session::install_crypto_provider();
+    fn worker_on(server: &FakeServer, mode: Mode) -> (Worker, mpsc::Receiver<SttEvent>) {
         let (events, received) = mpsc::channel();
-        let mut config = config();
-        config.vocabulary = vec!["Hibiki".into()];
         let key = "cle-de-test".to_owned();
-        let mut worker = Worker::new(key, config, Mode::Dictation, events, Arc::new(|| {}));
-        worker.url = url;
+        let mut worker = Worker::new(key, config(), mode, events, Arc::new(|| {}));
+        worker.url = server.url.clone();
         (worker, received)
     }
 
-    async fn open_attempt(worker: &mut Worker) {
-        let result = poll_connecting(&mut worker.connecting).await;
+    fn worker_with_words(server: &FakeServer) -> (Worker, mpsc::Receiver<SttEvent>) {
+        let (mut worker, received) = worker_on(server, Mode::Dictation);
+        worker.config.vocabulary = vec!["Hibiki".into()];
+        (worker, received)
+    }
+
+    const REFUSED: Option<(u16, &str)> = Some((1007, "Invalid argument"));
+
+    /// Une ouverture, à laquelle le service répond par `refusal` ou l'accepte.
+    async fn open_attempt(
+        worker: &mut Worker,
+        server: &FakeServer,
+        refusal: Option<(u16, &str)>,
+    ) -> FakeConn {
+        let answer = async {
+            let mut conn = server.accept().await;
+            conn.answer(refusal).await;
+            conn
+        };
+        let result = poll_connecting(&mut worker.connecting);
+        let (result, conn) = tokio::join!(result, answer);
         worker.connecting = None;
         worker.on_connected(result).await;
+        conn
     }
 
     /// La liste part dans le réglage ; refusée, la dictée se rouvre sans elle
     /// sans perdre l'appui, et le dit au premier texte.
     #[tokio::test]
     async fn refused_words_are_dropped_and_said() {
-        let (url, setups) = refusing_server(false).await;
-        let (mut worker, events) = worker_with_words(url);
+        let server = FakeServer::start().await;
+        let (mut worker, events) = worker_with_words(&server);
         worker.on_begin().await;
-        open_attempt(&mut worker).await;
+        let first = open_attempt(&mut worker, &server, REFUSED).await;
         assert!(worker.connecting.is_some(), "pas de second essai");
-        open_attempt(&mut worker).await;
-        let first: Value = serde_json::from_str(&setups.recv().unwrap()).unwrap();
-        let second = setups.recv().unwrap();
-        assert_eq!(
-            first["setup"]["inputAudioTranscription"]["customVocabulary"][0],
-            "Hibiki"
-        );
-        assert!(!second.contains("customVocabulary"), "{second}");
+        let second = open_attempt(&mut worker, &server, None).await;
+        let words = |conn: &FakeConn| {
+            conn.setup["inputAudioTranscription"]["customVocabulary"][0]
+                .as_str()
+                .map(str::to_owned)
+        };
+        assert_eq!(words(&first).as_deref(), Some("Hibiki"));
+        assert_eq!(words(&second), None);
         assert!(worker.conn.is_some() && worker.utterance.is_some());
         // Rien n'est encore prouvé, et la même liste ne repart pas.
         assert!(events.try_recv().is_err());
@@ -1117,56 +1100,19 @@ mod tests {
     /// sur une connexion sans la liste.
     #[tokio::test]
     async fn a_late_refusal_sends_the_sound_again() {
-        use futures_util::StreamExt;
-        use tokio_tungstenite::tungstenite::protocol::CloseFrame;
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("ws://{}", listener.local_addr().unwrap());
-        let (heard, mut received) = tmpsc::unbounded_channel();
-        tokio::spawn(async move {
-            for attempt in 0..2 {
-                let (stream, _) = listener.accept().await.unwrap();
-                let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
-                let setup = ws.next().await.unwrap().unwrap().into_text().unwrap();
-                let done = Message::text(r#"{"setupComplete": {}}"#);
-                ws.send(done).await.unwrap();
-                while let Some(Ok(message)) = ws.next().await {
-                    let Ok(text) = message.into_text() else {
-                        break;
-                    };
-                    heard
-                        .send((attempt, setup.to_string(), text.to_string()))
-                        .unwrap();
-                    if attempt == 0 && text.contains("\"audio\"") {
-                        let _ = ws
-                            .close(Some(CloseFrame {
-                                code: 1007.into(),
-                                reason: "Invalid argument".into(),
-                            }))
-                            .await;
-                        break;
-                    }
-                }
-            }
-        });
-        let (mut worker, events) = worker_with_words(url);
+        let server = FakeServer::start().await;
+        let (mut worker, events) = worker_with_words(&server);
         worker.on_begin().await;
-        open_attempt(&mut worker).await;
+        let mut first = open_attempt(&mut worker, &server, None).await;
         worker.on_audio(vec![0.5; STT_RATE as usize / 5]).await;
+        first.next_sound().await.expect("premier son");
+        first.close(1007, "Invalid argument").await;
         let message = next_message(worker.conn.as_mut().map(|c| &mut c.ws)).await;
         worker.on_message(message).await;
         assert!(worker.connecting.is_some(), "pas de second essai");
-        open_attempt(&mut worker).await;
-        let again = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            loop {
-                let (attempt, setup, message) = received.recv().await.unwrap();
-                if attempt == 1 && message.contains("\"audio\"") {
-                    return setup;
-                }
-            }
-        })
-        .await
-        .expect("le son de l'appui n'est pas reparti");
-        assert!(!again.contains("customVocabulary"), "{again}");
+        let mut second = open_attempt(&mut worker, &server, None).await;
+        assert!(second.setup["inputAudioTranscription"]["customVocabulary"].is_null());
+        second.next_sound().await.expect("le son de l'appui");
         assert!(events.try_recv().is_err());
     }
 
@@ -1174,11 +1120,11 @@ mod tests {
     /// liste est gardée pour la fois suivante.
     #[tokio::test]
     async fn a_refusal_that_is_not_the_words_fails_as_before() {
-        let (url, _setups) = refusing_server(true).await;
-        let (mut worker, events) = worker_with_words(url);
+        let server = FakeServer::start().await;
+        let (mut worker, events) = worker_with_words(&server);
         worker.on_begin().await;
-        open_attempt(&mut worker).await;
-        open_attempt(&mut worker).await;
+        open_attempt(&mut worker, &server, REFUSED).await;
+        open_attempt(&mut worker, &server, REFUSED).await;
         assert!(worker.connecting.is_none() && worker.utterance.is_none());
         assert_eq!(worker.config.vocabulary, ["Hibiki"]);
         let said: Vec<SttEvent> = events.try_iter().collect();
@@ -1190,11 +1136,90 @@ mod tests {
     #[tokio::test]
     async fn without_words_nothing_changes() {
         assert!(!setup_message(&config(), Mode::Dictation).contains("customVocabulary"));
-        let (url, _setups) = refusing_server(true).await;
-        let (mut worker, _events) = worker_with_words(url);
-        worker.config.vocabulary.clear();
+        let server = FakeServer::start().await;
+        let (mut worker, _events) = worker_on(&server, Mode::Dictation);
         worker.on_begin().await;
-        open_attempt(&mut worker).await;
+        open_attempt(&mut worker, &server, REFUSED).await;
         assert!(worker.connecting.is_none());
+    }
+
+    fn said(text: &str) -> Value {
+        json!({"serverContent": {"inputTranscription": {"text": text}}})
+    }
+
+    fn heard(kind: &str, offset: &str) -> Value {
+        json!({"voiceActivity": {"type": kind, "audioOffset": offset}})
+    }
+
+    /// Un appui, de bout en bout : tout son son part, jusqu'au dernier bout de
+    /// bloc, et son texte revient à la fin.
+    #[tokio::test]
+    async fn a_dictation_goes_out_whole_and_its_text_comes_back() {
+        let server = FakeServer::start().await;
+        let (worker, events) = worker_on(&server, Mode::Dictation);
+        let (orders, rx) = tmpsc::unbounded_channel();
+        let running = tokio::spawn(worker.run(rx));
+        assert!(server.stays_alone(Duration::from_millis(100)).await);
+        let speech = 2 * BLOCK + BLOCK / 2;
+        orders.send(Cmd::Begin).unwrap();
+        orders.send(Cmd::Audio(vec![0.5; speech])).unwrap();
+        orders.send(Cmd::End).unwrap();
+        let mut conn = server.open().await;
+        assert_eq!(conn.turn().await.len(), speech);
+        conn.say(said("Bonjour à")).await;
+        conn.say(said("tous.")).await;
+        conn.say(json!({"serverContent": {"generationComplete": true}}))
+            .await;
+        assert!(matches!(
+            received(&events).await,
+            SttEvent::Final { id: 1, text, .. } if text == "Bonjour à tous."
+        ));
+        orders.send(Cmd::Stop).unwrap();
+        assert!(conn.next().await.is_none(), "connexion laissée ouverte");
+        running.await.unwrap();
+    }
+
+    /// Sous-titres : ouverts sans attendre de son ; après une coupure, l'audio
+    /// repart de la fin de la dernière phrase écrite, ni plus ni moins.
+    #[tokio::test]
+    async fn subtitles_resume_after_the_last_written_sentence() {
+        let server = FakeServer::start().await;
+        let (worker, events) = worker_on(&server, Mode::Subtitles);
+        let (orders, rx) = tmpsc::unbounded_channel();
+        let running = tokio::spawn(worker.run(rx));
+        let mut first = server.open().await;
+        let level = |i: usize| i as f32 / 100.0;
+        let speech = (1..=10).flat_map(|i| vec![level(i); BLOCK]).collect();
+        orders.send(Cmd::Audio(speech)).unwrap();
+        for _ in 0..10 {
+            first.next_sound().await.expect("connexion fermée");
+        }
+        first.say(heard("ACTIVITY_START", "0.100s")).await;
+        first.say(said("Bonjour.")).await;
+        first.say(heard("ACTIVITY_END", "0.800s")).await;
+        let written = received(&events).await;
+        assert!(
+            matches!(&written, SttEvent::Final { text, start: Some(s), end: Some(e), .. }
+                if text == "Bonjour." && (*s, *e) == (0.1, 0.8)),
+            "{written:?}"
+        );
+        drop(first);
+        assert!(matches!(received(&events).await, SttEvent::Notice(_)));
+        let mut second = server.open().await;
+        let again = second.next_sound().await.expect("connexion fermée");
+        assert!((again[0] - level(9)).abs() < 1e-3, "{}", again[0]);
+        // Les instants du service, repartis de zéro, sont ramenés au flux.
+        second.next_sound().await.expect("connexion fermée");
+        second.say(heard("ACTIVITY_START", "0.100s")).await;
+        second.say(said("La suite.")).await;
+        second.say(heard("ACTIVITY_END", "0.200s")).await;
+        let written = received(&events).await;
+        assert!(
+            matches!(&written, SttEvent::Final { start: Some(s), end: Some(e), .. }
+                if (s - 0.9).abs() < 1e-9 && (e - 1.0).abs() < 1e-9),
+            "{written:?}"
+        );
+        orders.send(Cmd::Finish).unwrap();
+        running.await.unwrap();
     }
 }

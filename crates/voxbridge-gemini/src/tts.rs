@@ -162,15 +162,26 @@ pub fn speak(
     cancel: &AtomicBool,
     on_audio: impl FnMut(&[f32]),
 ) -> Result<(), TtsError> {
+    let body = request_body(model, voice, text);
+    speak_from(INTERACTIONS_ENDPOINT, api_key, body, cancel, on_audio)
+}
+
+/// [`speak`], à l'adresse `url` (celle du service, sauf dans les essais).
+fn speak_from(
+    url: &str,
+    api_key: &str,
+    body: String,
+    cancel: &AtomicBool,
+    on_audio: impl FnMut(&[f32]),
+) -> Result<(), TtsError> {
     // La requête a son fil : une connexion muette ne retient ni l'arrêt ni
     // l'échec.
     let (lines, received) = mpsc::channel();
-    let key = api_key.to_owned();
-    let body = request_body(model, voice, text);
+    let (url, key) = (url.to_owned(), api_key.to_owned());
     std::thread::Builder::new()
         .name("voix-gemini".into())
         .spawn(move || {
-            if let Err(why) = receive(&key, body, &lines) {
+            if let Err(why) = receive(&url, &key, body, &lines) {
                 let _ = lines.send(Err(why));
             }
         })
@@ -179,9 +190,14 @@ pub fn speak(
 }
 
 /// La requête, puis sa réponse ligne par ligne, tant que quelqu'un écoute.
-fn receive(api_key: &str, body: String, lines: &mpsc::Sender<Line>) -> Result<(), TtsError> {
+fn receive(
+    url: &str,
+    api_key: &str,
+    body: String,
+    lines: &mpsc::Sender<Line>,
+) -> Result<(), TtsError> {
     let response = agent()
-        .post(INTERACTIONS_ENDPOINT)
+        .post(url)
         .header("x-goog-api-key", api_key)
         .header("content-type", "application/json")
         .send(body)
@@ -415,6 +431,7 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
+    use crate::assist::tests::{Reply, fake};
     use crate::quota::QuotaPeriod;
 
     #[test]
@@ -475,6 +492,63 @@ mod tests {
         assert!(matches!(
             parse_event("pas du json"),
             Err(TtsError::Protocol(_))
+        ));
+    }
+
+    /// Une lecture entière contre un service local : la demande part avec sa
+    /// clé, le son arrive par morceaux.
+    #[test]
+    fn a_reading_plays_what_the_service_sends() {
+        let sound = |bytes: &[u8]| {
+            let data = STANDARD.encode(bytes);
+            let delta = json!({"type": "audio", "data": data});
+            format!(
+                "data: {}\n\n",
+                json!({"event_type": "step.delta", "delta": delta})
+            )
+        };
+        let done = "data: {\"event_type\": \"interaction.completed\"}\n\n";
+        // Un échantillon à cheval sur deux morceaux.
+        let answer = sound(&[0x00, 0x40, 0x00]) + &sound(&[0xc0]) + done;
+        let service = fake(vec![Reply::Http(200, "text/event-stream", answer)]);
+        let mut heard = Vec::new();
+        let body = request_body("m", "voix", "Bonjour.");
+        let cancel = AtomicBool::new(false);
+        let read = speak_from(&service.base, "clé-secrète", body, &cancel, |s| {
+            heard.extend_from_slice(s);
+        });
+        assert_eq!((read, heard), (Ok(()), vec![0.5, -0.5]));
+        let seen = service.seen.lock().unwrap();
+        assert!(seen[0].0.starts_with("POST "));
+        assert_eq!(seen[0].1, "clé-secrète");
+        assert_eq!(seen[0].2["input"][0]["content"][0]["text"], "Bonjour.");
+    }
+
+    /// Refusée : dite comme telle, sans la clé ni le moindre son.
+    #[test]
+    fn a_refused_reading_says_why_without_the_key() {
+        let refusal = |message: &str| json!({"error": {"message": message}}).to_string();
+        let service = fake(vec![
+            Reply::Http(403, "application/json", refusal("clé-secrète inconnue")),
+            Reply::Http(429, "application/json", refusal("Please retry in 28s")),
+        ]);
+        let cancel = AtomicBool::new(false);
+        let ask = || {
+            speak_from(&service.base, "clé-secrète", "{}".into(), &cancel, |_| {
+                panic!("du son")
+            })
+        };
+        let message = "*** inconnue".to_owned();
+        assert_eq!(
+            ask(),
+            Err(TtsError::Http {
+                status: 403,
+                message
+            })
+        );
+        assert!(matches!(
+            ask(),
+            Err(TtsError::RateLimited { retry_after: Some(d), .. }) if d.as_secs() == 28
         ));
     }
 

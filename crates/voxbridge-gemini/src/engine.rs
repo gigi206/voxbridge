@@ -24,7 +24,7 @@ use voxbridge_core::sync::LockExt as _;
 use voxbridge_core::vad::rms_dbfs;
 use voxbridge_core::voice::ConsumerWatch;
 
-use crate::protocol::{self, Compression, ServerContent, ServerMessage, SetupParams};
+use crate::protocol::{self, Compression, ServerContent, ServerMessage, SetupParams, WS_ENDPOINT};
 use crate::reconnect::{
     Action, ConnId, DrainEnd, Event, ReconnectConfig, Reconnector, RotationReport,
 };
@@ -207,7 +207,7 @@ impl TranslationEngine for GeminiEngine {
         let join = std::thread::Builder::new()
             .name(format!("gemini-{}", io.side))
             .spawn(move || {
-                run_session(drive(*self, io, events, stop_rx));
+                run_session(drive(*self, io, events, stop_rx, WS_ENDPOINT.to_owned()));
             })
             .map_err(|e| EngineError::Start(e.to_string()))?;
         Ok(Box::new(GeminiSession {
@@ -249,7 +249,15 @@ enum ConnEvent {
     Failed { status: Option<u16>, error: String },
 }
 
+/// Où se connecter ; les essais donnent leur propre service.
+#[derive(Clone)]
+struct Service {
+    url: String,
+    api_key: String,
+}
+
 struct Driver {
+    service: Service,
     engine: GeminiEngine,
     side: Side,
     io: EngineIo,
@@ -341,7 +349,7 @@ impl Driver {
                     };
                     let task = tokio::spawn(run_connection(
                         conn,
-                        self.engine.api_key.clone(),
+                        self.service.clone(),
                         params,
                         rx,
                         self.conn_tx.clone(),
@@ -837,11 +845,16 @@ async fn drive(
     io: EngineIo,
     events: Sender<EngineEvent>,
     mut stop: watch::Receiver<bool>,
+    url: String,
 ) {
     let (conn_tx, mut conn_rx) = mpsc::channel(256);
     let side = io.side;
     let reconnect = engine.reconnect;
     let mut driver = Driver {
+        service: Service {
+            url,
+            api_key: engine.api_key.clone(),
+        },
         engine,
         side,
         io,
@@ -936,14 +949,14 @@ async fn drive(
 
 async fn run_connection(
     conn: ConnId,
-    api_key: String,
+    Service { url, api_key }: Service,
     params: SetupParams,
     mut outgoing: mpsc::Receiver<Message>,
     events: mpsc::Sender<(ConnId, ConnEvent)>,
     fault: Option<Fault>,
     diag: SharedDiag,
 ) {
-    let ws = match session::connect(&api_key).await {
+    let ws = match session::connect_to(&url, &api_key).await {
         Ok(ws) => {
             lock_diag(&diag).local_port =
                 ws.get_ref().get_ref().local_addr().ok().map(|a| a.port());
@@ -1070,93 +1083,4 @@ async fn run_connection(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Une tâche bloquante restée en cours (résolution DNS) ne retient pas
-    /// la fin de la session.
-    #[test]
-    fn a_stuck_lookup_does_not_hold_the_end_of_a_session() {
-        let t = std::time::Instant::now();
-        run_session(async {
-            tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_secs(10)));
-        });
-        assert!(t.elapsed() < Duration::from_secs(5));
-    }
-
-    #[test]
-    fn fault_spec() {
-        assert_eq!(
-            Fault::parse("stall:30"),
-            Some(Fault::Stall(Duration::from_secs(30)))
-        );
-        assert_eq!(
-            Fault::parse("drop: 5"),
-            Some(Fault::Drop(Duration::from_secs(5)))
-        );
-        assert_eq!(Fault::parse("drop"), None);
-        assert_eq!(
-            Fault::parse("freeze:3"),
-            Some(Fault::Freeze(Duration::from_secs(3)))
-        );
-        assert_eq!(Fault::parse("gel:3"), None);
-    }
-
-    #[test]
-    fn queue_is_trimmed_from_the_oldest_block() {
-        let mut queue: VecDeque<Vec<f32>> = (0..5).map(|i| vec![i as f32; 10]).collect();
-        let mut queued = 50;
-        assert_eq!(trim_queue(&mut queue, &mut queued, 50), 0);
-        assert_eq!(trim_queue(&mut queue, &mut queued, 25), 30);
-        assert_eq!(queued, 20);
-        assert_eq!(queue.front().unwrap()[0], 3.0);
-    }
-
-    /// Contre le vrai serveur : un code de langue inconnu arrête la session
-    /// au lieu de la reconnecter sans fin.
-    /// `GEMINI_API_KEY=… cargo test -p voxbridge-gemini --lib -- --ignored unknown_language`
-    #[test]
-    #[ignore = "accès réseau à Google, clé réelle"]
-    fn unknown_language_stops_the_session() {
-        session::install_crypto_provider();
-        let engine = Box::new(GeminiEngine {
-            api_key: std::env::var("GEMINI_API_KEY").expect("GEMINI_API_KEY absente"),
-            model: "gemini-3.5-live-translate-preview".into(),
-            target_language: "xx".into(),
-            echo_target_language: false,
-            context_window_compression: None,
-            reconnect: ReconnectConfig::default(),
-            fault: None,
-            keep_early_audio: true,
-        });
-        let (mut input, engine_input) = rtrb::RingBuffer::new(64_000);
-        let (engine_output, _output) = rtrb::RingBuffer::new(48_000);
-        let (tx, events) = std::sync::mpsc::channel();
-        let io = EngineIo {
-            side: Side::Incoming,
-            input: engine_input,
-            output: voxbridge_core::voice::OutputSink::new(engine_output),
-        };
-        for _ in 0..32_000 {
-            let _ = input.push(0.0);
-        }
-        let session = engine.start(io, tx).unwrap();
-        std::thread::sleep(Duration::from_secs(12));
-        session.stop();
-        let events: Vec<EngineEvent> = events.try_iter().collect();
-        let fatal = events.iter().filter(|e| {
-            matches!(e, EngineEvent::Error { message, fatal: true, .. } if message.contains("« xx »"))
-        });
-        assert_eq!(fatal.count(), 1, "{events:?}");
-        let reconnected = events.iter().any(|e| {
-            matches!(
-                e,
-                EngineEvent::Status {
-                    status: voxbridge_core::engine::EngineStatus::Reconnecting { .. },
-                    ..
-                }
-            )
-        });
-        assert!(!reconnected, "{events:?}");
-    }
-}
+mod tests;

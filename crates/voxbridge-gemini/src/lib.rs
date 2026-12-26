@@ -20,6 +20,8 @@ macro_rules! rest_base {
 
 pub mod assist;
 pub mod engine;
+#[cfg(test)]
+mod fake_server;
 mod http;
 mod lines;
 mod live;

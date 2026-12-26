@@ -1124,7 +1124,7 @@ fn schema_refusal(e: TextError) -> TextError {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
 
@@ -1195,7 +1195,7 @@ mod tests {
     }
 
     /// Réponse du faux serveur à une connexion.
-    enum Reply {
+    pub(crate) enum Reply {
         Http(u16, &'static str, String),
         /// Réponse JSON avec des en-têtes en plus (`nom: valeur\r\n`).
         With(u16, &'static str, String),
@@ -1213,12 +1213,12 @@ mod tests {
 
     /// Faux serveur HTTP : une connexion par réponse, dans l'ordre ; garde la
     /// ligne de requête, la clé reçue et le corps de chaque demande.
-    struct Fake {
-        base: String,
-        seen: Arc<Mutex<Vec<(String, String, Value)>>>,
+    pub(crate) struct Fake {
+        pub(crate) base: String,
+        pub(crate) seen: Arc<Mutex<Vec<(String, String, Value)>>>,
     }
 
-    fn fake(replies: Vec<Reply>) -> Fake {
+    pub(crate) fn fake(replies: Vec<Reply>) -> Fake {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}/v1beta/models/", listener.local_addr().unwrap());
         let seen = Arc::new(Mutex::new(Vec::new()));

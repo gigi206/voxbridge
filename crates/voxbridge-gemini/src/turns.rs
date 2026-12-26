@@ -34,7 +34,7 @@ use crate::live::{
     RETRY_MAX, ROTATE_AFTER, Refusals, Refused, incoming, message_text, next_message,
     poll_connecting, sleep_until,
 };
-use crate::protocol::{self, ServerMessage};
+use crate::protocol::{self, ServerMessage, WS_ENDPOINT};
 use crate::reconnect::Outage;
 use crate::session::WsStream;
 use crate::stt::{Mode, TranscribeConfig, activity_message, setup_message};
@@ -583,6 +583,8 @@ struct Conn {
 
 /// Pilote réseau de la file : connexion, envois, réception.
 struct Driver {
+    /// Adresse du service ; les essais donnent la leur.
+    url: String,
     key: String,
     setup: String,
     events: mpsc::Sender<SttEvent>,
@@ -612,6 +614,7 @@ impl Driver {
     ) -> Self {
         Self {
             mute,
+            url: WS_ENDPOINT.to_owned(),
             key,
             // Même setup que la dictée : détection du serveur coupée.
             setup: setup_message(&config, Mode::Dictation),
@@ -837,8 +840,8 @@ impl Driver {
             let ok = match action {
                 Action::Connect => {
                     if self.connecting.is_none() && !self.refused {
-                        self.connecting =
-                            Some(Box::pin(live::open(self.key.clone(), self.setup.clone())));
+                        let setup = self.setup.clone();
+                        self.connecting = Some(live::opening(&self.url, &self.key, setup));
                     }
                     true
                 }
@@ -910,7 +913,10 @@ impl Driver {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+    use crate::fake_server::{FakeConn, FakeServer, received};
     use crate::reconnect::UNREACHABLE_AFTER;
 
     fn s(seconds: f64) -> usize {
@@ -1500,10 +1506,135 @@ mod tests {
         };
         let turns =
             GeminiTurns::spawn("cle".into(), config, events, Arc::new(|| {})).expect("moteur");
+        assert!(!turns.mute());
         turns.finish();
         assert_eq!(
             received.recv_timeout(Duration::from_secs(1)),
             Err(mpsc::RecvTimeoutError::Disconnected)
         );
+    }
+
+    /// Un pilote branché sur le faux service.
+    fn driver_on(server: &FakeServer) -> (Driver, mpsc::Receiver<SttEvent>) {
+        let (events, received) = mpsc::channel();
+        let config = TranscribeConfig {
+            model: "modele".into(),
+            languages: Vec::new(),
+            smart: false,
+            vocabulary: Vec::new(),
+        };
+        let (key, mute) = ("cle-de-test".to_owned(), Arc::default());
+        let mut driver = Driver::new(key, config, events, Arc::new(|| {}), mute);
+        driver.url = server.url.clone();
+        (driver, received)
+    }
+
+    /// Un tour de `seconds`, un niveau par dixième, envoyé d'un coup.
+    fn speak(orders: &tmpsc::UnboundedSender<Cmd>, at: usize, tenths: usize) {
+        let sound = (1..=tenths).flat_map(|i| vec![i as f32 / 100.0; RATE / 10]);
+        orders.send(Cmd::Start(at)).unwrap();
+        orders.send(Cmd::Audio(sound.collect())).unwrap();
+        orders.send(Cmd::End(at + tenths * RATE / 10)).unwrap();
+    }
+
+    fn whole(sound: &[f32], tenths: usize) -> bool {
+        sound.len() == tenths * RATE / 10
+            && (0..tenths).all(|i| {
+                let heard = sound[i * RATE / 10];
+                (heard - (i + 1) as f32 / 100.0).abs() < 1e-3
+            })
+    }
+
+    async fn answer(conn: &mut FakeConn, text: &str) {
+        let content = json!({"inputTranscription": {"text": text}, "generationComplete": true});
+        conn.say(json!({"serverContent": content})).await;
+    }
+
+    /// Un tour coupé en route repart entier sur la connexion suivante ; son
+    /// texte garde ses bornes, et la fin ferme la connexion.
+    #[tokio::test]
+    async fn a_turn_cut_on_the_way_is_sent_again_whole() {
+        let server = FakeServer::start().await;
+        let (driver, events) = driver_on(&server);
+        let (orders, rx) = tmpsc::unbounded_channel();
+        let running = tokio::spawn(driver.run(rx));
+        // Après un long silence : le début du flux n'est plus gardé.
+        orders.send(Cmd::Audio(vec![0.0; KEEP])).unwrap();
+        speak(&orders, KEEP, 5);
+        let mut first = server.open().await;
+        assert!(whole(&first.turn().await, 5));
+        drop(first);
+        assert!(matches!(received(&events).await, SttEvent::Notice(_)));
+        let mut second = server.open().await;
+        assert!(whole(&second.turn().await, 5));
+        answer(&mut second, "Bonjour.").await;
+        let written = received(&events).await;
+        assert!(
+            matches!(&written, SttEvent::Final { id: 0, text, start: Some(s), end: Some(e), .. }
+                if text == "Bonjour."
+                    && *s == KEEP_SECONDS as f64
+                    && *e == KEEP_SECONDS as f64 + 0.5),
+            "{written:?}"
+        );
+        // Le tour suivant passe par la même connexion.
+        speak(&orders, KEEP + s(0.5), 2);
+        assert!(whole(&second.turn().await, 2));
+        orders.send(Cmd::Finish).unwrap();
+        answer(&mut second, "La suite.").await;
+        let written = received(&events).await;
+        assert!(matches!(written, SttEvent::Final { id: 1, .. }));
+        assert!(second.next().await.is_none(), "connexion laissée ouverte");
+        running.await.unwrap();
+    }
+
+    /// Google ne répond rien à un tour : dit une fois, et le tour repart.
+    #[tokio::test]
+    async fn an_unanswered_turn_is_sent_again() {
+        let server = FakeServer::start().await;
+        let (driver, events) = driver_on(&server);
+        let (orders, rx) = tmpsc::unbounded_channel();
+        let running = tokio::spawn(driver.run(rx));
+        speak(&orders, 0, 3);
+        let mut mute = server.open().await;
+        assert!(whole(&mute.turn().await, 3));
+        let mut second = server.open().await;
+        assert!(whole(&second.turn().await, 3));
+        answer(&mut second, "Bonjour.").await;
+        assert!(matches!(received(&events).await, SttEvent::Notice(_)));
+        let written = received(&events).await;
+        assert!(
+            matches!(written, SttEvent::Final { id: 0, .. }),
+            "{written:?}"
+        );
+        orders.send(Cmd::Stop).unwrap();
+        running.await.unwrap();
+    }
+
+    /// Une connexion qui ne sert plus est rendue ; pas avant, ni en plein tour.
+    #[tokio::test]
+    async fn an_idle_connection_is_closed() {
+        let server = FakeServer::start().await;
+        let (mut driver, _events) = driver_on(&server);
+        let long_ago = Instant::now().checked_sub(IDLE_CLOSE).expect("démarrage");
+        for (idle_since, speaking, kept) in [
+            (Instant::now(), false, true),
+            (long_ago, true, true),
+            (long_ago, false, false),
+        ] {
+            let opening = live::opening(&server.url, "cle-de-test", driver.setup.clone());
+            let (ws, _conn) = tokio::join!(opening, server.open());
+            driver.conn = Some(Conn {
+                ws: ws.unwrap(),
+                opened: Instant::now(),
+            });
+            driver.idle_since = idle_since;
+            driver.turns = Turns::default();
+            if speaking {
+                connect(&mut driver.turns, Instant::now());
+            }
+            driver.on_deadline().await;
+            assert_eq!(driver.conn.is_some(), kept, "en plein tour : {speaking}");
+        }
+        assert!(!driver.send(String::new()).await, "envoyé à personne");
     }
 }

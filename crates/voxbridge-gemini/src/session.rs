@@ -117,6 +117,8 @@ pub(crate) mod tests {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message;
 
+    use crate::fake_server::FakeServer;
+
     #[test]
     fn permanent_refusals() {
         assert!(is_language_refusal(
@@ -163,27 +165,14 @@ pub(crate) mod tests {
         assert!(matches!(error, tungstenite::Error::Capacity(_)), "{error}");
     }
 
-    /// Serveur local qui lit le setup puis répond par `reply` (texte, ou
-    /// fermeture avec ce code et ce motif).
-    pub(crate) async fn serve_setup(reply: Result<&'static str, (u16, &'static str)>) -> String {
-        use tokio_tungstenite::tungstenite::protocol::CloseFrame;
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("ws://{}", listener.local_addr().unwrap());
+    /// Service local qui accepte le setup de sa connexion, ou la ferme avec ce
+    /// code et ce motif.
+    pub(crate) async fn serve_setup(refusal: Option<(u16, &'static str)>) -> String {
+        let server = FakeServer::start().await;
+        let url = server.url.clone();
         tokio::spawn(async move {
-            let (stream, _) = listener.accept().await.unwrap();
-            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
-            let setup = ws.next().await.unwrap().unwrap().into_text().unwrap();
-            assert!(setup.contains("\"setup\""), "{setup}");
-            let _ = match reply {
-                Ok(text) => ws.send(Message::text(text)).await,
-                Err((code, reason)) => {
-                    ws.close(Some(CloseFrame {
-                        code: code.into(),
-                        reason: reason.into(),
-                    }))
-                    .await
-                }
-            };
+            let mut conn = server.accept().await;
+            conn.answer(refusal).await;
             tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         });
         url

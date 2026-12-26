@@ -15,7 +15,7 @@ use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use voxbridge_core::i18n::tr;
 use voxbridge_core::stt::{STT_RATE, SttEvent};
 
-use crate::protocol::{ServerMessage, WS_ENDPOINT};
+use crate::protocol::ServerMessage;
 use crate::session::{self, ConnectError, WsStream, is_permanent_http, is_refusal_close};
 use crate::wording;
 
@@ -147,7 +147,7 @@ impl Backoff {
     }
 }
 
-pub(crate) type Connecting = Pin<Box<dyn Future<Output = Result<WsStream, OpenError>>>>;
+pub(crate) type Connecting = Pin<Box<dyn Future<Output = Result<WsStream, OpenError>> + Send>>;
 
 /// Échec d'ouverture d'une connexion. `permanent` : refus définitif de
 /// Google (clé invalide, setup refusé, HTTP 4xx hors délai, conflit et
@@ -173,11 +173,13 @@ impl std::fmt::Display for OpenError {
     }
 }
 
-/// Connexion et setup ; `Ok` au `setupComplete`, échec passé [`OPEN_TIMEOUT`].
-pub(crate) async fn open(api_key: String, setup: String) -> Result<WsStream, OpenError> {
-    open_to(WS_ENDPOINT, api_key, setup, OPEN_TIMEOUT).await
+/// Ouverture à attendre, échouée passé [`OPEN_TIMEOUT`].
+pub(crate) fn opening(url: &str, api_key: &str, setup: String) -> Connecting {
+    let (url, api_key) = (url.to_owned(), api_key.to_owned());
+    Box::pin(async move { open_to(&url, api_key, setup, OPEN_TIMEOUT).await })
 }
 
+/// Connexion et setup ; `Ok` au `setupComplete`, échec passé `limit`.
 pub(crate) async fn open_to(
     url: &str,
     api_key: String,
@@ -329,21 +331,17 @@ mod tests {
 
     #[tokio::test]
     async fn only_a_refused_key_or_setup_is_permanent() {
-        let refused = open_to_owned(serve_setup(Err((1007, "API key not valid."))).await)
+        let refused = open_to_owned(serve_setup(Some((1007, "API key not valid."))).await)
             .await
             .unwrap_err();
         assert!(refused.permanent, "{refused}");
         assert_eq!(refused.message, "refus 1007\u{a0}: API key not valid.");
         // Erreur interne de Google : passagère, nouvel essai.
-        let internal = open_to_owned(serve_setup(Err((1011, "Internal error"))).await)
+        let internal = open_to_owned(serve_setup(Some((1011, "Internal error"))).await)
             .await
             .unwrap_err();
         assert!(!internal.permanent, "{internal}");
-        assert!(
-            open_to_owned(serve_setup(Ok(r#"{"setupComplete": {}}"#)).await)
-                .await
-                .is_ok()
-        );
+        assert!(open_to_owned(serve_setup(None).await).await.is_ok());
     }
 
     async fn open_to_owned(url: String) -> Result<WsStream, OpenError> {
