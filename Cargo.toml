@@ -4,6 +4,8 @@ members = ["crates/voxbridge-i18n", "crates/voxbridge-i18n-macros", "crates/voxb
 exclude = ["vendor"]
 
 [workspace.package]
+# Publier : changer ce numéro (et Cargo.lock), puis pousser le tag « v<version> »
+# (.github/workflows/appimage.yml).
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
