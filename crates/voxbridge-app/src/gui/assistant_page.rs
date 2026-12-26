@@ -811,7 +811,6 @@ impl VoxApp {
         let ready = matches!(self.subtitles.phase(), Phase::Idle | Phase::Running);
         let blocked = self.recap_blocked();
         // Sur la page des fichiers, il s'agit du texte du fichier.
-        let file = self.seance.holds_file();
         let sent = self.recap_notice();
         let running = self.subtitles.recap.running();
         let can_ask = ready && written && blocked.is_none() && !running;
@@ -853,11 +852,7 @@ impl VoxApp {
             let field = ui.add(
                 crate::theme::field(&mut r.question)
                     .id_salt("conversation_question")
-                    .hint_text(if file {
-                        tr!("assistant_page.a_question_about_this_text")
-                    } else {
-                        tr!("assistant_page.a_question_about_the_conversation")
-                    })
+                    .hint_text(tr!("assistant_page.your_question"))
                     .char_limit(500)
                     .desired_width(ui.available_width()),
             );
