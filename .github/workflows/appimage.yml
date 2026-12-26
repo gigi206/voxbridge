@@ -32,7 +32,8 @@ jobs:
             echo "VOXBRIDGE_APPIMAGE_OUT=dist/voxbridge-${version%% *}-x86_64.AppImage"
           } >>"$GITHUB_ENV"
 
-      # 14 Go annoncés, il en faut près de 13 : Android, inutile ici, en rend.
+      # Sans Android, inutile ici, 20 Go libres après les paquets ; la construction
+      # en prend 7.
       - name: Installer les paquets nécessaires
         run: |
           sudo rm -rf /usr/local/lib/android
