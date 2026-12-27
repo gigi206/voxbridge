@@ -135,8 +135,7 @@ fn ordinal(n: u64) -> String {
         format!("{c}ième")
     }
 }
-/// « M. » devant ce qu'il annonce, sauf après ce qui en fait autre chose (un
-/// prénom, une initiale, un nombre).
+/// « M. » devant ce qu'il annonce, sauf après une initiale ou un nombre.
 fn monsieur(c: &Captures) -> String {
     match c.get(1) {
         Some(_) => c[0].into(),
@@ -434,13 +433,13 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         }),
         rule(r"(\d~)EUR\b", |c| format!("{}€", &c[1])),
         // « 15 mn » ; « 5 mn € », « 5 mn d'euros » : des millions.
-        rule(
-            r"(\d~)mn\b(~€| d['’](?:euros|habitants)\b| de dollars\b)?",
-            |c| match c.get(2) {
-                Some(_) => c[0].into(),
-                None => format!("{}min", &c[1]),
-            },
-        ),
+        rule(r"(\d~)mn\b(?:(~€)|( d['’]euros\b))?", |c| {
+            match (c.get(2), c.get(3)) {
+                (Some(_), _) => c[0].into(),
+                (_, Some(euros)) => format!("{}millions{}", &c[1], euros.as_str()),
+                _ => format!("{}min", &c[1]),
+            }
+        }),
         // Un prix, son nom écrit : « 12,50 euros » se lit comme « 12,50 € ».
         rule(
             r"(\d,\d\d~)(euro|dollar)s?\b(~(?:am[ée]ricain|australien|canadien|néo-zélandais)s?\b)?",
@@ -866,16 +865,11 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             reign,
         ),
         // Abréviations.
-        // « M. le maire », « M. et Mme Dupont », « M. DUPONT » (déjà en
-        // minuscules) ; « J. M. Keynes », « Karim M. est là » : une initiale ;
-        // « 5 M. d'euros » : des millions.
+        // « M. le maire », « M. et Mme Dupont » ; « J. M. Keynes », « Karim M.
+        // est là » : une initiale ; « 5 M. d'euros » : des millions.
         rule(r"((?:^|\s)\p{Lu}\.~)?\bM\.([^\S\r\n]+\p{Lu})", monsieur),
         rule(
             r"((?:^|\s)\p{Lu}\.~|\d~)?\bM\.([^\S\r\n]+(?:(?:le|la|du|des|de)\b|[ld]['’]|(?:et|ou)[^\S\r\n]+(?:Mme|Mlle|M\.)))",
-            monsieur,
-        ),
-        rule(
-            r"(\p{Lu}[\p{L}'’-]*\.?[^\S\r\n]+|\d~)?\bM\.([^\S\r\n]+\p{Ll})",
             monsieur,
         ),
         rule(r"\bMM\.", |_| "Messieurs".into()), rule(r"\bMme\b", |_| "Madame".into()), rule(r"\bMlle\b", |_| "Mademoiselle".into()),

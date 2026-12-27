@@ -532,7 +532,8 @@ en|On Jan. 6, 2021, it rained. We met Jan. Then it ended 6 Sept. 2020. → On Ja
 en|The 5,000 2025 models, dial 0800 123 4567. → The five thousand twenty twenty-five models, dial zero eight zero zero, one two three, four five six seven.
 en|Sales rose 12% – 3 times the average, then 20% – 30%, from 9 a.m. – 5 p.m. → Sales rose twelve percent, three times the average, then twenty percent to thirty percent, from nine a.m. to five p.m.
 en|Rated 4.5/5 stars, open 24/7. → Rated four point five out of five stars, open twenty-four seven.
-fr|M. le maire est là, M. et Mme Dupont, M. DUPONT, M. d'Ormesson, J. M. Keynes. → Monsieur le maire est là, Monsieur et Madame Dupont, Monsieur dupont, Monsieur d'Ormesson, J. M. Keynes.
+fr|M. le maire est là, M. et Mme Dupont, M. DUPONT, M. d'Ormesson, J. M. Keynes. → Monsieur le maire est là, Monsieur et Madame Dupont, Monsieur Dupont, Monsieur d'Ormesson, J. M. Keynes.
+fr|Cher M. DUPONT, selon M. MARTIN, 5 mn d'euros en 15 mn. → Cher Monsieur Dupont, selon Monsieur Martin, cinq millions d'euros en quinze minutes.
 fr|Karim M. est jugé, Julien M. a fui, pour 5 M. d'euros. M. du Pont arrive avec M. et Mlle Roy. → Karim M. est jugé, Julien M. a fui, pour cinq M. d'euros. Monsieur du Pont arrive avec Monsieur et Mademoiselle Roy.
 fr|Du pain, du lait, etc., puis du beurre (sel, poivre, etc.) frais. Du sel, etc. Puis il part, etc. → Du pain, du lait, et cetera, puis du beurre, sel, poivre, et cetera, frais. Du sel, et cetera. Puis il part, et cetera.
 fr|Réunion jeudi 12/11 à 14h, lundi 3/4, samedi 1/2, jusqu'au 03/2027. → Réunion jeudi douze novembre à quatorze heures, lundi trois avril, samedi premier février, jusqu'au mars deux mille vingt-sept.

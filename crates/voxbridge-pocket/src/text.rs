@@ -51,9 +51,9 @@ pub(crate) fn pieces(
 }
 
 /// Le point qui finit `text`, avant `next`, n'est pas celui d'une phrase :
-/// « Mr. Smith », « J. Dupont », « the U.S. economy », « nine p.m. on Monday ».
-/// Une minuscule après lui n'en dit rien : un nombre, déjà en lettres, commence
-/// aussi une phrase.
+/// « Mr. Smith », « J. Dupont », « the U.S. economy », « nine p.m. on Monday »,
+/// « eg. five » ; « mon prof. », « 300 ms. » la finissent. Une minuscule après
+/// lui n'en dit rien : un nombre, déjà en lettres, commence aussi une phrase.
 fn abbreviated(text: &str, next: &str) -> bool {
     const SHORT: [&str; 9] = ["Mr", "Mrs", "Ms", "Dr", "Prof", "St", "eg", "ie", "cf"];
     let Some(text) = text.strip_suffix('.') else {
@@ -67,7 +67,7 @@ fn abbreviated(text: &str, next: &str) -> bool {
         1 => initials && next.starts_with(char::is_lowercase),
         _ => false,
     };
-    letter || SHORT.iter().any(|s| s.eq_ignore_ascii_case(word))
+    letter || SHORT.contains(&word)
 }
 
 /// Coupe après chacun de `marks` suivi d'une espace.
@@ -91,14 +91,22 @@ fn split_after<'a>(text: &'a str, marks: &[char]) -> Vec<&'a str> {
 fn finish(piece: &str) -> Option<String> {
     let piece = piece.trim_matches([' ', ',', '-', '\'']);
     let piece = piece.trim_start_matches(['.', '!', '?', ' ']);
-    let first = piece.chars().next()?;
-    let rest = &piece[first.len_utf8()..];
+    if piece.is_empty() {
+        return None;
+    }
     let end = if piece.ends_with(['.', '!', '?']) {
         ""
     } else {
         "."
     };
-    Some(format!("{}{rest}{end}", first.to_uppercase()))
+    Some(format!("{}{end}", capitalized(piece)))
+}
+
+/// `text`, sa première lettre en majuscule.
+fn capitalized(text: &str) -> String {
+    let mut letters = text.chars();
+    let first = letters.next().map(char::to_uppercase);
+    first.into_iter().flatten().chain(letters).collect()
 }
 
 /// « Section 2.B » : un seul numéro, pas deux phrases collées (« 2020.Then »,
@@ -216,7 +224,11 @@ fn capitals(line: &str, language: Language) -> String {
             out.push_str(&word);
             word.clear();
         } else {
-            out.push_str(&capital_word(&std::mem::take(&mut word), shout, language));
+            // « Cher M. DUPONT » : le nom garde sa majuscule, « M. » se lit
+            // d'après elle.
+            let name = word.chars().all(char::is_uppercase) && out.trim_end().ends_with("M.");
+            let read = capital_word(&std::mem::take(&mut word), shout, language);
+            out.push_str(&if name { capitalized(&read) } else { read });
         }
         out.push(c);
     }
@@ -538,6 +550,11 @@ mod tests {
             ],
             ["Voyons combien il y en a.", "Ensuite il faudra appeler."],
             ["Il est tard, allons-y.", "Le magasin ferme bientôt."],
+            ["C'est encore mon ancien prof.", "Il arrive demain."],
+            [
+                "Attendre au moins trois cents ms.",
+                "Relancer ensuite le programme.",
+            ],
         ] {
             assert_eq!(cut(&sentences.join(" ")), sentences);
         }
