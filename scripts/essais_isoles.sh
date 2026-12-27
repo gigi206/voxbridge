@@ -133,7 +133,9 @@ for choix in "${CHOISIS[@]}"; do
     sortie=$TRAVAIL/essai.txt
     "${A_PART[@]}" VOXBRIDGE_PW_PID="$SERVEUR" timeout 300 "${PROGRAMMES[$paquet]}" \
         --ignored --exact "$essai" >"$sortie" 2>&1 </dev/null || true
-    kill -CONT "$SERVEUR" # figé par un essai, si cet essai a échoué
+    # Figé par un essai, si cet essai a échoué ; mort, son verdict d'abord.
+    mort=
+    kill -CONT "$SERVEUR" 2>/dev/null || mort=oui
     # Un essai renommé ne lancerait rien, sans échouer : « 1 passed » exigé.
     if grep -q '^test result: ok. 1 passed' "$sortie"; then
         echo "réussi  $essai"
@@ -146,6 +148,11 @@ for choix in "${CHOISIS[@]}"; do
         echo "ÉCHEC   $essai"
         sed 's/^/        /' "$sortie"
         echecs=$((echecs + 1))
+    fi
+    if [[ -n $mort ]]; then
+        echo "PipeWire s'est arrêté pendant $essai : les suivants ne sont pas lancés" >&2
+        tail -n 20 "$TRAVAIL/pipewire.log" >&2
+        exit 1
     fi
 done
 echo "$reussis réussis, $sautes sautés, $echecs échecs"
