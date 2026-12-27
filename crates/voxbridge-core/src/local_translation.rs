@@ -167,16 +167,22 @@ const LANGUAGES: &[(&str, &str)] = &[
     ("ne", "Nepali"),
 ];
 
-/// Nom anglais de la langue d'arrivée, si Hy-MT3 la connaît (code complet,
-/// puis sa sous-étiquette primaire).
+/// Nom anglais de la langue d'arrivée, si Hy-MT3 la connaît : le code
+/// complet, puis sans ses dernières sous-étiquettes.
 pub fn target_name(lang: &Lang) -> Option<&'static str> {
-    let code = lang.as_str();
-    let primary = lang.primary();
-    LANGUAGES
-        .iter()
-        .find(|(c, _)| c.eq_ignore_ascii_case(code))
-        .or_else(|| LANGUAGES.iter().find(|(c, _)| *c == primary))
-        .map(|(_, name)| *name)
+    // Écrits en chinois traditionnel, sans le dire.
+    const TRADITIONAL: [&str; 3] = ["zh-TW", "zh-HK", "zh-MO"];
+    let is = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    let mut code = lang.as_str();
+    if TRADITIONAL.iter().any(|c| is(c, code)) {
+        code = "zh-Hant";
+    }
+    loop {
+        if let Some((_, name)) = LANGUAGES.iter().find(|(c, _)| is(c, code)) {
+            return Some(name);
+        }
+        code = code.rsplit_once(['-', '_'])?.0;
+    }
 }
 
 /// Langues de la fiche absentes de [`LANGUAGES`] : écrites de deux façons,
@@ -1288,6 +1294,16 @@ mod tests {
             target_name(&Lang::new("zh-Hant")),
             Some("Traditional Chinese")
         );
+        for code in ["zh-TW", "zh-hk", "zh-MO", "zh-Hant-TW"] {
+            assert_eq!(
+                target_name(&Lang::new(code)),
+                Some("Traditional Chinese"),
+                "{code}"
+            );
+        }
+        for code in ["zh-CN", "zh-Hans-HK"] {
+            assert_eq!(target_name(&Lang::new(code)), Some("Chinese"), "{code}");
+        }
         assert_eq!(target_name(&Lang::new("xx")), None);
     }
 
