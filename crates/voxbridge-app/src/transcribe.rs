@@ -162,8 +162,9 @@ fn hosted(args: &TranscribeArgs) -> Result<Hosted> {
     }
 }
 
-fn cohere(args: &TranscribeArgs) -> Result<(CohereWorker, PathBuf)> {
+fn cohere(args: &TranscribeArgs) -> Result<CohereWorker> {
     let lang = local_lang(args, LocalAsr::Cohere)?;
+    model_dir(args, AsrModel::Silero)?;
     let worker = CohereWorker::spawn(
         model_dir(args, AsrModel::Cohere)?.join(asr::COHERE.0),
         asr::cohere_threads(),
@@ -177,10 +178,14 @@ fn cohere(args: &TranscribeArgs) -> Result<(CohereWorker, PathBuf)> {
         .context("Cohere arrêté")?
         .map_err(anyhow::Error::msg)?;
     eprintln!("Cohere chargé en {:.1} s", t.elapsed().as_secs_f32());
-    Ok((
-        worker,
-        model_dir(args, AsrModel::Silero)?.join(asr::SILERO.0),
-    ))
+    Ok(worker)
+}
+
+/// Le détecteur de parole, cherché à chaque chargement : une mise à jour l'a
+/// peut-être changé de dossier.
+fn detector(args: &TranscribeArgs, silence: f32, max: f32) -> Result<Vad> {
+    let silero = model_dir(args, AsrModel::Silero)?.join(asr::SILERO.0);
+    Vad::load(&silero, silence, max).map_err(anyhow::Error::msg)
 }
 
 pub fn run(args: TranscribeArgs) -> Result<()> {
@@ -246,9 +251,8 @@ fn dictation(args: &TranscribeArgs) -> Result<()> {
                 (text, t.elapsed())
             }
             EngineArg::Cohere => {
-                let (worker, silero) = cohere_worker.as_ref().expect("Cohere chargé");
-                let vad = Vad::load(silero, args.vad_silence, args.vad_max)
-                    .map_err(anyhow::Error::msg)?;
+                let worker = cohere_worker.as_ref().expect("Cohere chargé");
+                let vad = detector(args, args.vad_silence, args.vad_max)?;
                 let mut dictation =
                     CohereDictation::new(worker.clone(), vad, &local_lang(args, LocalAsr::Cohere)?);
                 paced(&samples, |chunk| dictation.push(chunk));
@@ -328,9 +332,7 @@ fn subtitles(args: &TranscribeArgs) -> Result<()> {
         EngineArg::Nemotron => {
             let nemotron = Nemotron::load(&model_dir(args, AsrModel::Nemotron)?)
                 .map_err(anyhow::Error::msg)?;
-            let silero = model_dir(args, AsrModel::Silero)?.join(asr::SILERO.0);
-            let vad = Vad::load(&silero, local::SUBTITLE_SILENCE, local::LIVE_MAX_SPEECH)
-                .map_err(anyhow::Error::msg)?;
+            let vad = detector(args, local::SUBTITLE_SILENCE, local::LIVE_MAX_SPEECH)?;
             Runner::Local(Box::new(LocalSubtitles::new(
                 SubtitleModels::Nemotron(nemotron),
                 vad,
@@ -339,7 +341,7 @@ fn subtitles(args: &TranscribeArgs) -> Result<()> {
         }
         EngineArg::Cohere => {
             let lang = local_lang(args, LocalAsr::Cohere)?;
-            let (last, silero) = cohere(args)?;
+            let last = cohere(args)?;
             let nano = model_dir(args, AsrModel::CohereNano)?.join(asr::COHERE_NANO.0);
             let nano =
                 CohereWorker::spawn(nano, asr::nano_threads()).map_err(anyhow::Error::msg)?;
@@ -348,8 +350,7 @@ fn subtitles(args: &TranscribeArgs) -> Result<()> {
                 .recv()
                 .context("Cohere Nano arrêté")?
                 .map_err(anyhow::Error::msg)?;
-            let vad = Vad::load(&silero, local::SUBTITLE_SILENCE, local::LIVE_MAX_SPEECH)
-                .map_err(anyhow::Error::msg)?;
+            let vad = detector(args, local::SUBTITLE_SILENCE, local::LIVE_MAX_SPEECH)?;
             Runner::Local(Box::new(LocalSubtitles::new(
                 SubtitleModels::Cohere { nano, last },
                 vad,
