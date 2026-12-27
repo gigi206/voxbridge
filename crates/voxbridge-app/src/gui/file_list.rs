@@ -36,8 +36,10 @@ pub(super) struct FileList {
     path_error: Option<String>,
     /// Des fichiers sont arrivés pendant un traitement, donc pas pris.
     refused: bool,
-    /// Le dernier dépôt avait un dossier, qui n'est pas pris.
-    folder: bool,
+    /// Un dossier a été déposé, donc pas pris : pendant un traitement ou non.
+    /// Dit jusqu'à ce que la liste change, ou qu'un traitement commence ou
+    /// finisse.
+    folder: Option<bool>,
 }
 
 impl FileList {
@@ -56,6 +58,7 @@ impl FileList {
 
     pub(super) fn clear(&mut self) {
         self.files.clear();
+        self.folder = None;
     }
 
     /// Ajoute un fichier (une fois) ; le micro d'un enregistrement, c'est
@@ -67,6 +70,7 @@ impl FileList {
         let mine = recorded(&name_of(&path)).is_some_and(|r| r.mic);
         let voice = if mine { Voice::Me } else { Voice::Them };
         self.files.push((path, voice));
+        self.folder = None;
         true
     }
 
@@ -76,21 +80,23 @@ impl FileList {
     pub(super) fn take(&mut self, mut files: Vec<PathBuf>, busy: bool) -> bool {
         let given = files.len();
         files.retain(|f| !f.is_dir());
-        self.folder = files.len() < given;
+        let folder = (files.len() < given).then_some(busy);
+        let before = self.files.len();
         if busy {
             self.refused |= !files.is_empty();
-            return false;
+        } else {
+            for file in files {
+                self.add(file);
+            }
         }
-        let before = self.files.len();
-        for file in files {
-            self.add(file);
-        }
+        self.folder = folder;
         self.files.len() > before
     }
 
     /// À chaque image : la réponse du sélecteur, prise comme [`Self::take`].
     pub(super) fn poll(&mut self, busy: bool) -> bool {
         self.refused &= busy;
+        self.folder.take_if(|then| *then != busy);
         let Some(rx) = &self.picker else {
             return false;
         };
@@ -118,7 +124,7 @@ impl FileList {
             kit::callout(ui, pal().warn, tr!("file_list.not_taken_while_running"));
             ui.add_space(10.0);
         }
-        if self.folder {
+        if self.folder.is_some() {
             kit::callout(ui, pal().warn, tr!("file_list.a_folder_is_not_added"));
             ui.add_space(10.0);
         }
@@ -371,13 +377,24 @@ mod tests {
         let mut list = FileList::default();
         let folder = std::env::temp_dir();
         assert!(!list.take(vec![folder.clone()], false));
-        assert!(list.is_empty() && list.folder);
+        assert!(list.is_empty() && list.folder.is_some());
         assert!(list.take(vec![folder.clone(), "/x/a.mp3".into()], false));
-        assert!(list.files().len() == 1 && list.folder);
+        assert!(list.files().len() == 1 && list.folder.is_some());
         // Seul pendant un traitement, le dossier n'est pas un fichier refusé.
         assert!(!list.take(vec![folder], true));
-        assert!(list.folder && !list.refused);
-        assert!(list.take(vec!["/x/b.mp3".into()], false));
-        assert!(!list.folder);
+        assert!(list.folder.is_some() && !list.refused);
+        // L'avis part avec le traitement, ou avec le fichier suivant.
+        list.poll(true);
+        assert!(list.folder.is_some());
+        list.poll(false);
+        assert!(list.folder.is_none());
+        for change in [
+            |l: &mut FileList| _ = l.add("/x/b.mp3".into()),
+            FileList::clear,
+        ] {
+            list.take(vec![std::env::temp_dir()], false);
+            change(&mut list);
+            assert!(list.folder.is_none());
+        }
     }
 }
