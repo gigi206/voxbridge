@@ -307,6 +307,9 @@ pub struct Portal {
     tx: tmpsc::UnboundedSender<Cmd>,
     join: Option<JoinHandle<()>>,
     send: Arc<dyn Fn(PortalEvent) + Send + Sync>,
+    /// Textes confiés au fil dont le sort n'est pas dit, du plus ancien au
+    /// dernier : planté, il ne les a pas perdus.
+    entrusted: Arc<Mutex<VecDeque<String>>>,
 }
 
 impl Portal {
@@ -323,11 +326,17 @@ impl Portal {
             let _ = events.send(event);
             notify();
         });
-        let told = send.clone();
+        let entrusted = Arc::new(Mutex::new(VecDeque::new()));
+        let (told, texts) = (send.clone(), entrusted.clone());
         let join = std::thread::Builder::new()
             .name("portails".into())
             .spawn(move || {
-                let send = |event| told(event);
+                let send = |event| {
+                    if let PortalEvent::Typed { .. } | PortalEvent::TypeFailed { .. } = event {
+                        texts.locked().pop_front();
+                    }
+                    told(event);
+                };
                 let work = || {
                     let runtime = tokio::runtime::Builder::new_current_thread()
                         .enable_time()
@@ -337,10 +346,10 @@ impl Portal {
                         Err(e) => send(PortalEvent::ShortcutUnavailable(e.to_string())),
                     }
                 };
-                match crash_of(work) {
-                    Some(why) if shortcut => send(PortalEvent::ShortcutUnavailable(why)),
+                match told_if_crashed(work, &texts, &*told) {
+                    Some(why) if shortcut => told(PortalEvent::ShortcutUnavailable(why)),
                     // Une demande d'autorisation peut attendre sa réponse.
-                    Some(why) => send(PortalEvent::Authorization(Err(why))),
+                    Some(why) => told(PortalEvent::Authorization(Err(why))),
                     None => {}
                 }
             })
@@ -349,34 +358,55 @@ impl Portal {
             tx,
             join: Some(join),
             send,
+            entrusted,
         }
     }
 
     /// Tape `text`, dit à `said`, dans la fenêtre active.
     pub fn type_text(&self, text: &str, said: Said) {
-        self.order(Cmd::Type(text.to_owned(), said));
+        // Gardé sous le même verrou : dit perdu une fois, par l'un ou l'autre.
+        let mut entrusted = self.entrusted.locked();
+        if self.tx.send(Cmd::Type(text.to_owned(), said)).is_ok() {
+            entrusted.push_back(text.to_owned());
+            return;
+        }
+        drop(entrusted);
+        (self.send)(never_typed(stopped_unexpectedly(), text.to_owned(), true));
     }
 
     /// Demande l'autorisation de frappe (fenêtre de GNOME la première fois)
     /// sans rien taper.
     pub fn authorize(&self) {
-        self.order(Cmd::Authorize);
-    }
-
-    /// Passe `cmd` au fil des portails ; planté, il ne la fera pas, et c'est
-    /// dit : un texte à taper n'est pas perdu.
-    fn order(&self, cmd: Cmd) {
-        let why = || stopped_unexpectedly().to_owned();
-        match self.tx.send(cmd).err().map(|lost| lost.0) {
-            Some(Cmd::Type(text, _)) => (self.send)(PortalEvent::TypeFailed {
-                why: why(),
-                text,
-                untouched: true,
-            }),
-            Some(Cmd::Authorize) => (self.send)(PortalEvent::Authorization(Err(why()))),
-            Some(Cmd::Quit) | None => {}
+        if self.tx.send(Cmd::Authorize).is_err() {
+            let why = stopped_unexpectedly().to_owned();
+            (self.send)(PortalEvent::Authorization(Err(why)));
         }
     }
+}
+
+/// Texte confié à un fil planté.
+fn never_typed(why: &str, text: String, untouched: bool) -> PortalEvent {
+    PortalEvent::TypeFailed {
+        why: why.to_owned(),
+        text,
+        untouched,
+    }
+}
+
+/// Fait `work` ; planté, dit chaque texte de `entrusted` (confié, sans que son
+/// sort soit dit), puis rend la cause. Le premier était peut-être tapé en
+/// partie.
+fn told_if_crashed(
+    work: impl FnOnce(),
+    entrusted: &Mutex<VecDeque<String>>,
+    told: &dyn Fn(PortalEvent),
+) -> Option<String> {
+    let why = crash_of(work)?;
+    let texts = std::mem::take(&mut *entrusted.locked());
+    for (i, text) in texts.into_iter().enumerate() {
+        told(never_typed(&why, text, i > 0));
+    }
+    Some(why)
 }
 
 /// Une autorisation de frappe a déjà été accordée (jeton enregistré).
@@ -1130,6 +1160,7 @@ mod tests {
             tx: tmpsc::unbounded_channel().0,
             join: None,
             send: Arc::new(move |event| events.send(event).unwrap()),
+            entrusted: Arc::default(),
         };
         portal.type_text("bonjour", said(Instant::now(), 0));
         portal.authorize();
@@ -1141,6 +1172,27 @@ mod tests {
             told.recv(),
             Ok(PortalEvent::Authorization(Err(_)))
         ));
+        assert!(portal.entrusted.locked().is_empty());
+    }
+
+    /// Planté en pleine frappe : le texte entamé et ceux qui attendaient sont
+    /// dits, une fois chacun ; seuls ces derniers iront au presse-papiers.
+    #[test]
+    fn a_crash_gives_back_the_texts_it_held() {
+        let entrusted = Mutex::new(VecDeque::from(["un", "deux", "trois"].map(String::from)));
+        let told = std::cell::RefCell::new(Vec::new());
+        let tell = |event| match event {
+            PortalEvent::TypeFailed {
+                text, untouched, ..
+            } => told.borrow_mut().push((text, untouched)),
+            _ => unreachable!(),
+        };
+        assert!(told_if_crashed(|| (), &entrusted, &tell).is_none());
+        assert!(told.borrow().is_empty() && entrusted.locked().len() == 3);
+        assert!(told_if_crashed(|| panic!("frappe"), &entrusted, &tell).is_some());
+        let expected = [("un", false), ("deux", true), ("trois", true)];
+        assert_eq!(*told.borrow(), expected.map(|(t, u)| (t.to_owned(), u)));
+        assert!(entrusted.locked().is_empty());
     }
 
     /// Texte entendu à partir de `opened`, pendant `for_ms`.
