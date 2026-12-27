@@ -67,7 +67,10 @@ mod tests {
     #[test]
     fn only_local_addresses_are_local() {
         assert!(is_local("http://127.0.0.1:8899/v1") && is_local("http://[::1]:8899/v1"));
+        // L'adresse d'écoute que montre un serveur lancé ici.
+        assert!(is_local("http://0.0.0.0:8080/v1") && is_local("http://[::]:8080/v1"));
         assert!(!is_local("https://exemple.org/v1"));
+        assert!(!is_local("http://192.168.1.5:8080/v1"));
     }
 
     #[test]

@@ -140,12 +140,13 @@ fn host(url: &str) -> String {
 }
 
 /// Où part ce qui est envoyé à `base_url` : nulle part ailleurs qu'ici pour
-/// une adresse de boucle locale (`localhost`, `127.0.0.0/8`, `::1`).
+/// une adresse de boucle locale (`localhost`, `127.0.0.0/8`, `::1`) ou celle
+/// d'un serveur qui écoute partout (`0.0.0.0`, `::`), que Linux mène ici.
 pub fn sink_of(base_url: &str) -> Sink {
     let h = host(base_url);
     let here = h.eq_ignore_ascii_case("localhost")
         || h.parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback());
+            .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified());
     if here { Sink::Local } else { Sink::Remote(h) }
 }
 
