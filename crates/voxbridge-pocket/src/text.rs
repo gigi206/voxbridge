@@ -51,15 +51,23 @@ pub(crate) fn pieces(
 }
 
 /// Le point qui finit `text`, avant `next`, n'est pas celui d'une phrase :
-/// « Mr. Smith », « J. Dupont », « the U.S. economy ».
+/// « Mr. Smith », « J. Dupont », « the U.S. economy », « nine p.m. on Monday ».
+/// Une minuscule après lui n'en dit rien : un nombre, déjà en lettres, commence
+/// aussi une phrase.
 fn abbreviated(text: &str, next: &str) -> bool {
-    const TITLES: [&str; 6] = ["Mr", "Mrs", "Ms", "Dr", "Prof", "St"];
+    const SHORT: [&str; 9] = ["Mr", "Mrs", "Ms", "Dr", "Prof", "St", "eg", "ie", "cf"];
     let Some(text) = text.strip_suffix('.') else {
         return false;
     };
     let mut words = text.rsplit(|c: char| !c.is_alphabetic());
     let word = words.next().unwrap_or_default();
-    next.starts_with(char::is_lowercase) || word.chars().count() == 1 || TITLES.contains(&word)
+    let initials = text[..text.len() - word.len()].ends_with('.');
+    let letter = match word.chars().count() {
+        1 if word.starts_with(char::is_uppercase) => true,
+        1 => initials && next.starts_with(char::is_lowercase),
+        _ => false,
+    };
+    letter || SHORT.iter().any(|s| s.eq_ignore_ascii_case(word))
 }
 
 /// Coupe après chacun de `marks` suivi d'une espace.
@@ -511,6 +519,34 @@ mod tests {
         assert_eq!(
             cut("One. The U.S. economy grew."),
             ["One.", "The U.S. economy grew."]
+        );
+        assert_eq!(
+            cut("We dine. At five p.m. daily."),
+            ["We dine.", "At five p.m. daily."]
+        );
+    }
+
+    /// Une phrase finie par un mot d'une lettre, ou suivie d'un nombre, se coupe
+    /// à son point.
+    #[test]
+    fn a_sentence_ends_before_a_number_or_after_a_short_word() {
+        let cut = |t: &str| pieces(t, Language::French, 6, words);
+        for sentences in [
+            [
+                "On embauche dans le pays.",
+                "Quinze mille postes sont créés.",
+            ],
+            ["Voyons combien il y en a.", "Ensuite il faudra appeler."],
+            ["Il est tard, allons-y.", "Le magasin ferme bientôt."],
+        ] {
+            assert_eq!(cut(&sentences.join(" ")), sentences);
+        }
+        assert_eq!(
+            cut("On embauche dans le pays. 15 000 postes sont créés."),
+            [
+                "On embauche dans le pays.",
+                "Quinze mille postes sont créés."
+            ]
         );
     }
 

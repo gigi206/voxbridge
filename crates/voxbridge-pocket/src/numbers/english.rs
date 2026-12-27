@@ -250,9 +250,10 @@ fn phone(c: &Captures, _: &str) -> String {
     said.join(", ")
 }
 
-/// « 0800 123 4567 », « 01632 960983 » ; pas la fin de « 1 000 000 ».
+/// « 0800 123 4567 », « 01632 960983 » ; pas la fin de « 1 000 000 » ni de
+/// « 2,000 100-gram bags ».
 static NATIONAL: LazyLock<Regex> =
-    LazyLock::new(|| rules::pattern(r"(\d )?\b0\d{2,4}(?: \d{3,6}){1,2}\b", ""));
+    LazyLock::new(|| rules::pattern(r"(\d[ .,])?\b0\d{2,4}(?: \d{3,6}){1,2}\b", ""));
 
 /// « our 1-800 number ».
 static TOLL_FREE: LazyLock<Regex> =
@@ -343,7 +344,20 @@ fn half_day(c: &Captures, after: &str) -> String {
 
 /// « 9 a.m.-5 p.m. », « 20%-30% » : un signe sépare le nombre du tiret.
 static BETWEEN: LazyLock<Regex> =
-    LazyLock::new(|| rules::pattern(r"(\d~(?:%|[ap]\.m\.?))~[-–]~(\d)", ""));
+    LazyLock::new(|| rules::pattern(r"(\d~(?:%|[ap]\.m\.?))(~[-–]~)(\d)", ""));
+
+/// Le reste du second nombre, puis le même signe.
+static SAME_SIGN: LazyLock<Regex> =
+    LazyLock::new(|| rules::pattern(r"^[\d.,:]*~(?:%|[ap]\.m)", ""));
+
+/// Entre deux espaces, le tiret peut être une ponctuation : « up 12% – 3 times
+/// the average ».
+fn between(c: &Captures, after: &str) -> String {
+    if c[2].trim() != &c[2] && !SAME_SIGN.is_match(after) {
+        return c[0].to_owned();
+    }
+    format!("{} to {}", &c[1], &c[3])
+}
 
 /// « 2:45:30 », une durée : les règles communes en perdraient les secondes.
 static DURATION: LazyLock<Regex> =
@@ -712,7 +726,7 @@ pub(super) fn prepared(text: &str) -> String {
     s = replace(&DAYS, &s, day_of_a_month);
     s = replace(&CLOCK, &s, clock);
     s = replace(&HALF_DAY, &s, half_day);
-    s = BETWEEN.replace_all(&s, "${1} to ${2}").into_owned();
+    s = replace(&BETWEEN, &s, between);
     s = replace(&DURATION, &s, |c, _| {
         format!("{} {} {}", &c[1], &c[2], &c[3])
     });
