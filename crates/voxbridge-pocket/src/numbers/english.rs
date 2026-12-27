@@ -459,6 +459,10 @@ fn part(c: &Captures, after: &str) -> String {
         .map_or_else(|| c[0].to_owned(), |part| format!("{}{part}", &c[1]))
 }
 
+/// « 2⅜ inches ».
+static AND_A_PART: LazyLock<Regex> =
+    LazyLock::new(|| rules::pattern(&format!(r"(\d)~({})", rules::RARE_FRACTION), ""));
+
 /// « 4.5/5 », une note ; « 8/10 » est aussi une date.
 static SCORE: LazyLock<Regex> = LazyLock::new(|| rules::pattern(r"\b(\d\.\d)/(5|10)\b", ""));
 
@@ -701,6 +705,7 @@ pub(super) fn prepared(text: &str) -> String {
             .trim_start()
             .to_owned()
     });
+    s = AND_A_PART.replace_all(&s, "${1} and ${2}").into_owned();
     s = SCORE.replace_all(&s, "${1} out of ${2}").into_owned();
     s = replace(&PARTS, &s, part);
     s = replace(&ON_A_DAY, &s, on_a_day);

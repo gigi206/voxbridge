@@ -68,7 +68,11 @@ fn table(language: Language) -> Table {
                 (r"\b[rR][ée]f\.", "référence"),
                 (r"\b[tT]él\.", "téléphone"),
                 (r"\bCie\b", "Compagnie"),
-                (r"(\d~)min\.", "${1}min"),
+                // Sans point, après une virgule : « /etc/hosts » est un dossier.
+                (r"\b[eE]tc\.", "et cetera"),
+                (r"\b[eE]tc…", "et cetera…"),
+                (r"(,~)etc\b", "${1}et cetera"),
+                (r"(\d~)(?:min|mn)\.", "${1}min"),
                 (r"(\d~)pers\.", "${1}personnes"),
                 (r"(\d~)janv\.", "${1}janvier"),
                 (r"(\d~)f[ée]vr?\.", "${1}février"),

@@ -50,13 +50,26 @@ pub(crate) fn pieces(
     pieces.iter().filter_map(|p| finish(p)).collect()
 }
 
+/// Le point qui finit `text`, avant `next`, n'est pas celui d'une phrase :
+/// « Mr. Smith », « J. Dupont », « the U.S. economy ».
+fn abbreviated(text: &str, next: &str) -> bool {
+    const TITLES: [&str; 6] = ["Mr", "Mrs", "Ms", "Dr", "Prof", "St"];
+    let Some(text) = text.strip_suffix('.') else {
+        return false;
+    };
+    let mut words = text.rsplit(|c: char| !c.is_alphabetic());
+    let word = words.next().unwrap_or_default();
+    next.starts_with(char::is_lowercase) || word.chars().count() == 1 || TITLES.contains(&word)
+}
+
 /// Coupe après chacun de `marks` suivi d'une espace.
 fn split_after<'a>(text: &'a str, marks: &[char]) -> Vec<&'a str> {
     let mut out = Vec::new();
     let mut start = 0;
     for (i, _) in text.match_indices(' ') {
-        if text[start..i].ends_with(marks) {
-            out.push(&text[start..i]);
+        let sentence = &text[start..i];
+        if sentence.ends_with(marks) && !abbreviated(sentence, &text[i + 1..]) {
+            out.push(sentence);
             start = i + 1;
         }
     }
@@ -111,6 +124,22 @@ fn readable(text: &str, language: Language) -> String {
     tidy(&out)
 }
 
+/// « 2. Mélanger la farine », « 3) Servir ».
+static NUMBERED: LazyLock<Regex> = LazyLock::new(|| rules::pattern(r"^\d{1,2}[.)]\s", ""));
+
+/// Un signe que la voix ne dit ni ne marque : émoji, flèche, espace.
+fn silent(c: char) -> bool {
+    !(c.is_alphanumeric() || c.is_ascii_punctuation() || "»«“”‘’€£¥°…–—".contains(c))
+}
+
+/// Une ligne qui n'écrit rien : « ===== » sous un titre, « --- », « |---|---| »,
+/// des émojis.
+fn blank(line: &str) -> bool {
+    let line = line.trim();
+    line.chars().all(silent)
+        || line.chars().count() > 2 && line.chars().all(|c| "=-_*~+|: –—".contains(c))
+}
+
 /// En dessous, une ligne suivie d'une majuscule est un titre (caractères).
 const SHORT_LINE: usize = 45;
 
@@ -121,8 +150,11 @@ const SHORT_LINE: usize = 45;
 /// d'un texte coupé à largeur fixe peut s'arrêter avant un nom propre).
 fn lines(text: &str) -> Vec<String> {
     let bullets = ['•', '·', '▪', '◦', '‣', '*', '#', '>', '–', '—'];
-    let raw: Vec<&str> = text.lines().map(str::trim).collect();
-    let item = |l: &str| l.starts_with(bullets) || l.starts_with("- ");
+    let raw: Vec<&str> = text
+        .lines()
+        .map(|l| if blank(l) { "" } else { l.trim() })
+        .collect();
+    let item = |l: &str| l.starts_with(bullets) || l.starts_with("- ") || NUMBERED.is_match(l);
     let mut out = Vec::new();
     for (i, line) in raw.iter().enumerate() {
         // « –5 », « –$5 » en tête de ligne : un signe moins, pas une puce.
@@ -145,7 +177,8 @@ fn lines(text: &str) -> Vec<String> {
             || item(next)
             || body.chars().count() < SHORT_LINE
                 && next.starts_with(|c: char| c.is_uppercase() || c.is_ascii_digit());
-        let open = body.ends_with(|c: char| c.is_alphanumeric() || ")»\"%€".contains(c));
+        let said = body.trim_end_matches(silent);
+        let open = said.ends_with(|c: char| c.is_alphanumeric() || ")»”\"%€$£¥°".contains(c));
         out.push(format!("{body}{}", if ends && open { "." } else { "" }));
     }
     out
@@ -435,6 +468,49 @@ mod tests {
         assert!(
             cut.iter().all(|p| words(p) <= 30 && p.ends_with('.')),
             "{cut:?}"
+        );
+    }
+
+    /// Un numéro, une séparation, un émoji finissent la ligne d'avant.
+    #[test]
+    fn lists_and_rules_do_not_run_into_the_next_line() {
+        for (text, read) in [
+            (
+                "1. Préchauffer le four pendant une bonne dizaine de minutes\n2. Mélanger",
+                "Un. Préchauffer le four pendant une bonne dizaine de minutes. deux. Mélanger.",
+            ),
+            (
+                "Cette ligne est coupée à largeur fixe juste avant les\n12 personnes.",
+                "Cette ligne est coupée à largeur fixe juste avant les douze personnes.",
+            ),
+            (
+                "On se voit demain 😊\n\nBonne soirée",
+                "On se voit demain. Bonne soirée.",
+            ),
+            (
+                "Installation\n============\nLancer",
+                "Installation. Lancer.",
+            ),
+            (
+                "fin du point.\n\n---\n\nLe second",
+                "Fin du point. Le second.",
+            ),
+            ("| a | b |\n|---|---|\n| c | d |", "A, b, c, d."),
+        ] {
+            assert_eq!(one(text), read, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn a_piece_never_ends_on_a_title() {
+        let cut = |t: &str| pieces(t, Language::English, 4, words);
+        assert_eq!(
+            cut("One two three. Mr. Smith left."),
+            ["One two three.", "Mr. Smith left."]
+        );
+        assert_eq!(
+            cut("One. The U.S. economy grew."),
+            ["One.", "The U.S. economy grew."]
         );
     }
 

@@ -20,9 +20,18 @@ pub(crate) fn plain(text: &str) -> String {
             // Césure facultative, espaces sans largeur, sens d'écriture.
             '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}' => {}
             // Variantes d'une lettre ou d'un chiffre. Pas les exposants :
-            // « 10⁶ » deviendrait « 106 ».
-            'Ĳ' | 'ĳ' | '₀'..='₉' | '①'..='⑳' | 'ﬀ'..='ﬆ' | '！'..='～' | '𝐀'..='𝟿' =>
-            {
+            // « 10⁶ » deviendrait « 106 » ; mais « 1ʳᵉ », « XXIᵉ ».
+            'ᵒ' => out.push('º'),
+            'ʰ'..='ʸ'
+            | 'ˡ'..='ˣ'
+            | 'ᴬ'..='ᵡ'
+            | 'Ĳ'
+            | 'ĳ'
+            | '₀'..='₉'
+            | '①'..='⑳'
+            | 'ﬀ'..='ﬆ'
+            | '！'..='～'
+            | '𝐀'..='𝟿' => {
                 let same = ComposingNormalizerBorrowed::new_nfkc();
                 out.push_str(&same.normalize(c.encode_utf8(&mut [0; 4])));
             }

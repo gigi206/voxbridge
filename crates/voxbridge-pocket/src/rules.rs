@@ -83,6 +83,28 @@ pub(crate) fn fraction(part: &str, whole: &str) -> Option<char> {
     })
 }
 
+/// Les autres fractions d'un seul signe, que [`rare_fraction`] ouvre.
+pub(crate) const RARE_FRACTION: &str = "[⅐⅑⅒⅕⅖⅗⅘⅙⅚⅛⅜⅝⅞]";
+
+/// « ⅜ » : trois et huit.
+pub(crate) fn rare_fraction(sign: &str) -> (&'static str, &'static str) {
+    match sign {
+        "⅐" => ("1", "7"),
+        "⅑" => ("1", "9"),
+        "⅒" => ("1", "10"),
+        "⅕" => ("1", "5"),
+        "⅖" => ("2", "5"),
+        "⅗" => ("3", "5"),
+        "⅘" => ("4", "5"),
+        "⅙" => ("1", "6"),
+        "⅚" => ("5", "6"),
+        "⅛" => ("1", "8"),
+        "⅜" => ("3", "8"),
+        "⅝" => ("5", "8"),
+        _ => ("7", "8"),
+    }
+}
+
 /// Chiffres romains bien formés, jusqu'à 399 (pas « IIX »).
 static ROMAN: LazyLock<Regex> =
     LazyLock::new(|| pattern("^C{0,3}(?:XC|XL|L?X{0,3})(?:IX|IV|V?I{0,3})$", ""));
@@ -326,8 +348,10 @@ pub(crate) fn opens_a_sentence(word: &str, language: Language) -> bool {
 }
 
 /// `after` commence par une majuscule, ou il n'y a plus rien : le point qui le
-/// précède peut finir une phrase. « 5 mln. Euro » n'en commence pas une.
+/// précède peut finir une phrase, même entre parenthèses (« etc.) La »).
+/// « 5 mln. Euro » n'en commence pas une.
 pub(crate) fn then_a_capital(after: &str) -> bool {
+    let after = after.trim_start_matches([')', ']', '»', '”', '"']);
     let next = after.trim_start();
     let word = first_word(next);
     next.is_empty()

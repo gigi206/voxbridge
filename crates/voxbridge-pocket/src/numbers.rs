@@ -407,8 +407,14 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         }),
         // Heures « 15:30 », « 15.30 Uhr », « 15:30 uur ».
         rule(
-            r"\b(\d{1,2}):(\d\d)(?::\d\d)?(?:~(?:Uhr|uur|h)\b)?",
-            |t, c| time(t, &c[1], &c[2]),
+            r"\b(\d{1,2}):(\d\d)(?::(\d\d))?(?:~(?:Uhr|uur|h)\b)?",
+            |t, c| {
+                let said = time(t, &c[1], &c[2]);
+                match c.get(3).map_or(0, |s| s.as_str().parse().unwrap_or(0)) {
+                    0 => said,
+                    seconds => format!("{said} {}", (t.cardinal)(seconds)),
+                }
+            },
         ),
         rule(r"\b(\d{1,2})\.(\d\d)~(?:Uhr|uur)\b", |t, c| {
             time(t, &c[1], &c[2])
@@ -429,6 +435,14 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
                     .map_or_else(|| c[0].into(), |part| format!("{}{part}{}", &c[1], &c[4]))
             },
         ),
+        rule(&format!(r"(\d)?(~)({})", rules::RARE_FRACTION), |t, c| {
+            let (part, whole) = rules::rare_fraction(&c[3]);
+            let said = part_of_a_whole(t, part, whole, "").unwrap_or_default();
+            match c.get(1) {
+                Some(number) => format!("{} {said}", number.as_str()),
+                None => format!("{}{said}", &c[2]),
+            }
+        }),
         rule(r"(\d)?(~)([½¼¾⅓⅔])(?:(~)(\p{L}+))?", |t, c| {
             let whole = c.get(1).map_or("", |m| m.as_str());
             let after = usize::from(!whole.is_empty());

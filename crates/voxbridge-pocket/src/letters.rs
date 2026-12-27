@@ -425,6 +425,11 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             format!("{}{}{power}", &c[1], &c[2])
         }),
         rule(r"(\d~)EUR\b", |c| format!("{}€", &c[1])),
+        // « 15 mn » ; « 5 mn € » : des millions.
+        rule(r"(\d~)mn\b(~€)?", |c| match c.get(2) {
+            Some(_) => c[0].into(),
+            None => format!("{}min", &c[1]),
+        }),
         // Un prix, son nom écrit : « 12,50 euros » se lit comme « 12,50 € ».
         rule(
             r"(\d,\d\d~)(euro|dollar)s?\b(~(?:am[ée]ricain|australien|canadien|néo-zélandais)s?\b)?",
@@ -488,6 +493,18 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             r"\b([lL]e|[dD]u|[aA]u) 1/2( (?:litre|kilo|mètre|verre|citron|sachet|paquet|tour)\b)",
             |c| format!("{} demi{}", &c[1], &c[2]),
         ),
+        // « jeudi 12/11 », « 03/2027 » ; « n° 03/2027 » est un numéro.
+        rule(
+            r"\b((?:[lL]un|[mM]ar|[mM]ercre|[jJ]eu|[vV]endre|[sS]ame)di|[dD]imanche)[ \u{a0}](\d{1,2})/(\d{1,2})\b",
+            |c| day(&c[2], &c[3]).map_or_else(|| c[0].into(), |day| format!("{} {day}", &c[1])),
+        ),
+        rule(
+            r"([nN][°º]~|/)?\b(0[1-9]|1[0-2])/((?:19|20)\d\d)\b",
+            |c| match c.get(1) {
+                Some(_) => c[0].into(),
+                None => format!("{} {}", MONTHS[integer_of(&c[2]) as usize - 1], &c[3]),
+            },
+        ),
         rule(
             r"\b([lL]e|[dD]u|[aA]u)[ \u{a0}](\d{1,2})/(\d{1,2})\b(~(?:de(~\d{1,2}~(?:h\b|h\d|heures?\b|:\d))|d['’]|(?:de|des|du|plein|vide)\b))?",
             |c| {
@@ -521,21 +538,32 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
                 format!("{}{} {}{several}{}", &c[1], &c[2], ordinal(whole), &c[4])
             },
         ),
-        rule(r"\b(\d{1,2}):(\d\d)(?::\d\d)?\b", |c| {
-            format!("{} h {}", &c[1], &c[2])
+        rule(r"\b(\d{1,2}):(\d\d)(?::(\d\d))?\b", |c| {
+            match c.get(3).map_or("00", |s| s.as_str()) {
+                "00" => format!("{} h {}", &c[1], &c[2]),
+                seconds => {
+                    let seconds = seconds.trim_start_matches('0');
+                    format!("{} h {} min {seconds} s", &c[1], &c[2])
+                }
+            }
         }),
-        rule(r"\b0(\d{3})[ .\u{a0}](\d{3})[ .\u{a0}](\d{3})\b", |c| {
-            format!(
-                "zéro {}, {}, {}",
-                integer(&c[1]),
-                integer(&c[2]),
-                integer(&c[3])
-            )
-        }),
+        // « 0800 123 456 », « 0 800 123 456 ».
+        rule(
+            r"\b0~(\d{3})[ .\u{a0}\u{202f}](\d{3})[ .\u{a0}\u{202f}](\d{3})\b",
+            |c| {
+                format!(
+                    "zéro {}, {}, {}",
+                    integer(&c[1]),
+                    integer(&c[2]),
+                    integer(&c[3])
+                )
+            },
+        ),
         rule(r"(^|[\s(])[-−–]([€$£¥]?\d)", |c| {
             format!("{}moins {}", &c[1], &c[2])
         }),
-        rule(r"\b([JH])-(\d)", |c| format!("{} moins {}", &c[1], &c[2])),
+        // « J-7 », « par rapport à N-1 ».
+        rule(r"\b([JHN])-(\d)", |c| format!("{} moins {}", &c[1], &c[2])),
         // « 2 1/2 tasses » : « 2½ ».
         rule(r"\b(\d+) ([1-3])/([234])\b", |c| {
             rules::fraction(&c[2], &c[3])
@@ -574,6 +602,15 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
                 }
             },
         ),
+        rule(&format!("(\\d)?(~)({})", rules::RARE_FRACTION), |c| {
+            let (part, whole) = rules::rare_fraction(&c[3]);
+            let several = if part == "1" { "" } else { "s" };
+            let said = format!("{part} {}{several}", ordinal(integer_of(whole)));
+            match c.get(1) {
+                Some(whole) => format!("{} et {said}", whole.as_str()),
+                None => format!("{}{said}", &c[2]),
+            }
+        }),
         rule("(\\d)?(~)([½¼¾⅓⅔])", |c| match c.get(1) {
             Some(whole) => format!("{} {}", whole.as_str(), part_in_words(&c[3], true)),
             // « d'1/3 » : rien entre les deux.
@@ -582,7 +619,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         // « un 1/2 litre ».
         rule(r"\b([uU]ne?)  ?une? demi\b", |c| format!("{} demi", &c[1])),
         // Milliers : « 1 248 ».
-        rule(r"\b\d{1,3}(?:[ \u{a0}\u{202f}]\d{3})+\b", |c| {
+        rule(r"\b[1-9]\d{0,2}(?:[ \u{a0}\u{202f}]\d{3})+\b", |c| {
             c[0].chars().filter(char::is_ascii_digit).collect()
         }),
         rule(r"\b[vV]\.?~(\d+(?:\.\d+)*)\b", |c| {
@@ -818,7 +855,11 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             reign,
         ),
         // Abréviations.
-        rule(r"\bM\.([^\S\r\n]+\p{Lu})", |c| format!("Monsieur{}", &c[1])),
+        // « M. le maire » ; « J. M. Keynes » : une initiale.
+        rule(r"((?:^|\s)\p{Lu}\.~)?\bM\.([^\S\r\n]+\p{L})", |c| match c.get(1) {
+            Some(_) => c[0].into(),
+            None => format!("Monsieur{}", &c[2]),
+        }),
         rule(r"\bMM\.", |_| "Messieurs".into()), rule(r"\bMme\b", |_| "Madame".into()), rule(r"\bMlle\b", |_| "Mademoiselle".into()),
         rule(r"\bMmes\b", |_| "Mesdames".into()),
         rule(r"\bSt(e?)-(\p{Lu})", |c| format!("Saint{}-{}", &c[1], &c[2])),
@@ -830,7 +871,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             format!("{when} Jésus-Christ{end}")
         }),
         rule(r"\b(?:Dr|Pr)\b\.?", |c| if c[0].starts_with('D') { "Docteur".into() } else { "Professeur".into() }),
-        rule(r"\b[nN][°º]~", |_| "numéro ".into()), rule(r"\betc[.…]", |_| "et cetera.".into()),
+        rule(r"\b[nN][°º]~", |_| "numéro ".into()),
         // « phases I, II et III », avant qu'un chapitre n'en lise que le premier.
         rule(&rules::romans(), |c| rules::all_romans(c, |one| roman(one).map(cardinal))),
         // Une lettre seule n'est un nombre qu'en I, V ou X (« partie C »).
@@ -855,7 +896,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         rule(r"~\+~", |_| " plus ".into()), rule(r"~=~", |_| " égale ".into()), rule(r"~&~", |_| " et ".into()),
         // « 81 tables » : féminin des noms les plus courants.
         // Pas celui d'une décimale (« 2,1 fois »).
-        rule(r"\b(\d+,)?(\d*1)~(années?|fois|pages?|personnes?|places?|semaines?|voix|femmes?|filles?|chaises?|tables?|lignes?|photos?|questions?|réponses?|chambres?|voitures?|villes?|langues?|phrases?)\b",
+        rule(r"\b(\d+,)?(\d*1)~(années?|fois|pages?|personnes?|places?|semaines?|voix|femmes?|filles?|chaises?|tables?|lignes?|photos?|questions?|réponses?|chambres?|voitures?|villes?|langues?|phrases?|cuillères?|cuillerées?|pincées?|gousses?|gouttes?|tranches?|tasses?|boîtes?|bouteilles?|feuilles?|parts?|nuits?|étoiles?)\b",
             |c| match c.get(1) {
                 Some(_) => c[0].into(),
                 None => format!("{} {}", gender(&c[2], true), &c[3]),

@@ -530,3 +530,18 @@ en|They play a 4-3-3, dial 9-1-1, a 10-20 range. → They play a four, three, th
 fr|Le PSG joue en 4-3-3, du 10-20. → Le pé-esse-gé joue en quatre, trois, trois, du dix à vingt.
 en|On Jan. 6, 2021, it rained. We met Jan. Then it ended 6 Sept. 2020. → On January sixth, twenty twenty-one, it rained. We met Jan. Then it ended six September twenty twenty.
 en|Rated 4.5/5 stars, open 24/7. → Rated four point five out of five stars, open twenty-four seven.
+fr|M. le maire est là, M. et Mme Dupont, M. DUPONT, M. d'Ormesson, J. M. Keynes. → Monsieur le maire est là, Monsieur et Madame Dupont, Monsieur dupont, Monsieur d'Ormesson, J. M. Keynes.
+fr|Du pain, du lait, etc., puis du beurre (sel, poivre, etc.) frais. Du sel, etc. Puis il part, etc. → Du pain, du lait, et cetera, puis du beurre, sel, poivre, et cetera, frais. Du sel, et cetera. Puis il part, et cetera.
+fr|Réunion jeudi 12/11 à 14h, lundi 3/4, samedi 1/2, jusqu'au 03/2027. → Réunion jeudi douze novembre à quatorze heures, lundi trois avril, samedi premier février, jusqu'au mars deux mille vingt-sept.
+fr|Ouvert 5/7 du lundi au vendredi, noté 12/20, dossier n° 03/2027. → Ouvert cinq sur sept du lundi au vendredi, noté douze sur vingt, dossier numéro zéro trois sur deux mille vingt-sept.
+fr|Le 0 800 123 456 ou le 0800 123 456, 1 000 000 de fois. → Le zéro huit cents, cent vingt-trois, quatre cent cinquante-six ou le zéro huit cents, cent vingt-trois, quatre cent cinquante-six, un million de fois.
+fr|La 1ʳᵉ fois, au 2ᵉ étage, au XXIᵉ siècle, nᵒ 5, x² et 10⁶. → La première fois, au deuxième étage, au vingt et unième siècle, numéro cinq, x puissance deux et dix puissance six.
+fr|Ajoutez ⅛ de litre et 2⅜ tasses. → Ajoutez un huitième de litre et deux et trois huitièmes tasses.
+en|Add ⅛ teaspoon and 2⅜ cups. → Add one eighth teaspoon and two and three eighths cups.
+de|Etwa ⅛ Liter um 14:30:15. → Etwa ein Achtel Liter um vierzehn Uhr dreißig fünfzehn.
+fr|Il lit tout (sel, poivre, etc.) La suite est prête. → Il lit tout, sel, poivre, et cetera. La suite est prête.
+fr|Du pain, etc… Le fichier /etc/hosts, l'IP, etc, et 1:02:05. → Du pain, et cetera. Le fichier etc hosts, l'IP, et cetera, et une heure deux minutes cinq secondes.
+fr|En 2:45:30, à 14:30:00 puis à 14:30. → En deux heures quarante-cinq minutes trente secondes, à quatorze heures trente puis à quatorze heures trente.
+fr|Par rapport à N-1, à J-7, GPT-5. → Par rapport à N moins un, à J moins sept, gé-pé-té cinq.
+fr|Cuire 15 mn. Laisser 1h30 mn, puis 5 mn. de repos. → Cuire quinze minutes. Laisser une heure trente, puis cinq minutes de repos.
+fr|1 cuillère à soupe, 1 pincée de sel, 1 gousse, 21 tranches, 1 nuit, 1 étoile. → Une cuillère à soupe, une pincée de sel, une gousse, vingt et une tranches, une nuit, une étoile.
