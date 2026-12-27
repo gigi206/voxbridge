@@ -573,3 +573,8 @@ en|The plant employs 1,500 – 200 more than in 2019. → The plant employs one 
 en|Open 7:30 – 9 pm, 10:00 – 12:00, for 1,500 – 2,000 people. → Open seven thirty to nine p.m., ten o'clock to twelve o'clock, for one thousand five hundred to two thousand people.
 en|Call 1-800-FLOWERS today. → Call one eight hundred flowers today.
 en|A salary of $80k-100k a year, $5-10 a day. → A salary of eighty thousand dollars to one hundred thousand dollars a year, five to ten dollars a day.
+fr|La ville est fondée en 2020[1]. Elle a 12 000[2][3] habitants[note 1]. → La ville est fondée en deux mille vingt. Elle a douze mille habitants.
+fr|Selon lui[réf. nécessaire], c'est vrai. → Selon lui, c'est vrai.
+en|Paris is the capital of France.[1] It has two million people[2] → Paris is the capital of France. It has two million people.
+en|As shown in [12], argv[0] is set. → As shown in, twelve, argv, zero, is set.
+fr|Comptez 10‑15 minutes, un porte‑monnaie. → Comptez dix à quinze minutes, un porte-monnaie.

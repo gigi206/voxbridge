@@ -122,10 +122,9 @@ static PRICE_DASH: LazyLock<Regex> =
 /// Texte sur une ligne, sans chiffre ni signe inconnu du modèle.
 fn readable(text: &str, language: Language) -> String {
     let mut out = String::new();
-    for line in lines(&signs::plain(text)) {
+    for line in lines(&without_notes(&signs::plain(text)), language) {
         let line = LABEL.replace_all(&line, "${1}\u{2060}${2}${3}");
         let line = PRICE_DASH.replace_all(&line, "${1}${2}");
-        let line = capitals(&line, language);
         let line = abbreviations::in_full(&line, language);
         let line = signs::in_words(&line, language);
         let line = match language {
@@ -140,8 +139,45 @@ fn readable(text: &str, language: Language) -> String {
     tidy(&out)
 }
 
-/// « 2. Mélanger la farine », « 3) Servir ».
-static NUMBERED: LazyLock<Regex> = LazyLock::new(|| rules::pattern(r"^\d{1,2}[.)]\s", ""));
+/// Les appels de note d'un article de Wikipédia (« en 2020[1]. », « France.[2][3] »,
+/// « [réf. nécessaire] »), collés à ce qu'ils suivent ; « as shown in [12] » se
+/// lit, « list[i] », « a[4] », « xpg[46]/bin » et une ligne de code aussi.
+fn without_notes(text: &str) -> String {
+    static NOTES: LazyLock<Regex> = LazyLock::new(|| {
+        rules::pattern(
+            r"(\p{L}{2}|[\d.,;:!?»”)%])(?:\[(?:[1-9]\d{0,2}|[a-h]|(?:[nN]ote|N) \d{1,2}|réf\. nécessaire|citation needed)\])+",
+            "",
+        )
+    });
+    let code = |line: &str| {
+        ["[0]", "[]", " = ", "{", "()"]
+            .iter()
+            .any(|mark| line.contains(mark))
+    };
+    let glued = |after: &str| {
+        let mut next = after.chars();
+        next.next().is_some_and(|mark| {
+            mark.is_alphanumeric()
+                || !mark.is_whitespace() && next.next().is_some_and(char::is_alphanumeric)
+        })
+    };
+    let kept = |line: &str| {
+        rules::replace(&NOTES, line, |c, after| {
+            if glued(after) { &c[0] } else { &c[1] }.to_owned()
+        })
+    };
+    let lines: Vec<String> = text
+        .lines()
+        .map(|line| {
+            if code(line) {
+                line.to_owned()
+            } else {
+                kept(line)
+            }
+        })
+        .collect();
+    lines.join("\n")
+}
 
 /// Un signe que la voix ne dit ni ne marque : émoji, flèche, espace.
 fn silent(c: char) -> bool {
@@ -159,20 +195,59 @@ fn blank(line: &str) -> bool {
 /// En dessous, une ligne suivie d'une majuscule est un titre (caractères).
 const SHORT_LINE: usize = 45;
 
-/// Lignes du texte, sans puce ni marque de titre. Une fin de ligne qui
-/// termine un titre, un élément de liste ou un paragraphe reçoit un point ;
-/// un simple retour à la ligne au milieu d'une phrase, non : avant une
-/// majuscule, seule une ligne courte compte comme un titre (la ligne longue
-/// d'un texte coupé à largeur fixe peut s'arrêter avant un nom propre).
-fn lines(text: &str) -> Vec<String> {
-    let bullets = ['•', '·', '▪', '◦', '‣', '*', '#', '>', '–', '—'];
+/// Une puce, en tête de ligne : flèches, formes, cases cochées et émojis
+/// compris, comme celle de Word, copiée d'un PDF (U+F0B7).
+fn bullet(c: char) -> bool {
+    "•·‣*#>–—".contains(c)
+        || matches!(c, '←'..='⇿' | '■'..='➿' | '⬀'..='⯿')
+        || matches!(c, '\u{e000}'..='\u{f8ff}' | '\u{1f000}'..='\u{1faff}')
+}
+
+/// Le rang d'une ligne dans une liste : « 2. Mélanger », « 3) Servir », « b) ».
+struct Rank {
+    /// Une lettre, pas un nombre.
+    letter: bool,
+    n: u32,
+    /// Finie par un point, comme un ordinal allemand (« 12. Mai »).
+    dot: bool,
+}
+
+fn rank(line: &str) -> Option<Rank> {
+    static RANK: LazyLock<Regex> =
+        LazyLock::new(|| rules::pattern(r"^(?:(\d{1,2})([.)])|([a-zA-Z])\))\s", ""));
+    let c = RANK.captures(line)?;
+    let letter = c.get(3).and_then(|m| m.as_str().chars().next());
+    Some(Rank {
+        letter: letter.is_some(),
+        n: match letter {
+            Some(letter) => u32::from(letter.to_ascii_lowercase()) - u32::from('a') + 1,
+            None => c[1].parse().ok()?,
+        },
+        dot: c.get(2).is_some_and(|m| m.as_str() == "."),
+    })
+}
+
+/// Phrases et éléments du texte, sans puce ni marque de titre, chacun sur une
+/// ligne. Une fin de ligne qui termine un titre, un élément de liste ou un
+/// paragraphe reçoit un point ; un simple retour à la ligne au milieu d'une
+/// phrase, non : avant une majuscule, seule une ligne courte compte comme un
+/// titre (la ligne longue d'un texte coupé à largeur fixe peut s'arrêter avant
+/// un nom propre), et un nombre n'ouvre un élément que s'il suit le précédent
+/// (« un code de retour de⏎0. »).
+fn lines(text: &str, language: Language) -> Vec<String> {
     let raw: Vec<&str> = text
         .lines()
         .map(|l| if blank(l) { "" } else { l.trim() })
         .collect();
-    let item = |l: &str| l.starts_with(bullets) || l.starts_with("- ") || NUMBERED.is_match(l);
-    let mut out = Vec::new();
+    let mut out: Vec<String> = Vec::new();
+    // Ce qui joint une ligne à la précédente, si leur phrase continue.
+    let mut joint = None;
+    // Le dernier nombre et la dernière lettre d'une liste.
+    let mut last = [0, 0];
     for (i, line) in raw.iter().enumerate() {
+        if let Some(rank) = rank(line).filter(|_| joint.is_none()) {
+            last[usize::from(rank.letter)] = rank.n;
+        }
         // « –5 », « –$5 » en tête de ligne : un signe moins, pas une puce.
         let minus = line.strip_prefix('–').is_some_and(|rest| {
             rest.starts_with(|c: char| c.is_ascii_digit() || "$€£¥".contains(c))
@@ -180,7 +255,7 @@ fn lines(text: &str) -> Vec<String> {
         let unmarked = if minus {
             line
         } else {
-            line.trim_start_matches(bullets)
+            line.trim_start_matches(bullet)
                 .trim_start()
                 .trim_start_matches("- ")
         };
@@ -189,13 +264,38 @@ fn lines(text: &str) -> Vec<String> {
             continue;
         }
         let next = raw.get(i + 1).copied().unwrap_or_default();
-        let ends = next.is_empty()
-            || item(next)
-            || body.chars().count() < SHORT_LINE
-                && next.starts_with(|c: char| c.is_uppercase() || c.is_ascii_digit());
+        // « (s'il y en⏎a) est vérifié » : la parenthèse d'avant se ferme.
+        let inside = body.matches('(').count() > body.matches(')').count();
+        let numbered = rank(next).filter(|rank| rank.dot || !inside);
+        let item = next.starts_with(bullet)
+            || next.starts_with("- ")
+            || numbered.as_ref().is_some_and(|rank| {
+                let first = rank.n == 1 && !(rank.dot && language == Language::German);
+                first || rank.n == last[usize::from(rank.letter)] + 1
+            });
+        // « une longue prépara-⏎tion » : la voix dit bien « prépara-tion ».
+        let word_goes_on = !item
+            && next.starts_with(char::is_alphanumeric)
+            && body
+                .strip_suffix('-')
+                .is_some_and(|word| word.ends_with(char::is_alphanumeric));
+        // « la visite de M.⏎Dupont » n'en est pas un.
+        let title = body.chars().count() < SHORT_LINE
+            && !abbreviated(body, next)
+            && (numbered.is_some()
+                || next.starts_with(|c: char| c.is_uppercase() || c.is_ascii_digit()));
+        let ends = !word_goes_on && (next.is_empty() || item || title);
         let said = body.trim_end_matches(silent);
         let open = said.ends_with(|c: char| c.is_alphanumeric() || ")»”\"%€$£¥°".contains(c));
-        out.push(format!("{body}{}", if ends && open { "." } else { "" }));
+        let read = capitals(body, language) + if ends && open { "." } else { "" };
+        match (joint, out.last_mut()) {
+            (Some(space), Some(sentence)) => {
+                sentence.push_str(space);
+                sentence.push_str(&read);
+            }
+            _ => out.push(read),
+        }
+        joint = (!ends).then_some(if word_goes_on { "" } else { " " });
     }
     out
 }
@@ -516,8 +616,73 @@ mod tests {
                 "Fin du point. Le second.",
             ),
             ("| a | b |\n|---|---|\n| c | d |", "A, b, c, d."),
+            (
+                "● Du pain\n● du lait\n● des œufs",
+                "Du pain. du lait. des œufs.",
+            ),
+            (
+                "Avantages :\n✅ rapide\n✔️ gratuit\n\u{f0b7} sans compte",
+                "Avantages, rapide. gratuit. sans compte.",
+            ),
+            (
+                "a) ouvrir le fichier\nb) fermer la fenêtre\nc) partir",
+                "A, ouvrir le fichier. b, fermer la fenêtre. c, partir.",
+            ),
+            // Un nombre qui ne suit pas le précédent, une parenthèse qui se
+            // ferme : la phrase continue.
+            (
+                "Le contrôle d'intégrité de la partition (s'il y en\na) est fait.",
+                "Le contrôle d'intégrité de la partition, s'il y en a, est fait.",
+            ),
+            (
+                "Le programme renvoie dans ce cas précis un code de retour de\n0. Rien à faire.",
+                "Le programme renvoie dans ce cas précis un code de retour de zéro. Rien à faire.",
+            ),
+            (
+                "Une longue prépara-\ntion, un porte-\nmonnaie, avec Jean-\nPierre.",
+                "Une longue prépara-tion, un porte-monnaie, avec Jean-Pierre.",
+            ),
+            (
+                "Paris est grande\n- Lyon aussi",
+                "Paris est grande. Lyon aussi.",
+            ),
         ] {
             assert_eq!(one(text), read, "{text:?}");
+        }
+    }
+
+    /// Coupé à largeur fixe : un nombre et ce qui le suit se lisent ensemble.
+    #[test]
+    fn a_wrapped_sentence_is_read_as_one() {
+        use Language::{English, French, German};
+        for (language, text, read) in [
+            (
+                English,
+                "The young company raised no less than $5\nmillion in new funding.",
+                "The young company raised no less than five million dollars in new funding.",
+            ),
+            (
+                French,
+                "Le budget de la commune atteint cette année 3 500 000\n€ selon le maire.",
+                "Le budget de la commune atteint cette année trois millions cinq cent mille euros selon le maire.",
+            ),
+            (
+                French,
+                "Elle a reçu hier la visite de M.\nDupont.",
+                "Elle a reçu hier la visite de Monsieur Dupont.",
+            ),
+            (
+                German,
+                "Die nächste Sitzung des Gemeinderats findet am Montag, dem\n12. Mai statt.",
+                "Die nächste Sitzung des Gemeinderats findet am Montag, dem zwölften Mai statt.",
+            ),
+            (
+                German,
+                "1. Den Ofen vorheizen und eine gute Viertelstunde warten\n2. Mehl mischen",
+                "Eins. Den Ofen vorheizen und eine gute Viertelstunde warten. zwei. Mehl mischen.",
+            ),
+        ] {
+            assert_eq!(pieces(text, language, 1000, words).join(" | "), read);
         }
     }
 

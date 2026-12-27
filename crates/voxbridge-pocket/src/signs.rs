@@ -17,8 +17,15 @@ pub(crate) fn plain(text: &str) -> String {
     let mut out = String::with_capacity(composed.len());
     for c in composed.chars() {
         match c {
-            // Césure facultative, espaces sans largeur, sens d'écriture.
-            '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{2060}' | '\u{feff}' => {}
+            // Césure facultative, espaces sans largeur, sens d'écriture,
+            // variante d'un émoji.
+            '\u{ad}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{2060}'
+            | '\u{fe00}'..='\u{fe0f}'
+            | '\u{feff}' => {}
+            // Traits d'union insécable et de césure.
+            '‑' | '‐' => out.push('-'),
             // Variantes d'une lettre ou d'un chiffre. Pas les exposants :
             // « 10⁶ » deviendrait « 106 » ; mais « 1ʳᵉ », « XXIᵉ ».
             'ᵒ' => out.push('º'),
