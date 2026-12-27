@@ -148,7 +148,9 @@ fn triage_from(
 }
 
 pub fn run(args: AssistantArgs) -> Result<()> {
-    let app = settings::for_command()?.cfg;
+    // Ses modèles viennent de la même chaîne que l'écoute : `--engine` ne dit
+    // rien des leurs.
+    let app = settings::for_conversation(false)?;
     let mut cfg = app.assistant;
     let service_id = |name: &Option<String>| -> Result<Option<String>> {
         match name {

@@ -100,7 +100,8 @@ impl VoxApp {
                 } else {
                     apps.join(tr!("common.list_comma"))
                 };
-                let readable = self.profiles.unreadable(ACTIVITY, name).is_none();
+                let unreadable = self.profiles.unreadable(ACTIVITY, name, &self.stored);
+                let readable = unreadable.is_none();
                 let seen = &mut self.dictation.open_apps;
                 kit::row(ui, icons::SLIDERS_HORIZONTAL, name, &sub, 180.0, |ui| {
                     let label = tr!("dictation_page.applications");

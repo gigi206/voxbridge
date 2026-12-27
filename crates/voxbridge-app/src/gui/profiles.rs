@@ -306,7 +306,10 @@ impl VoxApp {
         let locked = self.profiles.locked.clone();
         let unreadable: Vec<bool> = names
             .iter()
-            .map(|n| self.profiles.unreadable(activity, n).is_some())
+            .map(|n| {
+                let why = self.profiles.unreadable(activity, n, &self.stored);
+                why.is_some()
+            })
             .collect();
         let stopped_first = self.stopped_first(activity);
         // Un profil où aller : sans lui, « Arrêtez cette page » ne dit rien.
@@ -422,7 +425,7 @@ impl VoxApp {
                             kit::divider(ui);
                         }
                         let is_active = active.as_deref() == Some(name.as_str());
-                        let unreadable = self.profiles.unreadable(activity, name);
+                        let unreadable = self.profiles.unreadable(activity, name, &self.stored);
                         let sub = match (unreadable, is_active) {
                             (_, true) => tr!("profiles.active_your_changes_are_kept_in"),
                             (Some(why), false) => why,

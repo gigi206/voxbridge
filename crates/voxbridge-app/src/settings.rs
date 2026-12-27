@@ -18,7 +18,7 @@ use voxbridge_core::config::AppConfig;
 use voxbridge_core::settings::{self as file, Active, Profile, Profiles, Settings};
 use voxbridge_paths::write_atomic;
 
-use crate::i18n::tr;
+use crate::i18n::{io_reason, tr};
 
 const OLD: &str = "config.toml";
 const NEW: &str = "settings.toml";
@@ -53,6 +53,13 @@ impl Live {
     /// Chaîne d'une activité ([`catalog::chain_of`]).
     pub fn chain(&self, activity: Activity) -> Chain {
         catalog::chain_of(&self.cfg, &self.chains, activity)
+    }
+
+    /// La configuration dit ce que la chaîne de `activity` demande ; sinon,
+    /// elle en est restée aux moteurs d'office.
+    fn knows(&self, activity: Activity) -> bool {
+        let unprojected = self.chains.project(&mut self.cfg.clone());
+        unprojected.iter().all(|(a, _)| *a != activity)
     }
 }
 
@@ -129,6 +136,27 @@ pub fn for_command() -> anyhow::Result<Live> {
     config_dir().map_or_else(|| Ok(Live::default()), |dir| command_from(&dir))
 }
 
+/// Réglages d'une commande qui écoute la Conversation : ses moteurs inconnus
+/// de cette version l'arrêtent aussi, ceux d'office écoutent en ligne.
+/// `engine_given` : la commande en dit un elle-même.
+pub fn for_conversation(engine_given: bool) -> anyhow::Result<AppConfig> {
+    config_dir().map_or_else(
+        || Ok(AppConfig::default()),
+        |dir| conversation_from(&dir, engine_given),
+    )
+}
+
+fn conversation_from(dir: &Path, engine_given: bool) -> anyhow::Result<AppConfig> {
+    let live = command_from(dir)?;
+    if !engine_given && !live.knows(Activity::Conversation) {
+        anyhow::bail!(
+            "moteurs inconnus de cette version pour la conversation.\nRien n'est lancé : \
+             choisissez-les dans la fenêtre de voxbridge."
+        );
+    }
+    Ok(live.cfg)
+}
+
 fn command_from(dir: &Path) -> anyhow::Result<Live> {
     type Check = fn(&str) -> Result<(), toml::de::Error>;
     let checks: [(&str, Check); 2] = [
@@ -138,15 +166,23 @@ fn command_from(dir: &Path) -> anyhow::Result<Live> {
     // Le premier qui existe est celui qui sert.
     for (name, check) in checks {
         let path = dir.join(name);
-        let why = match std::fs::read_to_string(&path) {
+        let (why, newer) = match std::fs::read_to_string(&path) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(e) => Some(e.to_string()),
-            Ok(text) => check(&text).err().map(|e| e.message().to_owned()),
+            Err(e) => (Some(io_reason(&e)), false),
+            Ok(text) => (
+                check(&text).err().map(|e| e.message().to_owned()),
+                file::written_version(&text).is_some_and(|v| v > file::VERSION),
+            ),
         };
         if let Some(why) = why {
+            let advice = if newer {
+                "ces réglages viennent d'une version plus récente de voxbridge, lancez la \
+                 commande avec elle."
+            } else {
+                "corrigez ce fichier, ou ouvrez la fenêtre de voxbridge."
+            };
             anyhow::bail!(
-                "réglages illisibles, {} : {why}\nRien n'est lancé : corrigez ce fichier, ou \
-                 ouvrez la fenêtre de voxbridge.",
+                "réglages illisibles, {} : {why}\nRien n'est lancé : {advice}",
                 path.display()
             );
         }
@@ -183,7 +219,7 @@ fn load_from(dir: &Path, set_aside: bool) -> (Live, Stored, Option<String>) {
     let settings = match std::fs::read_to_string(&path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => migrate(dir, &mut warnings),
         Err(e) => {
-            left_unread = keep_unreadable(dir, set_aside, &e.to_string(), &mut warnings);
+            left_unread = keep_unreadable(dir, set_aside, &io_reason(&e), &mut warnings);
             migrate(dir, &mut warnings)
         }
         Ok(text) => match file::from_text(&text) {
@@ -241,7 +277,10 @@ fn keep_unreadable(dir: &Path, set_aside: bool, why: &str, warnings: &mut Vec<St
             let backup = to.display();
             (tr!("settings.old_file_kept_in"), false)
         }
-        Err(e) => (tr!("settings.old_file_not_set_aside"), true),
+        Err(e) => {
+            let e = io_reason(&e);
+            (tr!("settings.old_file_not_set_aside"), true)
+        }
     };
     let instead = instead(dir);
     warnings.push(tr!("settings.unreadable_settings_taken_from_2"));
@@ -278,6 +317,7 @@ fn migrate(dir: &Path, warnings: &mut Vec<String>) -> Settings {
     let cfg = match std::fs::read_to_string(dir.join(OLD)) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => AppConfig::default(),
         Err(e) => {
+            let e = io_reason(&e);
             warnings.push(tr!("settings.unreadable_default_settings"));
             AppConfig::default()
         }
@@ -345,7 +385,7 @@ fn write_settings(
     active: &Active,
 ) -> Result<(), String> {
     let text = file::to_text(cfg, chains, active).map_err(|e| e.to_string())?;
-    write_atomic(&dir.join(NEW), text.as_bytes()).map_err(|e| e.to_string())
+    write_atomic(&dir.join(NEW), text.as_bytes()).map_err(|e| io_reason(&e))
 }
 
 /// Les profils de chaque activité : ceux de `profiles.toml`, et ce qui
@@ -423,7 +463,7 @@ fn load_profiles_from(dir: PathBuf) -> ProfileStore {
         Err(e) if e.kind() == io::ErrorKind::NotFound => (Profiles::default(), None),
         Err(e) => (
             Profiles::default(),
-            Some(unreadable_profiles(&e.to_string())),
+            Some(unreadable_profiles(&io_reason(&e))),
         ),
         Ok(text) => match file::profiles_from_text(&text) {
             Ok(p) if p.newer() => (p, Some(newer_profiles().to_owned())),
@@ -457,10 +497,12 @@ impl ProfileStore {
         self.profiles.names(activity, stored.profile(activity))
     }
 
-    /// Pourquoi ce profil ne se lit pas, s'il ne se lit pas.
-    pub fn unreadable(&self, activity: Activity, name: &str) -> Option<&str> {
+    /// Pourquoi ce profil ne se lit pas, s'il ne se lit pas. L'actif se lit
+    /// dans les réglages, pas ici.
+    pub fn unreadable(&self, activity: Activity, name: &str, stored: &Stored) -> Option<&str> {
         self.unreadable
             .iter()
+            .filter(|_| stored.profile(activity) != Some(name))
             .find(|(a, n, _)| *a == activity && n == name)
             .map(|(_, _, why)| why.as_str())
     }
@@ -565,7 +607,7 @@ impl ProfileStore {
     fn write(&mut self, dir: &Path, next: Profiles) -> Result<(), String> {
         if next != self.profiles {
             let text = file::profiles_to_text(&next).map_err(|e| e.to_string())?;
-            write_atomic(&dir.join(PROFILES), text.as_bytes()).map_err(|e| e.to_string())?;
+            write_atomic(&dir.join(PROFILES), text.as_bytes()).map_err(|e| io_reason(&e))?;
             self.unreadable = unreadable_of(&next);
             self.profiles = next;
             self.for_apps = None;
@@ -853,8 +895,93 @@ mod tests {
             let before = snapshot(&dir);
             let why = command_from(&dir).expect_err(text).to_string();
             assert!(why.contains(name), "{why}");
+            // Ce fichier-là n'a pas de faute à corriger.
+            let newer = text.contains("999");
+            assert_eq!(why.contains("plus récente"), newer, "{why}");
+            assert_eq!(why.contains("corrigez"), !newer, "{why}");
             assert_eq!(snapshot(&dir), before);
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// La Conversation réglée sur ce que cette version ne connaît pas : les
+    /// moteurs d'office écoutent en ligne, une commande ne les prend pas à sa
+    /// place. Un moteur donné avec la commande lève l'arrêt.
+    #[test]
+    fn a_command_never_listens_online_instead_of_an_unknown_engine() {
+        let dir = temp_dir("settings-moteur-inconnu");
+        let mut cfg = AppConfig::default();
+        cfg.subtitles.engine = SubtitleEngine::Cohere;
+        cfg.subtitles.fallback = false;
+        let text = file::to_text(&cfg, &Chains::from_config(&cfg), &Active::default()).unwrap();
+        std::fs::write(dir.join(NEW), &text).unwrap();
+        assert_eq!(conversation_from(&dir, false).unwrap(), cfg);
+        let (before, conversation) = text.split_once("[[chains.conversation.steps]]").unwrap();
+        let engine = "engine = \"cohere\"\n";
+        assert!(conversation.contains(engine), "{conversation}");
+        for unknown in [
+            "engine = \"whisper-9\"\n",
+            // Un relais que l'interface ne propose pas, écrit à la main.
+            "engine = \"cohere\"\nbackups = [{ engine = \"nemotron\" }]\n",
+        ] {
+            let changed = conversation.replacen(engine, unknown, 1);
+            let text = format!("{before}[[chains.conversation.steps]]{changed}");
+            std::fs::write(dir.join(NEW), text).unwrap();
+            let why = conversation_from(&dir, false).expect_err(unknown);
+            assert!(why.to_string().contains("la conversation"), "{why}");
+            assert!(conversation_from(&dir, true).is_ok(), "{unknown}");
+            // Les autres commandes gardent leurs réglages.
+            assert!(command_from(&dir).is_ok(), "{unknown}");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// La cause d'un échec se dit dans la langue de l'interface.
+    #[test]
+    fn a_failed_save_says_why_in_the_ui_language() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("settings-lecture-seule");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let (live, mut stored, _) = load_from(&dir, true);
+        let why = save_to(&dir, &live.cfg, &live.cfg, &live.chains, &mut stored);
+        // Pour l'administrateur, aucun dossier n'est en lecture seule.
+        if let Err(why) = why {
+            assert_eq!(why, "accès refusé");
+        }
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// La copie du profil actif ne sert pas tant qu'il l'est : abîmée, elle ne
+    /// le rend pas illisible.
+    #[test]
+    fn a_broken_copy_does_not_make_the_active_profile_unreadable() {
+        let dictation = Activity::Dictation;
+        let dir = temp_dir("settings-profil-copie");
+        let cfg = old_config();
+        let text = file::to_text(&cfg, &Chains::from_config(&cfg), &Active::default()).unwrap();
+        std::fs::write(dir.join(NEW), text).unwrap();
+        let (live, mut stored, _) = load_from(&dir, true);
+        let mut store = load_profiles_from(dir.clone());
+        for name in ["Seul", "Réunion"] {
+            store
+                .create(dictation, name, &live.cfg, &live.chains, &mut stored)
+                .unwrap();
+        }
+        let version = file::VERSION;
+        let broken = |name| format!("[[dictation]]\nname = \"{name}\"\ndictation = 3\n");
+        let text = format!(
+            "version = {version}\n{}{}",
+            broken("Seul"),
+            broken("Réunion")
+        );
+        std::fs::write(dir.join(PROFILES), text).unwrap();
+        let mut store = load_profiles_from(dir.clone());
+        assert!(store.unreadable(dictation, "Seul", &stored).is_some());
+        assert_eq!(store.unreadable(dictation, "Réunion", &stored), None);
+        store
+            .assign_app(dictation, "code", Some("Réunion"), &live.cfg, &stored)
+            .unwrap();
         std::fs::remove_dir_all(dir).unwrap();
     }
 
