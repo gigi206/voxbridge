@@ -85,7 +85,7 @@ pub fn run(args: WorkflowArgs) -> Result<()> {
             Input::Take(Arc::new(samples))
         }
     };
-    let live = crate::settings::peek();
+    let live = crate::settings::for_command()?;
     let cfg = live.cfg;
     let pw: Option<SharedPw> = workflow
         .outputs

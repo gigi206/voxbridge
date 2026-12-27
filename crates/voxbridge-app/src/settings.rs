@@ -116,9 +116,47 @@ pub fn load() -> (Live, Stored, Option<String>) {
     }
 }
 
-/// Réglages pour les commandes en ligne : rien n'est écrit ni déplacé.
+/// Réglages d'une fenêtre à part (superposition, langue du lancement) : rien
+/// n'est écrit, déplacé ni dit.
 pub fn peek() -> Live {
     config_dir().map_or_else(Live::default, |dir| load_from(&dir, false).0)
+}
+
+/// Réglages d'une commande du terminal : rien n'est écrit ni déplacé. Un
+/// fichier illisible l'arrête : ceux qui serviraient à sa place pourraient
+/// envoyer en ligne ce que les siens gardent ici.
+pub fn for_command() -> anyhow::Result<Live> {
+    config_dir().map_or_else(|| Ok(Live::default()), |dir| command_from(&dir))
+}
+
+fn command_from(dir: &Path) -> anyhow::Result<Live> {
+    type Check = fn(&str) -> Result<(), toml::de::Error>;
+    let checks: [(&str, Check); 2] = [
+        (NEW, |text| file::from_text(text).map(drop)),
+        (OLD, |text| toml::from_str::<AppConfig>(text).map(drop)),
+    ];
+    // Le premier qui existe est celui qui sert.
+    for (name, check) in checks {
+        let path = dir.join(name);
+        let why = match std::fs::read_to_string(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => Some(e.to_string()),
+            Ok(text) => check(&text).err().map(|e| e.message().to_owned()),
+        };
+        if let Some(why) = why {
+            anyhow::bail!(
+                "réglages illisibles, {} : {why}\nRien n'est lancé : corrigez ce fichier, ou \
+                 ouvrez la fenêtre de voxbridge.",
+                path.display()
+            );
+        }
+        break;
+    }
+    let (live, _, warning) = load_from(dir, false);
+    if let Some(warning) = warning {
+        eprintln!("{warning}");
+    }
+    Ok(live)
 }
 
 /// Enregistre `cfg` et `chains` (`before` : la configuration du dernier
@@ -189,21 +227,21 @@ fn load_from(dir: &Path, set_aside: bool) -> (Live, Stored, Option<String>) {
     (live, stored, warning)
 }
 
-/// Un `settings.toml` qui ne se lit pas : mis de côté si `set_aside`, sans
+/// Un `settings.toml` qui ne se lit pas : si `set_aside`, mis de côté sans
 /// écraser une copie précédente, et dit dans `warnings`. Vrai : il est resté
 /// en place, rien ne doit s'écrire par-dessus.
 fn keep_unreadable(dir: &Path, set_aside: bool, why: &str, warnings: &mut Vec<String>) -> bool {
+    if !set_aside {
+        return true;
+    }
     let path = dir.join(NEW);
-    let (kept, left) = if set_aside {
-        match free_backup(&path).and_then(|to| std::fs::rename(&path, &to).map(|()| to)) {
-            Ok(to) => {
-                let backup = to.display();
-                (tr!("settings.old_file_kept_in"), false)
-            }
-            Err(e) => (tr!("settings.old_file_not_set_aside"), true),
+    let moved = free_backup(&path).and_then(|to| std::fs::rename(&path, &to).map(|()| to));
+    let (kept, left) = match moved {
+        Ok(to) => {
+            let backup = to.display();
+            (tr!("settings.old_file_kept_in"), false)
         }
-    } else {
-        (tr!("settings.file_left_as_is").to_owned(), true)
+        Err(e) => (tr!("settings.old_file_not_set_aside"), true),
     };
     let instead = instead(dir);
     warnings.push(tr!("settings.unreadable_settings_taken_from_2"));
@@ -795,6 +833,28 @@ mod tests {
             std::fs::read_to_string(dir.join("settings.toml.bak")).unwrap(),
             "[outgoing\nmic = 3"
         );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Une commande s'arrête sur des réglages illisibles, sans toucher au
+    /// fichier ; sans fichier, elle prend ceux d'office.
+    #[test]
+    fn a_command_never_runs_on_other_settings_than_the_ones_written() {
+        let dir = temp_dir("settings-commande");
+        assert_eq!(command_from(&dir).unwrap().cfg, AppConfig::default());
+        write_old(&dir, &old_config());
+        assert_eq!(command_from(&dir).unwrap().cfg, old_config());
+        for (name, text) in [
+            (OLD, "[outgoing\nmic = 3"),
+            (NEW, "[outgoing\nmic = 3"),
+            (NEW, "version = 999\noutgoing = 3"),
+        ] {
+            std::fs::write(dir.join(name), text).unwrap();
+            let before = snapshot(&dir);
+            let why = command_from(&dir).expect_err(text).to_string();
+            assert!(why.contains(name), "{why}");
+            assert_eq!(snapshot(&dir), before);
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

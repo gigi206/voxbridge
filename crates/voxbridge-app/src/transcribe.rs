@@ -152,7 +152,7 @@ fn hosted(args: &TranscribeArgs) -> Result<Hosted> {
         .model
         .clone()
         .context("--model : modèle d'écoute du service")?;
-    let services = settings::peek().cfg.services;
+    let services = settings::for_command()?.cfg.services;
     let service = find_service(&services, wanted)
         .with_context(|| format!("service « {wanted} » non déclaré"))?;
     let pick = Pick::new(EngineId::Service(service.id.clone()), Some(model));

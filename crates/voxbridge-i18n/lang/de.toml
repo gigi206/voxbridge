@@ -1493,7 +1493,6 @@ written_by_a_newer_version_of = "{NEW} stammt aus einer neueren voxbridge-Versio
 old_file_kept_in = "alte Datei in {backup} aufbewahrt"
 old_file_not_set_aside = "alte Datei nicht beiseitegelegt ({e}): Änderungen werden nicht gespeichert"
 unreadable_settings_not_saved = "{NEW} unlesbar und nicht beiseitegelegt: Es wird nichts gespeichert, um die Datei nicht zu überschreiben"
-file_left_as_is = "Datei unverändert"
 unreadable_settings_taken_from_2 = "{NEW} unlesbar ({why}): {instead}; {kept}"
 unreadable_default_settings = "{OLD} unlesbar ({e}): Standardeinstellungen"
 unreadable_default_settings_file_left_as = "{OLD} unlesbar ({why}): Standardeinstellungen, Datei unverändert"

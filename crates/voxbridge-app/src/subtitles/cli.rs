@@ -125,8 +125,8 @@ fn engine(arg: EngineArg) -> SubtitleEngine {
     }
 }
 
-fn settings_from(args: &SubtitlesArgs) -> SubtitleSettings {
-    let mut cfg = settings::peek().cfg;
+fn settings_from(args: &SubtitlesArgs) -> Result<SubtitleSettings> {
+    let mut cfg = settings::for_command()?.cfg;
     // Sources données en ligne de commande : elles remplacent la configuration.
     if args.app.is_some() || args.mic.is_some() || args.default_mic {
         cfg.subtitles.app = args.app.clone();
@@ -165,7 +165,7 @@ fn settings_from(args: &SubtitlesArgs) -> SubtitleSettings {
     }
     // Le terminal affiche les sous-titres : superposition sur demande seulement.
     cfg.subtitles.overlay = args.superposition;
-    SubtitleSettings::from_config(&cfg)
+    Ok(SubtitleSettings::from_config(&cfg))
 }
 
 fn tsv(t: &Transcript) -> String {
@@ -212,7 +212,7 @@ pub(crate) fn run_with(
     for path in [&args.srt, &args.text, &args.tsv].into_iter().flatten() {
         exports::check(path)?;
     }
-    let settings = settings_from(&args);
+    let settings = settings_from(&args)?;
     let app = settings
         .voices
         .iter()

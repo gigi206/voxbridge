@@ -1495,7 +1495,6 @@ written_by_a_newer_version_of = "{NEW}は新しいバージョンのvoxbridgeで
 old_file_kept_in = "元のファイルは{backup}に保管しました"
 old_file_not_set_aside = "元のファイルを退避できませんでした（{e}）。変更は保存されません"
 unreadable_settings_not_saved = "{NEW}を読み込めず、退避もできないため、上書きしないように何も保存しません"
-file_left_as_is = "ファイルはそのままです"
 unreadable_settings_taken_from_2 = "{NEW}を読み込めないため（{why}）、{instead}。{kept}"
 unreadable_default_settings = "{OLD}を読み込めないため（{e}）、既定の設定を使います"
 unreadable_default_settings_file_left_as = "{OLD}を読み込めないため（{why}）、既定の設定を使います。ファイルはそのままです"

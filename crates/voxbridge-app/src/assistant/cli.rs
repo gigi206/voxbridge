@@ -148,7 +148,7 @@ fn triage_from(
 }
 
 pub fn run(args: AssistantArgs) -> Result<()> {
-    let app = settings::peek().cfg;
+    let app = settings::for_command()?.cfg;
     let mut cfg = app.assistant;
     let service_id = |name: &Option<String>| -> Result<Option<String>> {
         match name {

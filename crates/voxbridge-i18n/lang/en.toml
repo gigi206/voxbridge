@@ -1493,7 +1493,6 @@ written_by_a_newer_version_of = "{NEW} written by a newer version of voxbridge, 
 old_file_kept_in = "old file kept in {backup}"
 old_file_not_set_aside = "old file not set aside ({e}): no change will be saved"
 unreadable_settings_not_saved = "{NEW} unreadable and not set aside: nothing is saved, so as not to overwrite it"
-file_left_as_is = "file left as is"
 unreadable_settings_taken_from_2 = "{NEW} unreadable ({why}): {instead}; {kept}"
 unreadable_default_settings = "{OLD} unreadable ({e}): default settings"
 unreadable_default_settings_file_left_as = "{OLD} unreadable ({why}): default settings, file left as is"

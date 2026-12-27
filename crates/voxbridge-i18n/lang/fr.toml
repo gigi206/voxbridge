@@ -1493,7 +1493,6 @@ written_by_a_newer_version_of = "{NEW} écrit par une version plus récente de v
 old_file_kept_in = "ancien fichier gardé dans {backup}"
 old_file_not_set_aside = "ancien fichier non mis de côté ({e}) : aucun changement ne sera enregistré"
 unreadable_settings_not_saved = "{NEW} illisible et non mis de côté : rien n'est enregistré, pour ne pas l'écraser"
-file_left_as_is = "fichier laissé tel quel"
 unreadable_settings_taken_from_2 = "{NEW} illisible ({why}) : {instead} ; {kept}"
 unreadable_default_settings = "{OLD} illisible ({e}) : réglages par défaut"
 unreadable_default_settings_file_left_as = "{OLD} illisible ({why}) : réglages par défaut, fichier laissé tel quel"

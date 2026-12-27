@@ -399,7 +399,7 @@ fn main() -> Result<()> {
                     .with_context(|| format!("lecture de {}", path.display()))?,
                 None => args.text.join(" "),
             };
-            reader::run_cli(&text, read_settings(&args, &settings::peek())?)
+            reader::run_cli(&text, read_settings(&args, &settings::for_command()?)?)
         }
         Some(Cmd::DownloadVoice { voice }) => reader::download_voice_cli(voice.into()),
         Some(Cmd::Models) => list_models(),
@@ -508,7 +508,7 @@ fn list_models() -> Result<()> {
     let key = secrets::require_gemini().map_err(anyhow::Error::msg)?;
     let cache = ModelCache::read(&key).map_err(anyhow::Error::msg)?;
     let all = &cache.models;
-    let live = settings::peek();
+    let live = settings::for_command()?;
     let cfg = &live.cfg.gemini;
     // Lecture : les modèles de sa chaîne, dans l'ordre.
     let speech: Vec<String> = live

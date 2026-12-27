@@ -97,7 +97,7 @@ pub fn run(args: DictateArgs) -> Result<()> {
         println!("introuvables : {missing:?}");
         return Ok(());
     }
-    let live = settings::peek();
+    let live = settings::for_command()?;
     let mut cfg = live.cfg.clone();
     let mut chain = live.chain(Activity::Dictation);
     if let Some(engine) = args.engine {

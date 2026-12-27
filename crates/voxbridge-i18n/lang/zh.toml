@@ -1495,7 +1495,6 @@ written_by_a_newer_version_of = "{NEW} 由较新版本的 voxbridge 写入，此
 old_file_kept_in = "旧文件保存在 {backup}"
 old_file_not_set_aside = "旧文件未能另存（{e}）：更改将不会保存"
 unreadable_settings_not_saved = "无法读取 {NEW}，也未能另存：为避免覆盖，不保存任何内容"
-file_left_as_is = "文件保持原样"
 unreadable_settings_taken_from_2 = "无法读取 {NEW}（{why}）：{instead}；{kept}"
 unreadable_default_settings = "无法读取 {OLD}（{e}）：使用默认设置"
 unreadable_default_settings_file_left_as = "无法读取 {OLD}（{why}）：使用默认设置，文件保持原样"
