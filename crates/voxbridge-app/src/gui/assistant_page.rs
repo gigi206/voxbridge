@@ -810,7 +810,6 @@ impl VoxApp {
         let written = recap::has_text(&lock_transcript(&self.seance.transcript()));
         let ready = matches!(self.subtitles.phase(), Phase::Idle | Phase::Running);
         let blocked = self.recap_blocked();
-        // Sur la page des fichiers, il s'agit du texte du fichier.
         let sent = self.recap_notice();
         let running = self.subtitles.recap.running();
         let can_ask = ready && written && blocked.is_none() && !running;
