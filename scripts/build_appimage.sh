@@ -55,7 +55,7 @@ rm -rf "$APPDIR"
 mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/doc/voxbridge" "$APPDIR/usr/share/voxbridge"
 
 # 1. Sans CUDA : tout sauf Hibiki, refusé au démarrage.
-cargo build --release -p voxbridge-app
+cargo build --release --locked -p voxbridge-app
 cp "$TARGET/release/voxbridge" "$APPDIR/usr/bin/voxbridge-sans-cuda"
 # grep -q lit une copie entière (< <(…)) : dans un tube, il pourrait couper
 # readelf, et pipefail rendrait le contrôle faux.
@@ -70,7 +70,7 @@ shown=$("$APPDIR/usr/bin/voxbridge-sans-cuda" --version)
 # 2. Avec CUDA, en dernier : $TARGET/release/voxbridge reste la version CUDA.
 # RUNPATH : le dossier des bibliothèques CUDA téléchargées, que
 # packaging/AppRun ouvre en descripteur 9 pour ce seul binaire.
-cargo rustc --release -p voxbridge-app --features cuda --bin voxbridge -- \
+cargo rustc --release --locked -p voxbridge-app --features cuda --bin voxbridge -- \
     -C link-arg=-Wl,-rpath,/proc/self/fd/9
 cp "$TARGET/release/voxbridge" "$APPDIR/usr/bin/voxbridge"
 grep -q 'RUNPATH.*\[/proc/self/fd/9\]' < <(readelf -d "$APPDIR/usr/bin/voxbridge") ||
