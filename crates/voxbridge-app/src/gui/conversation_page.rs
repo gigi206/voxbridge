@@ -840,8 +840,12 @@ impl VoxApp {
                 tr!("common.silent_for_now")
             }
         };
+        let started = self.subtitles.heard().into_iter().find_map(|s| match s {
+            Source::Mic(mic) => mic,
+            Source::App(_) => None,
+        });
         let mic_name = || match &s.mic {
-            None => Some(self.followed_mic(&mics))
+            None => Some(self.followed_mic(&mics, started.as_deref()))
                 .filter(|m| !m.is_empty())
                 .unwrap_or_else(|| tr!("common.default_microphone").into()),
             Some(m) => mics.iter().find(|(n, _)| n == m).map_or_else(
@@ -914,7 +918,7 @@ impl VoxApp {
         );
         let apps = self.apps_playing();
         let mics = self.mics();
-        let default = self.followed_mic(&mics);
+        let default = self.followed_mic(&mics, None);
         let max = ui.ctx().content_rect().height() * 0.6;
         egui::ScrollArea::vertical()
             .id_salt("conv_qui")

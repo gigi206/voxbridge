@@ -120,7 +120,9 @@ impl VoxApp {
     }
 
     fn voice_tiles(&mut self, cs: &ChainState) -> Vec<Tile> {
-        let mut tiles = vec![self.mic_tile(self.cfg.outgoing.mic.as_ref())];
+        let own = self.cfg.outgoing.mic.as_ref();
+        let started = self.flow_settings(Side::Outgoing).0.outgoing.mic.as_deref();
+        let mut tiles = vec![self.mic_tile(own, started)];
         tiles.extend(self.engine_tiles(cs));
         tiles.push(Tile {
             kind: TileKind::Output,

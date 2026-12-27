@@ -141,6 +141,8 @@ pub(super) struct FlowUi {
     /// Dernière information de fonctionnement (rotation, entrée muette…).
     pub(super) notice: Option<String>,
     pub(super) error: Option<String>,
+    /// Le moteur réessaie : [`Self::error`] s'efface quand il a repris.
+    passing: bool,
 }
 
 impl FlowUi {
@@ -209,7 +211,19 @@ impl FlowUi {
 
     fn on_engine(&mut self, event: EngineEvent) {
         match event {
-            EngineEvent::Status { status, .. } => self.status = Some(status),
+            EngineEvent::Status { status, .. } => {
+                let cut = matches!(self.status, Some(EngineStatus::Reconnecting { .. }));
+                let ready = status == EngineStatus::Ready;
+                self.status = Some(status);
+                if ready {
+                    if std::mem::take(&mut self.passing) {
+                        self.error = None;
+                    }
+                    if cut {
+                        self.notice = Some(tr!("subtitles_translated.gemini_reconnected").into());
+                    }
+                }
+            }
             // Le texte va dans la séance (fil du flux).
             EngineEvent::Transcript { .. }
             | EngineEvent::Segment { .. }
@@ -236,6 +250,7 @@ impl FlowUi {
             EngineEvent::Error { message, fatal, .. } => {
                 if fatal || self.error.is_none() {
                     self.error = Some(message);
+                    self.passing = !fatal;
                 }
             }
         }
@@ -310,7 +325,10 @@ impl VoxApp {
             match msg.event {
                 FlowEvent::Engine(event) => flow.on_engine(event),
                 FlowEvent::Started(stats) => flow.stats = Some(stats),
-                FlowEvent::Failed(message) => flow.error = Some(message),
+                FlowEvent::Failed(message) => {
+                    flow.error = Some(message);
+                    flow.passing = false;
+                }
                 FlowEvent::ScreenFailed(message) => flow.screen_error = Some(message),
                 FlowEvent::Finished => flow.finished(),
             }
@@ -643,5 +661,46 @@ mod tests {
         model.gemini.subtitles_model = "gemini-9.9-live-translate".into();
         assert_eq!(key(&model, Side::Incoming), key(&base, Side::Incoming));
         assert_eq!(key(&model, Side::Outgoing), key(&base, Side::Outgoing));
+    }
+
+    /// Coupée puis reprise, la traduction ne reste pas en erreur ; ce qui
+    /// l'arrête pour de bon reste affiché.
+    #[test]
+    fn a_passing_error_leaves_when_the_engine_is_back() {
+        let side = Side::Outgoing;
+        let status = |status| EngineEvent::Status { side, status };
+        let error = |fatal| EngineEvent::Error {
+            side,
+            message: "connexion fermée".into(),
+            fatal,
+        };
+        let mut ui = FlowUi {
+            notice: Some("avis du départ".into()),
+            ..FlowUi::default()
+        };
+        // Le premier « prêt » et une rotation n'annoncent rien.
+        for _ in 0..2 {
+            ui.on_engine(status(EngineStatus::Ready));
+            assert_eq!(ui.notice.as_deref(), Some("avis du départ"));
+        }
+        // Rotation ratée, puis réussie.
+        ui.on_engine(error(false));
+        assert!(ui.error.is_some());
+        ui.on_engine(status(EngineStatus::Ready));
+        assert_eq!(ui.error, None);
+        // Coupure.
+        ui.on_engine(error(false));
+        ui.on_engine(status(EngineStatus::Reconnecting { attempt: 1 }));
+        assert!(ui.error.is_some());
+        ui.on_engine(status(EngineStatus::Ready));
+        assert_eq!(ui.error, None);
+        let back = tr!("subtitles_translated.gemini_reconnected");
+        assert_eq!(ui.notice.as_deref(), Some(back));
+        // Arrêt définitif, même après une erreur passagère.
+        ui.on_engine(error(false));
+        ui.on_engine(error(true));
+        ui.on_engine(status(EngineStatus::Stopped));
+        ui.on_engine(status(EngineStatus::Ready));
+        assert!(ui.error.is_some());
     }
 }

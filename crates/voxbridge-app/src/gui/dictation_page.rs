@@ -283,7 +283,7 @@ impl VoxApp {
     // ---- La chaîne ----
 
     fn dictation_tiles(&mut self, cs: &ChainState) -> Vec<Tile> {
-        let mut tiles = vec![self.mic_tile(self.cfg.dictation.mic.as_ref())];
+        let mut tiles = vec![self.mic_tile(self.cfg.dictation.mic.as_ref(), None)];
         let mut engines = self.engine_tiles(cs);
         let s = self.dictation_settings();
         for tile in &mut engines {

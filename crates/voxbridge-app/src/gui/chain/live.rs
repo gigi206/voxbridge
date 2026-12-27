@@ -284,6 +284,9 @@ impl VoxApp {
                 tr!("common.connecting").into()
             });
         }
+        if let Some(EngineStatus::Reconnecting { attempt }) = flow.status {
+            return Some(tr!("subtitles_translated.gemini_reconnecting_attempt"));
+        }
         if let Some(FlowStats::Incoming(stats)) = &flow.stats
             && stats.app_streams.load(std::sync::atomic::Ordering::Relaxed) == 0
         {

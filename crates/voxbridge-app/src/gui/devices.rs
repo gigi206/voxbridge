@@ -46,6 +46,16 @@ fn system_output() -> &'static str {
     tr!("common.the_systems")
 }
 
+/// Le micro par défaut du système, tel qu'il se lit. `started` : le nœud
+/// qu'une capture a pris à son départ ; elle le garde quand le système en
+/// change, et l'attend quand il est débranché.
+fn default_mic<'a>(mics: &'a Devices, started: Option<&str>, now: Option<&str>) -> &'a str {
+    match started {
+        Some(mic) => described(mics, mic).unwrap_or(mic_missing()),
+        None => now.and_then(|m| described(mics, m)).unwrap_or_default(),
+    }
+}
+
 /// Ce que suit « par défaut » quand un choix commun est fait.
 fn from_settings(description: &str) -> String {
     tr!("devices.settings")
@@ -118,19 +128,12 @@ impl VoxApp {
             .collect()
     }
 
-    /// Nom du micro par défaut du système, s'il est connu.
-    fn system_mic(&self, mics: &Devices) -> Option<String> {
-        self.default_source
-            .as_deref()
-            .and_then(|d| described(mics, d))
-            .map(str::to_owned)
-    }
-
-    /// Ce qu'écoute une activité sans micro à elle, tel qu'il se lit.
-    pub(super) fn followed_mic(&self, mics: &Devices) -> String {
+    /// Ce qu'écoute une activité sans micro à elle, tel qu'il se lit
+    /// (`started` : voir [`default_mic`]).
+    pub(super) fn followed_mic(&self, mics: &Devices, started: Option<&str>) -> String {
         match &self.cfg.audio.mic {
             Some(m) => from_settings(described(mics, m).unwrap_or(mic_missing())),
-            None => self.system_mic(mics).unwrap_or_default(),
+            None => default_mic(mics, started, self.default_source.as_deref()).to_owned(),
         }
     }
 
@@ -148,8 +151,9 @@ impl VoxApp {
             .is_some_and(|o| described(&outputs, o).is_none())
     }
 
-    /// L'étape « Micro » d'une chaîne : le micro de l'activité.
-    pub(super) fn mic_tile(&self, own: Option<&String>) -> Tile {
+    /// L'étape « Micro » d'une chaîne : le micro de l'activité (`started` :
+    /// voir [`default_mic`]).
+    pub(super) fn mic_tile(&self, own: Option<&String>, started: Option<&str>) -> Tile {
         let mics = self.mics();
         let wanting = self.mic_unplugged(own);
         let (name, detail) = match own {
@@ -164,7 +168,10 @@ impl VoxApp {
                 mic_missing().to_owned(),
                 tr!("devices.chosen_in_settings").to_owned(),
             ),
-            None => (default_mic_name().to_owned(), self.followed_mic(&mics)),
+            None => (
+                default_mic_name().to_owned(),
+                self.followed_mic(&mics, started),
+            ),
         };
         Tile {
             kind: TileKind::Source,
@@ -230,7 +237,7 @@ impl VoxApp {
         kit::popup_title(ui, tr!("devices.your_microphone"), sub);
         ui.add_space(4.0);
         let mics = self.mics();
-        let followed = self.followed_mic(&mics);
+        let followed = self.followed_mic(&mics, None);
         let current = field(&mut self.cfg).clone();
         if let Some(chosen) = choices(
             ui,
@@ -308,7 +315,7 @@ impl VoxApp {
             Some(name) => described(devices, name).unwrap_or(missing).to_owned(),
             None => tr!("devices.the_systems").to_owned(),
         };
-        let system_mic = self.system_mic(&mics).unwrap_or_default();
+        let system_mic = default_mic(&mics, None, self.default_source.as_deref()).to_owned();
         let mic = shown(&audio.mic, &mics, mic_missing());
         let output = match &audio.output {
             Some(_) => shown(&audio.output, &outputs, output_missing()),
@@ -369,5 +376,26 @@ impl VoxApp {
         if set_output {
             self.cfg.audio.output = chosen.output;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Parti sur le casque, un flux garde le casque : la page ne nomme pas le
+    /// micro que le système désigne ensuite.
+    #[test]
+    fn the_default_microphone_is_the_one_listened_to() {
+        let mics = [("casque", "Casque"), ("webcam", "Webcam")]
+            .map(|(name, shown)| (name.to_owned(), shown.to_owned()));
+        assert_eq!(default_mic(&mics, None, Some("webcam")), "Webcam");
+        assert_eq!(default_mic(&mics, Some("casque"), Some("webcam")), "Casque");
+        // Débranché : il est attendu.
+        assert_eq!(
+            default_mic(&mics[1..], Some("casque"), Some("webcam")),
+            mic_missing()
+        );
+        assert_eq!(default_mic(&mics, None, None), "");
     }
 }
