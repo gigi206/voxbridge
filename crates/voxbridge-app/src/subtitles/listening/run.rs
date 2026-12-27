@@ -964,9 +964,11 @@ mod tests {
         use voxbridge_sherpa::piper::{self, PiperVoice};
         use voxbridge_sherpa::speakers::VoicePrint;
 
-        use crate::listen_setup::installed;
         use crate::subtitles::lane::LaneSetup;
 
+        for model in [AsrModel::Silero, AsrModel::Diarizer, AsrModel::Speakers] {
+            model.local_dir().expect("modèle absent");
+        }
         let mut spoken = Vec::new();
         let (say, said) = mpsc::channel();
         let voice = PiperVoice::load(&piper::local_dir().expect("voix absente")).unwrap();
@@ -1013,7 +1015,7 @@ mod tests {
         says.send(SttEvent::Failed("plus là".into())).unwrap();
         while !matches!(next(&heard), TapEvent::Failed(_)) {}
         running.join().unwrap();
-        let prints = VoicePrint::load(&installed(AsrModel::Speakers).unwrap()).unwrap();
+        let prints = VoicePrint::load(&AsrModel::Speakers.local_dir().unwrap()).unwrap();
         let print = prints.embed(&spoken).unwrap();
         let transcript = outside.seance.transcript();
         let known = transcript

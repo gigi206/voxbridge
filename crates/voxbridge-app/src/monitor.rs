@@ -266,6 +266,8 @@ pub fn run_cycles(
     println!("avant : {} nœuds, {} liens", before.0, before.1);
     let kept = usize::from(side == Side::Outgoing);
     let expected = (before.0 + kept, before.1);
+    // Une appli déjà déplacée vers une autre sortie n'est pas de notre fait.
+    let moved = count_target_metadata()?;
     let (mut stable, mut changed) = (0, 0);
     for i in 1..=n {
         if stop.load(Ordering::Relaxed) {
@@ -322,7 +324,7 @@ pub fn run_cycles(
                     .unwrap_or_else(|e| format!(", contrôle impossible : {e}"))
             })
             .unwrap_or_default();
-        let clean = after == expected && targets == 0 && !state;
+        let clean = after == expected && targets == moved && !state;
         stable += u32::from(clean);
         changed += u32::from(!clean);
         println!(
