@@ -84,6 +84,15 @@ impl Source {
                 .map(|mic| format!("micro:{mic}")),
         }
     }
+
+    /// Le micro par défaut, désigné par son nœud : une capture garde celui de
+    /// son départ, même si le système en change.
+    pub fn named(self, default_mic: Option<&str>) -> Self {
+        match self {
+            Source::Mic(None) => Source::Mic(default_mic.map(str::to_owned)),
+            source => source,
+        }
+    }
 }
 
 /// Réglages d'une session de sous-titres.

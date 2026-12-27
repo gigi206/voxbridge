@@ -503,7 +503,11 @@ impl VoxApp {
     }
 
     pub(super) fn start_subtitles(&mut self, ctx: &egui::Context) {
-        let settings = SubtitleSettings::from_config(&self.cfg);
+        self.refresh_nodes_now();
+        let mut settings = SubtitleSettings::from_config(&self.cfg);
+        for (_, source, _) in &mut settings.voices {
+            *source = source.clone().named(self.default_source.as_deref());
+        }
         // La séance continue : lignes, résumé et passage cité restent.
         let seance = self.seance.access();
         let key = self.gemini_value();

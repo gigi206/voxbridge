@@ -11,7 +11,6 @@ use voxbridge_media::Format;
 
 use super::VoxApp;
 use crate::files::documents;
-use crate::flow_text;
 use crate::i18n::{colon, tr};
 use crate::icons;
 use crate::kit::{self, Button};
@@ -91,6 +90,26 @@ fn clock(seconds: u64) -> String {
     }
 }
 
+/// Chaque son de `heard` une fois, quel que soit le nombre d'activités qui
+/// l'entendent ; `default_mic` : celui d'une activité partie sans le connaître.
+fn wanted(heard: impl Iterator<Item = Source>, default_mic: Option<&str>) -> Vec<Wanted> {
+    let mut wanted: Vec<Wanted> = Vec::new();
+    for source in heard {
+        let source = source.named(default_mic);
+        let Some(key) = source.key(None) else {
+            continue;
+        };
+        let label = match &source {
+            Source::App(app) => app.clone(),
+            Source::Mic(_) => mic_label().to_owned(),
+        };
+        if !wanted.iter().any(|w| w.key == key) {
+            wanted.push(Wanted { key, source, label });
+        }
+    }
+    wanted
+}
+
 impl VoxApp {
     /// L'interrupteur est mis.
     pub(super) fn recording_on(&self) -> bool {
@@ -106,33 +125,14 @@ impl VoxApp {
             .any(|r| r.writing().any(|p| p == path))
     }
 
-    /// Ce qui s'écoute en ce moment : chaque son une fois, quel que soit le
-    /// nombre d'activités qui l'entendent.
+    /// Ce qui s'écoute en ce moment.
     fn heard_sounds(&self) -> Vec<Wanted> {
         let flows = [Side::Outgoing, Side::Incoming]
             .into_iter()
             .filter(|&side| self.flow_ui(side).busy())
-            .filter_map(|side| flow_text::heard(&self.cfg, side));
-        let conversation = self.subtitles.heard();
-        let mut wanted: Vec<Wanted> = Vec::new();
-        for source in flows.chain(conversation) {
-            let (source, label) = match source {
-                Source::App(app) => (Source::App(app.clone()), app),
-                Source::Mic(mic) => {
-                    let Some(mic) = mic.or_else(|| self.default_source.clone()) else {
-                        continue;
-                    };
-                    (Source::Mic(Some(mic)), mic_label().to_owned())
-                }
-            };
-            let Some(key) = source.key(None) else {
-                continue;
-            };
-            if !wanted.iter().any(|w| w.key == key) {
-                wanted.push(Wanted { key, source, label });
-            }
-        }
-        wanted
+            .filter_map(|side| self.flow_hears(side));
+        let heard = flows.chain(self.subtitles.heard());
+        wanted(heard, self.default_source.as_deref())
     }
 
     /// À chaque image : les captures suivent ce qui s'écoute.
@@ -497,6 +497,19 @@ mod tests {
         recording.written(2, vec!["micro".into()], Vec::new());
         recording.written(2, vec!["appli".into()], Vec::new());
         assert_eq!(recording.last, [PathBuf::from("micro"), "appli".into()]);
+    }
+
+    /// Le système change de micro : la traduction et la Conversation gardent
+    /// celui de leur départ, l'enregistrement aussi.
+    #[test]
+    fn a_recording_keeps_the_microphone_in_use() {
+        let mic = Source::Mic(None).named(Some("A"));
+        let app = Source::App("Zoom".into());
+        let heard = [mic.clone(), app, mic, Source::Mic(None)];
+        let wanted = wanted(heard.into_iter(), Some("B"));
+        let keys: Vec<_> = wanted.iter().map(|w| w.key.as_str()).collect();
+        // Le dernier, parti sans micro connu, suit celui du moment.
+        assert_eq!(keys, ["micro:A", "app:Zoom", "micro:B"]);
     }
 
     #[test]

@@ -435,6 +435,13 @@ impl VoxApp {
         self.subtitles.busy() || [&self.outgoing, &self.incoming].iter().any(|f| f.busy())
     }
 
+    /// Avant de démarrer une activité : le micro par défaut d'il y a deux
+    /// secondes n'est peut-être plus là.
+    fn refresh_nodes_now(&mut self) {
+        self.last_refresh = None;
+        self.refresh_nodes();
+    }
+
     fn refresh_nodes(&mut self) {
         if self
             .last_refresh

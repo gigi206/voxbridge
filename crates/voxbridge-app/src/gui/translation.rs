@@ -20,6 +20,7 @@ use crate::flow_text::{self, Covered};
 use crate::flows::{self, FlowEvent, FlowHandle, FlowStats};
 use crate::i18n::tr;
 use crate::screen::ScreenSwitch;
+use crate::subtitles::Source;
 
 /// Réglage modifié pendant la traduction : redémarrage après ce délai sans
 /// nouveau changement (on ne redémarre pas à chaque clic).
@@ -96,6 +97,22 @@ struct Started {
     key: String,
     cfg: AppConfig,
     chains: Chains,
+}
+
+impl Started {
+    /// Un départ avec les réglages du moment ; le micro par défaut est nommé,
+    /// comme le nomme la capture. La clé reste celle des réglages : sur le
+    /// micro nommé, le flux repartirait sans fin.
+    fn with(cfg: &AppConfig, chains: &Chains, side: Side, default_mic: Option<&str>) -> Self {
+        let mut started = Self {
+            key: restart_key(cfg, side),
+            cfg: cfg.clone(),
+            chains: chains.clone(),
+        };
+        let mic = &mut started.cfg.outgoing.mic;
+        *mic = cfg.mic_of(mic).or_else(|| default_mic.map(str::to_owned));
+        started
+    }
 }
 
 /// État affiché d'un sens de traduction.
@@ -242,7 +259,7 @@ impl VoxApp {
 
     /// La Conversation écoute-t-elle le son du sens `side` ?
     fn covered(&self, side: Side) -> bool {
-        flow_text::heard(&self.cfg, side).is_some_and(|heard| {
+        self.flow_hears(side).is_some_and(|heard| {
             flow_text::covered(
                 &self.subtitles.listening(),
                 &heard,
@@ -259,6 +276,11 @@ impl VoxApp {
     /// Le moteur d'un sens : voir [`Self::flow_settings`].
     pub(super) fn flow_engine(&self, side: Side) -> EngineKind {
         self.flow_settings(side).0.flow(side).engine
+    }
+
+    /// Le son qu'écoute le sens `side`, ou qu'il écouterait.
+    pub(super) fn flow_hears(&self, side: Side) -> Option<Source> {
+        flow_text::heard(self.flow_settings(side).0, side)
     }
 
     /// Une voix, un texte : chaque flux sait si la Conversation écrit le sien.
@@ -320,6 +342,13 @@ impl VoxApp {
         }
         let api_key = self.gemini_value();
         let ctx = ctx.clone();
+        self.refresh_nodes_now();
+        let started = Started::with(
+            &self.cfg,
+            &self.chains,
+            side,
+            self.default_source.as_deref(),
+        );
         let screen = self.flow_ui(side).screen.clone();
         screen.set(self.cfg.on_screen(side));
         // Le texte va dans la séance, sauf quand la Conversation écoute déjà
@@ -328,7 +357,7 @@ impl VoxApp {
         covered.set(self.covered(side));
         let handle = flows::start(
             side,
-            flows::single_flow(&self.cfg, side),
+            flows::single_flow(&started.cfg, side),
             api_key,
             self.pw.clone(),
             self.tx.clone(),
@@ -337,11 +366,6 @@ impl VoxApp {
             Some((self.seance.access(), covered.clone())),
         );
         *lock_slots(&self.slots).get(side) = Some(handle);
-        let started = Started {
-            key: restart_key(&self.cfg, side),
-            cfg: self.cfg.clone(),
-            chains: self.chains.clone(),
-        };
         let flow = self.flow_mut(side);
         flow.reset_live();
         flow.covered = covered;
@@ -447,6 +471,7 @@ fn restart_key(cfg: &AppConfig, side: Side) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use voxbridge_core::config::AppSelector;
 
     /// Un signal et la perte du serveur X ensemble : le second attend ce que le
     /// premier arrête.
@@ -519,11 +544,7 @@ mod tests {
         now.outgoing.flow.engine = EngineKind::Gemini;
         let mut flow = FlowUi {
             phase: Phase::Running,
-            started: Some(Box::new(Started {
-                key: restart_key(&now, Side::Outgoing),
-                cfg: now.clone(),
-                chains: chains.clone(),
-            })),
+            started: Some(Box::new(Started::with(&now, &chains, Side::Outgoing, None))),
             ..FlowUi::default()
         };
         now.outgoing.flow.engine = EngineKind::Hibiki;
@@ -534,6 +555,38 @@ mod tests {
         flow.stop(false);
         flow.finished();
         assert_eq!(engine(&flow), EngineKind::Hibiki);
+    }
+
+    /// Ce qu'écoute un flux en marche : l'appli et le micro de son départ,
+    /// quoi qu'on choisisse et quel que soit le micro par défaut ensuite.
+    #[test]
+    fn a_running_flow_hears_what_it_started_with() {
+        let chains = Chains::default();
+        let mut now = AppConfig::default();
+        now.incoming.app = Some(AppSelector::Name("A".into()));
+        for (side, first, then) in [
+            (Side::Incoming, "app:A", "app:B"),
+            (Side::Outgoing, "micro:casque", "micro:usb"),
+        ] {
+            let started = Started::with(&now, &chains, side, Some("casque"));
+            // Le micro nommé ne fait pas repartir le flux.
+            assert_eq!(started.key, restart_key(&now, side));
+            let mut flow = FlowUi {
+                phase: Phase::Running,
+                started: Some(Box::new(started)),
+                ..FlowUi::default()
+            };
+            let mut later = now.clone();
+            later.incoming.app = Some(AppSelector::Name("B".into()));
+            let hears = |flow: &FlowUi| {
+                let source = flow_text::heard(flow.settings(&later, &chains).0, side);
+                source.and_then(|s| s.key(Some("usb")))
+            };
+            assert_eq!(hears(&flow).as_deref(), Some(first));
+            flow.stop(false);
+            flow.finished();
+            assert_eq!(hears(&flow).as_deref(), Some(then));
+        }
     }
 
     #[test]
