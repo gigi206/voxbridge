@@ -312,7 +312,8 @@ fn declined(v: &Value) -> bool {
         || choice["finish_reason"] == "content_filter"
         || ["message", "delta"]
             .iter()
-            .any(|part| choice[part]["refusal"].is_string())
+            .filter_map(|part| choice[part]["refusal"].as_str())
+            .any(|why| !why.is_empty())
 }
 
 /// `text`, lu dans `v` ; vide, il peut être un refus ([`declined`]).
@@ -779,7 +780,8 @@ impl Client {
         let mut cut = false;
         let (text, error) = self.read_stream(body, cancel, parse, &mut cut, on_text);
         match error {
-            Some(TextError::Cancelled) => Err(TextError::Cancelled),
+            // Refusée en route : la redemander donnerait le même refus.
+            Some(e @ (TextError::Cancelled | TextError::Declined)) => Err(e),
             Some(e) if !text.is_empty() => Err(TextError::Protocol(tr!(
                 "gemini_assist.stream_cut_after_the_answer_began"
             ))),
@@ -2361,16 +2363,19 @@ pub(crate) mod tests {
         let spent = r#"{"error":{"code":429,"message":"limit: 10 requests per day"}}"#;
         assert!(stream_text(spent).unwrap_err().daily_quota());
         assert_eq!(stream_text(&answer("ok")).unwrap(), "ok");
-        let fake = fake(vec![Reply::Http(
-            200,
-            "text/event-stream",
-            "data: {\"candidates\":[{\"finishReason\":\"SAFETY\"}]}\r\n\r\n".into(),
-        )]);
-        let (c, _) = client(&fake, None);
-        assert_eq!(
-            cause(c.ask("p", &AtomicBool::new(false), &mut |_| {})),
-            Err(TextError::Declined)
-        );
+        // Refusée d'emblée, ou en route : ce qui est arrivé n'est pas la réponse.
+        let blocked = "data: {\"candidates\":[{\"finishReason\":\"SAFETY\"}]}\r\n\r\n";
+        let begun = format!("data: {}\r\n\r\n{blocked}", answer("Elle mesure"));
+        for (stream, heard) in [(blocked.to_owned(), ""), (begun, "Elle mesure")] {
+            let fake = fake(vec![Reply::Http(200, "text/event-stream", stream)]);
+            let (c, _) = client(&fake, None);
+            let mut text = String::new();
+            let said = c.ask("p", &AtomicBool::new(false), &mut |more| {
+                text.push_str(more)
+            });
+            assert_eq!(cause(said), Err(TextError::Declined));
+            assert_eq!(text, heard);
+        }
         // Bloqué ou refusé, selon le service ; une fin ordinaire n'en est pas un.
         for refused in [
             stream_text(r#"{"promptFeedback":{"blockReason":"PROHIBITED_CONTENT"}}"#),
@@ -2383,6 +2388,7 @@ pub(crate) mod tests {
             stream_text(r#"{"candidates":[{"finishReason":"STOP"}]}"#),
             stream_text(r#"{"candidates":[{"finishReason":"OTHER"}]}"#),
             chat_stream_text(r#"{"choices":[{"delta":{"refusal":null},"finish_reason":"stop"}]}"#),
+            chat_stream_text(r#"{"choices":[{"delta":{"refusal":""}}]}"#),
         ] {
             assert_eq!(ended.as_deref(), Ok(""));
         }

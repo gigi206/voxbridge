@@ -118,6 +118,9 @@ pub struct Auto {
     declined: HashSet<SegmentKey>,
     /// Segments refusés deux fois de suite : plus jamais envoyés.
     left_out: HashSet<SegmentKey>,
+    /// Segments d'avant le démarrage ([`Auto::seen`]) qu'aucune demande
+    /// réussie n'a portés : l'un d'eux peut être ce que le modèle refuse.
+    unproven: HashSet<SegmentKey>,
     given: Vec<Card>,
     /// Tri actif : une réplique écartée ne déclenche jamais de demande, elle
     /// part avec la suivante gardée.
@@ -181,6 +184,7 @@ impl Auto {
     /// l'autre) : vues, jamais réexaminées ; seules les suivantes comptent.
     pub fn seen(&mut self, t: &Transcript) {
         for r in replies_with(t, false, &self.left_out) {
+            self.unproven.extend(&r.segments);
             self.analysed.extend(r.segments);
         }
     }
@@ -319,6 +323,9 @@ impl Auto {
         self.failures = 0;
         self.declined.clear();
         self.analysed.extend(req.segments.iter().copied());
+        for key in req.sent.iter().flat_map(|r| &r.segments) {
+            self.unproven.remove(key);
+        }
         let mut kept = Vec::new();
         for raw in cards {
             let Some(kind) = CardKind::parse(raw.kind.trim()) else {
@@ -366,14 +373,25 @@ impl Auto {
     /// Demande refusée à `now` par le modèle, pour ce qu'elle dit : refaite
     /// une fois comme un échec ; ce qu'il refuse encore ne part plus, même en
     /// contexte (sinon, plus aucune fiche tant que la réplique est envoyée).
+    /// D'abord le contexte d'avant le démarrage, s'il y en a.
     pub fn declined(&mut self, req: &CardsRequest, now: f64) {
         self.failed(now);
-        let (again, first) = req
+        let (again, first): (HashSet<_>, HashSet<_>) = req
             .segments
             .iter()
             .partition(|&k| self.declined.contains(k));
-        self.declined = first;
-        self.left_out.extend::<HashSet<_>>(again);
+        let sent = req.sent.iter().flat_map(|r| &r.segments);
+        let doubtful: HashSet<_> = sent
+            .filter(|k| self.unproven.contains(k))
+            .copied()
+            .collect();
+        if again.is_empty() || doubtful.is_empty() {
+            self.declined = first;
+            self.left_out.extend(again);
+        } else {
+            self.declined.extend(first);
+            self.left_out.extend(doubtful);
+        }
         self.written = None;
     }
 }
@@ -763,6 +781,33 @@ mod tests {
         assert!(req.prompt.contains("Bonjour.") && req.prompt.contains("Ah bon ?"));
         auto.succeeded(&req, Vec::new());
         assert!(auto.next(&t, 200.0).is_none());
+    }
+
+    /// Assistant relancé : ce que le modèle refuse est dans le contexte, pas
+    /// dans les nouvelles répliques.
+    #[test]
+    fn a_declined_context_does_not_cost_the_new_replies() {
+        let mut t = Transcript::default();
+        let mut auto = Auto::new();
+        t.apply(Voice::Them, &fin(0, "Phrase refusée.", 0.0, 1.0), 1.5);
+        auto.seen(&t);
+        t.apply(Voice::Me, &fin(0, "Une question ?", 2.0, 3.0), 3.5);
+        for at in [4.0, 10.0] {
+            let req = auto.next(&t, at).expect("demande");
+            assert!(req.prompt.contains("Phrase refusée."));
+            auto.declined(&req, at + 0.5);
+        }
+        let req = auto.next(&t, 30.0).expect("sans le contexte");
+        assert!(!req.prompt.contains("Phrase refusée.") && req.prompt.contains("Une question ?"));
+        auto.succeeded(&req, Vec::new());
+        t.apply(Voice::Me, &fin(1, "La suite.", 40.0, 41.0), 41.5);
+        let req = auto.next(&t, 42.0).expect("la suite");
+        assert!(req.prompt.contains("Une question ?") && !req.prompt.contains("Phrase refusée."));
+        // Refusée sans lui aussi : c'est elle.
+        auto.declined(&req, 42.5);
+        let req = auto.next(&t, 60.0).expect("nouvel essai");
+        auto.declined(&req, 60.5);
+        assert!(auto.next(&t, 300.0).is_none());
     }
 
     /// Une réplique déjà analysée et gardée par le tri ne fait pas partir la
