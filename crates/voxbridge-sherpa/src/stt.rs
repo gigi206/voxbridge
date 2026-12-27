@@ -1336,15 +1336,16 @@ mod tests {
     }
 
     /// Une dictée d'un seul appui, pause comprise : tout son texte, dans
-    /// l'ordre ; un silence n'en donne aucun.
+    /// l'ordre. Un appui sans parole, que Cohere reçoit en entier, n'en donne
+    /// aucun.
     #[test]
     #[ignore = "modèles Cohere et Silero, voix siwis"]
     fn a_local_dictation_gives_its_whole_text() {
         needs(&[AsrModel::Cohere, AsrModel::Silero]);
+        let [first, second] = spoken();
         let worker = cohere(AsrModel::Cohere, asr::COHERE.0, asr::cohere_threads());
         let vad = || vad(DICTATION_SILENCE, DICTATION_MAX_SPEECH);
-        let [first, second] = spoken();
-        let mut dictation = CohereDictation::new(worker, vad(), "fr");
+        let mut dictation = CohereDictation::new(worker.clone(), vad(), "fr");
         for block in [first, vec![0.0; RATE], second].concat().chunks(RATE / 10) {
             dictation.push(block);
         }
@@ -1352,5 +1353,19 @@ mod tests {
         let text = dictation.finish().unwrap();
         let sentences: Vec<String> = text.split('.').map(plain).collect();
         assert_eq!(sentences, [SENTENCES[0], SENTENCES[1], ""], "{text}");
+
+        // Une pièce calme : −46 dBFS, plus que ce que la dictée écarte.
+        let mut seed = 1_u32;
+        let noise = std::iter::repeat_with(|| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed as f32 / u32::MAX as f32 - 0.5) * 0.017
+        });
+        let noise: Vec<f32> = noise.take(2 * RATE).collect();
+        for quiet in [vec![0.0; 2 * RATE], noise] {
+            let mut dictation = CohereDictation::new(worker.clone(), vad(), "fr");
+            quiet.chunks(RATE / 10).for_each(|b| dictation.push(b));
+            assert!(dictation.jobs.is_empty(), "de la parole entendue");
+            assert_eq!(dictation.finish().as_deref(), Ok(""));
+        }
     }
 }
