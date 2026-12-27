@@ -247,10 +247,7 @@ pub(crate) fn run_with(
     let settings_voices = settings.voices.clone();
     let stop = monitor::stop_flag()?;
     let pw = Arc::new(Mutex::new(PwThread::spawn()?));
-    // Trousseau verrouillé, la lire demande un mot de passe.
-    let key = (settings.engine == SubtitleEngine::Gemini)
-        .then(secrets::gemini_key_or_say)
-        .flatten();
+    let key = secrets::gemini_key_or_say(settings.engine == SubtitleEngine::Gemini);
     let (tx, rx) = mpsc::channel();
     // Séance de la commande, le temps de son exécution.
     let seance = Seance::default().access();

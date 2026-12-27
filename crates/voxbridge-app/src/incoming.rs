@@ -69,10 +69,7 @@ pub fn run(args: IncomingArgs) -> Result<()> {
         TtsArg::Siwis => LocalVoice::Siwis,
     };
 
-    // Trousseau verrouillé, la lire demande un mot de passe.
-    let api_key = (engine == EngineKind::Gemini)
-        .then(secrets::gemini_key_or_say)
-        .flatten();
+    let api_key = secrets::gemini_key_or_say(engine == EngineKind::Gemini);
     monitor::check_config(
         &cfg,
         &ValidationContext {

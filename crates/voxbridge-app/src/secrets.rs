@@ -156,7 +156,12 @@ pub fn gemini_key() -> KeyRead {
 
 /// [`gemini_key`] pour une commande qui a peut-être un relais : pourquoi le
 /// trousseau ne se lit pas est dit au terminal, puis elle continue sans clé.
-pub fn gemini_key_or_say() -> Option<String> {
+/// `wanted` : un de ses moteurs est en ligne ; sinon le trousseau n'est pas lu
+/// (verrouillé, il demande un mot de passe).
+pub fn gemini_key_or_say(wanted: bool) -> Option<String> {
+    if !wanted {
+        return None;
+    }
     gemini_key().unwrap_or_else(|why| {
         eprintln!("voxbridge : {why}");
         None

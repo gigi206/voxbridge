@@ -44,7 +44,7 @@ pub fn run(args: OutgoingArgs) -> Result<()> {
     cfg.hibiki.cfg_alpha = args.cfg;
     cfg.hibiki.weights = args.weights.into();
 
-    let api_key = secrets::gemini_key_or_say();
+    let api_key = secrets::gemini_key_or_say(kind == EngineKind::Gemini);
     monitor::check_config(
         &cfg,
         &ValidationContext {

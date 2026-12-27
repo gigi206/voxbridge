@@ -148,16 +148,11 @@ pub fn run(args: DictateArgs) -> Result<()> {
     }
     let hands_free = cfg.dictation.trigger == DictationTrigger::HandsFree;
     let pw = Arc::new(Mutex::new(PwThread::spawn()?));
-    let key = secrets::gemini_key_or_say();
+    let settings = DictationSettings::new(&cfg, &chain);
+    let key = secrets::gemini_key_or_say(settings.uses_gemini());
     let (tx, rx) = mpsc::channel();
     let t0 = Instant::now();
-    let dictation = Arc::new(Dictation::spawn(
-        pw,
-        DictationSettings::new(&cfg, &chain),
-        key,
-        tx,
-        Arc::new(|| {}),
-    ));
+    let dictation = Arc::new(Dictation::spawn(pw, settings, key, tx, Arc::new(|| {})));
     let portal = (args.taper || args.raccourci).then(|| {
         let (ptx, prx) = mpsc::channel();
         let portal = Arc::new(Portal::spawn(args.raccourci, ptx, Arc::new(|| {})));
