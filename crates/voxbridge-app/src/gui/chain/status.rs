@@ -126,12 +126,14 @@ pub(in crate::gui) fn fetch_row(ui: &mut Ui, model: LocalModel, fetch: &Fetch, i
                 let width = (ui.available_width() - 12.0).clamp(40.0, 160.0);
                 kit::progress_bar(ui, *fraction, width);
             }
-            Fetch::Absent { size, blocked, .. } => {
-                let (text, color) = match (blocked, size) {
-                    (Some(why), _) => (why.clone(), p.warn),
-                    (None, Some(s)) => (i18n::size(*s), p.sub),
-                    (None, None) => (String::new(), p.sub),
-                };
+            Fetch::Absent {
+                size,
+                blocked,
+                busy,
+                ..
+            } => {
+                let text = absent_text(*size, blocked.as_deref(), *busy);
+                let color = if blocked.is_some() { p.warn } else { p.sub };
                 ui.label(RichText::new(text).font(regular(12.8)).color(color));
             }
         });
@@ -141,6 +143,15 @@ pub(in crate::gui) fn fetch_row(ui: &mut Ui, model: LocalModel, fetch: &Fetch, i
             ui.add_space(indent);
             ui.add(egui::Label::new(RichText::new(e).font(regular(12.5)).color(p.live)).wrap());
         });
+    }
+}
+
+/// Ce qui empêche ou retarde un téléchargement, sinon sa taille.
+fn absent_text(size: Option<u64>, blocked: Option<&str>, busy: bool) -> String {
+    match (blocked, busy) {
+        (Some(why), _) => why.to_owned(),
+        (None, true) => tr!("models_page.another_download_of_this_language_is").to_owned(),
+        (None, false) => size.map_or_else(String::new, i18n::size),
     }
 }
 
@@ -566,6 +577,19 @@ mod tests {
     use voxbridge_core::config::Side;
 
     use super::*;
+
+    /// « Tout télécharger » grisé : la ligne dit ce qu'on attend.
+    #[test]
+    fn a_row_says_what_holds_its_download() {
+        let wait = tr!("models_page.another_download_of_this_language_is");
+        assert_eq!(absent_text(Some(1_000_000), None, true), wait);
+        assert_eq!(
+            absent_text(Some(1_000_000), None, false),
+            i18n::size(1_000_000)
+        );
+        assert_eq!(absent_text(Some(1), Some("carte"), true), "carte");
+        assert_eq!(absent_text(None, None, false), "");
+    }
 
     #[test]
     fn each_recommended_model_says_what_uses_it() {

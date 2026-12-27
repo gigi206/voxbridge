@@ -375,19 +375,12 @@ impl VoxApp {
     }
 
     /// Conversation : modèles des sous-titres qui manquent sans bloquer
-    /// (relais derrière Gemini, découpage de Silero, traduction du relais).
+    /// (relais derrière Gemini, découpage de Silero, traduction du relais), et
+    /// serviraient ici.
     fn optional_models(&mut self, missing: &[LocalModel]) -> Vec<LocalModel> {
-        let mut out: Vec<LocalModel> = Vec::new();
-        for part in voxbridge_core::usages::subtitles_parts(&self.cfg.subtitles) {
-            for model in LocalModel::of_part(part) {
-                if !out.contains(&model)
-                    && !missing.contains(&model)
-                    && !self.local_model_present(model)
-                {
-                    out.push(model);
-                }
-            }
-        }
+        let parts = voxbridge_core::usages::useful_subtitles_parts(&self.cfg.subtitles);
+        let mut out = self.absent_models(parts);
+        out.retain(|model| !missing.contains(model) && model.unusable().is_none());
         out
     }
 

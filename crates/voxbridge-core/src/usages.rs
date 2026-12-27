@@ -9,10 +9,11 @@ use crate::catalog::{
 };
 use crate::config::{
     AnalysisConfig, AnalysisEngine, AppConfig, DecisionEndpoint, DictationTrigger, EndpointError,
-    EngineKind, HibikiWeights, LocalVoice, ServiceConfig, Side, SpeakerEngine, SubtitleEngine,
-    SubtitlesConfig, TextEndpoint, TriageConfig,
+    EngineKind, HibikiWeights, LocalAsr, LocalVoice, ServiceConfig, Side, SpeakerEngine,
+    SubtitleEngine, SubtitlesConfig, TextEndpoint, TriageConfig,
 };
 use crate::i18n::tr;
+use crate::local_translation::target_name;
 use crate::workflow::{Kind, Workflow};
 
 /// Noms des usages de l'assistant : texte (un seul modèle, ou un par mode)
@@ -603,6 +604,23 @@ pub fn subtitles_parts(s: &SubtitlesConfig) -> Vec<LocalPart> {
     union(&parts)
 }
 
+/// Ceux qui y serviraient vraiment : ni Cohere ni Nemotron n'entendent toutes
+/// les langues, ni Hy-MT3 ne traduit vers toutes.
+pub fn useful_subtitles_parts(s: &SubtitlesConfig) -> Vec<LocalPart> {
+    let hears = |asr: LocalAsr| {
+        let app = s.app.is_some() && asr.language(&s.app_language).is_some();
+        app || s.mic_enabled && asr.language(&s.mic_language).is_some()
+    };
+    let mut parts = subtitles_parts(s);
+    parts.retain(|part| match part {
+        LocalPart::Cohere | LocalPart::CohereNano => hears(LocalAsr::Cohere),
+        LocalPart::Nemotron => hears(LocalAsr::Nemotron),
+        LocalPart::HyMt3 => target_name(&s.translate_language).is_some(),
+        _ => true,
+    });
+    parts
+}
+
 /// Distinction des interlocuteurs.
 fn speakers(s: &SubtitlesConfig) -> Engine {
     let (name, engine) = match s.speaker_engine {
@@ -894,11 +912,9 @@ pub fn online_among(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::catalog::GeminiFamily;
-    use crate::config::LocalAsr;
     use crate::config::{
-        AssistantConfig, DEFAULT_TRANSCRIBE_MODEL, DictationConfig, DictationEngine, ReaderEngine,
-        TriageProtocol,
+        AssistantConfig, DEFAULT_TRANSCRIBE_MODEL, DictationConfig, DictationEngine, Lang,
+        ReaderEngine, TriageProtocol,
     };
 
     /// Ce qu'envoie un travail lancé s'ajoute à ce qu'enverraient les choix.
@@ -1015,6 +1031,33 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Un modèle qui n'entendrait aucune des langues parlées, ou ne traduirait
+    /// pas vers celle voulue, ne se conseille pas.
+    #[test]
+    fn only_models_that_know_the_languages_are_useful() {
+        let mut s = SubtitlesConfig {
+            app: Some("Firefox".into()),
+            mic_enabled: false,
+            app_language: Lang::new("auto"),
+            translate: true,
+            translate_language: Lang::new("kk"),
+            ..SubtitlesConfig::default()
+        };
+        let has = |s: &SubtitlesConfig, part| useful_subtitles_parts(s).contains(&part);
+        assert!(subtitles_parts(&s).contains(&LocalPart::Cohere));
+        assert!(has(&s, LocalPart::Nemotron) && has(&s, LocalPart::Silero));
+        assert!(!has(&s, LocalPart::Cohere) && !has(&s, LocalPart::CohereNano));
+        assert!(!has(&s, LocalPart::HyMt3));
+        // Le micro parle français : Cohere sert à cette voie.
+        s.mic_enabled = true;
+        s.mic_language = Lang::new("fr-FR");
+        s.translate_language = Lang::new("fr");
+        assert!(has(&s, LocalPart::Cohere) && has(&s, LocalPart::HyMt3));
+        // Langue d'une voie fermée : elle ne compte pas.
+        s.mic_enabled = false;
+        assert!(!has(&s, LocalPart::Cohere));
     }
 
     #[test]
