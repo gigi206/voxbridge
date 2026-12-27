@@ -97,7 +97,18 @@ fn table(language: Language) -> Table {
                 (r"\b[iI]\.~e\.", "that is"),
                 (r"\bvs\b\.?", "versus"),
             ],
-            anywhere: &[(r"(\d~)min\.", "${1}min")],
+            anywhere: &[
+                (r"(\d~)min\.", "${1}min"),
+                // Devant un jour ou une année ; « Mar. » est aussi un nom.
+                (r"\bJan\.~(\d)", "January ${1}"),
+                (r"\bFeb\.~(\d)", "February ${1}"),
+                (r"\bApr\.~(\d)", "April ${1}"),
+                (r"\bAug\.~(\d)", "August ${1}"),
+                (r"\bSept?\.~(\d)", "September ${1}"),
+                (r"\bOct\.~(\d)", "October ${1}"),
+                (r"\bNov\.~(\d)", "November ${1}"),
+                (r"\bDec\.~(\d)", "December ${1}"),
+            ],
             either: &[(r"\b[aA]pprox\.", "approximately")],
         },
         Language::German => Table {

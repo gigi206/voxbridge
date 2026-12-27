@@ -613,6 +613,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         }),
         // Versions : « 1.100.1 » ; puis décimale à l'anglaise.
         rule(r"\b\d+(?:\.\d+)+\b", |c| version(&c[0])),
+        rule(rules::SERIES, rules::series),
         // Intervalles, avant que les heures, unités et monnaies n'écrivent
         // le second nombre en mots (« 10-20 km »).
         rule(r"(\d)~[-–](\d)", |c| format!("{} à {}", &c[1], &c[2])),

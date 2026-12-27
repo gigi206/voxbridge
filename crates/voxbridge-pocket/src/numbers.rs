@@ -399,6 +399,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         rule(r"(^|[\s(])[-−–]([€$£¥]?\d)", |t, c| {
             format!("{}{} {}", &c[1], t.minus, &c[2])
         }),
+        rule(rules::SERIES, |_, c| rules::series(c)),
         // Intervalles, avant que les heures et les milliers n'écrivent un des
         // nombres en mots (« 7:30-9:30 », « 1.500-2.000 »).
         rule(r"(\d)~[-–]~(\d)", |t, c| {

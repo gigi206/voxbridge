@@ -219,12 +219,12 @@ pub(super) static ENGLISH: Tongue = Tongue {
     ],
 };
 
-/// « +1 415 555 0132 », « (415) 555-0132 », « 1-800-555-0199 », « 555-0132 » ;
-/// le code postal « 02111-1307 » se lit pareil.
+/// « +1 415 555 0132 », « (415) 555-0132 », « 1 800 555 0199 »,
+/// « 555-0132 » ; le code postal « 02111-1307 » se lit pareil.
 static PHONES: LazyLock<[Regex; 4]> = LazyLock::new(|| {
     [
         r"\+\d[\d() .-]{6,}\d",
-        r"(?:\b\d{1,2}[-. ])?(?:\(\d{3}\)~|\b\d{3}[-.])\d{3}[-.]\d{4}\b",
+        r"(?:\b\d{1,2}[-. ])?(?:\(\d{3}\)~|\b\d{3}[-. ])\d{3}[-. ]\d{4}\b",
         r"\b\d{3}-\d{4}\b",
         r"\b\d{5}-\d{4}\b",
     ]
@@ -249,6 +249,14 @@ fn phone(c: &Captures, _: &str) -> String {
         .collect();
     said.join(", ")
 }
+
+/// « 0800 123 4567 », « 01632 960983 » ; pas la fin de « 1 000 000 ».
+static NATIONAL: LazyLock<Regex> =
+    LazyLock::new(|| rules::pattern(r"(\d )?\b0\d{2,4}(?: \d{3,6}){1,2}\b", ""));
+
+/// « our 1-800 number ».
+static TOLL_FREE: LazyLock<Regex> =
+    LazyLock::new(|| rules::pattern(r"\b1-(8\d\d)( (?:number|line|hotline)s?\b)", ""));
 
 /// « call 911 », « a 911 operator » ; seul, « 911 » est aussi un nombre.
 static EMERGENCY: LazyLock<Regex> = LazyLock::new(|| {
@@ -347,7 +355,8 @@ static RATIO: LazyLock<Regex> =
 
 fn ratio(c: &Captures, _: &str) -> String {
     match c.get(1) {
-        Some(book) => format!("{}{} {}", book.as_str(), &c[2], &c[3]),
+        // Une virgule : « Psalm 119 105 » serait un millier.
+        Some(book) => format!("{}{}, {}", book.as_str(), &c[2], &c[3]),
         None => format!("{} to {}", &c[2], &c[3]),
     }
 }
@@ -357,13 +366,19 @@ static ORDINALS: LazyLock<Regex> =
     LazyLock::new(|| rules::pattern(r"\b(\d{1,3}(?:,\d{3}){1,4}|\d{1,15})(?:st|nd|rd|th)\b", ""));
 
 /// « 10s », « 0.5s », des secondes : les pluriels sont des décennies (« in her
-/// 20s and 30s ») ; « two 747s », « 0s and 1s » comptent autre chose.
-static SECONDS: LazyLock<Regex> =
-    LazyLock::new(|| rules::pattern(r#"(^|[\s(`"“])(\d{1,2}\.\d+|\d{1,3})s\b"#, ""));
+/// 20s and 30s ») ou des siècles (« the late 800s ») ; « two 747s », « 0s and
+/// 1s », « iPhone 5s » comptent autre chose.
+static SECONDS: LazyLock<Regex> = LazyLock::new(|| {
+    rules::pattern(
+        r#"(^|\b(?:[iI]n the|[eE]arly|[lL]ate|iPhone) |[\s(`"“])(\d{1,2}\.\d+|\d{1,3})s\b"#,
+        "",
+    )
+});
 
 /// L'espace que [`LETTERS`] attend devant l'unité.
 fn seconds(c: &Captures, after: &str) -> String {
     let counts = match c[2].parse::<u16>() {
+        Ok(n) if c[1].starts_with(char::is_alphabetic) && (n < 10 || n % 100 == 0) => false,
         Ok(10 | 100) => first_word(after) != "of",
         Ok(n) => (2..100).contains(&n) && !(n >= 20 && n % 10 == 0) || n > 100 && n % 10 == 0,
         Err(_) => true,
@@ -404,18 +419,29 @@ static VERSIONS: LazyLock<Regex> =
 static ON_A_DAY: LazyLock<Regex> =
     LazyLock::new(|| rules::pattern(r"\b([oO]n )(\d{1,2})/(\d{1,2})\b", ""));
 
-/// Ce qui suit une fraction (« on 3/4 of the land », « on 1/2 inch pipes »).
-const AFTER_A_PART: [&str; 8] = [
-    "of", "acre", "cup", "hour", "inch", "mile", "pound", "teaspoon",
-];
+/// Ce qui suit une fraction (« on 3/4 of the land », « on 1/2 inch pipes »,
+/// « a 3/8-inch bolt »).
+fn after_a_part(after: &str) -> bool {
+    const MEASURES: [&str; 9] = [
+        "of",
+        "acre",
+        "cup",
+        "hour",
+        "inch",
+        "mile",
+        "pound",
+        "tablespoon",
+        "teaspoon",
+    ];
+    let next = first_word(after.strip_prefix('-').unwrap_or(after));
+    ["", "s", "es"].iter().any(|plural| {
+        next.strip_suffix(plural)
+            .is_some_and(|word| MEASURES.contains(&word))
+    })
+}
 
 fn on_a_day(c: &Captures, after: &str) -> String {
-    let next = first_word(after);
-    let measure = ["", "s", "es"].iter().any(|plural| {
-        next.strip_suffix(plural)
-            .is_some_and(|word| AFTER_A_PART.contains(&word))
-    });
-    let part = measure && rules::fraction(&c[2], &c[3]).is_some();
+    let part = after_a_part(after) && rules::fraction(&c[2], &c[3]).is_some();
     if part || after.starts_with('/') {
         c[0].to_owned()
     } else {
@@ -425,7 +451,16 @@ fn on_a_day(c: &Captures, after: &str) -> String {
 
 /// « 3/5 of » : « three fifths of » ; les autres fractions ont leur signe.
 static PARTS: LazyLock<Regex> =
-    LazyLock::new(|| rules::pattern(r"(^|[^\d/\p{L}])([1-9])/([5-9]|10) of\b", ""));
+    LazyLock::new(|| rules::pattern(r"(^|[^\d/\p{L}])([1-9])/([5-9]|10)\b", ""));
+
+fn part(c: &Captures, after: &str) -> String {
+    let part = after_a_part(after).then(|| part_of_a_whole(&ENGLISH, &c[2], &c[3], ""));
+    part.flatten()
+        .map_or_else(|| c[0].to_owned(), |part| format!("{}{part}", &c[1]))
+}
+
+/// « 4.5/5 », une note ; « 8/10 » est aussi une date.
+static SCORE: LazyLock<Regex> = LazyLock::new(|| rules::pattern(r"\b(\d\.\d)/(5|10)\b", ""));
 
 /// « 9.58 s », « 5 l » : l'espace distingue l'unité de « the 90s ». L'article
 /// d'abord, s'il y en a un : lui aussi change les unités qu'[`UNITS`] lit.
@@ -484,23 +519,28 @@ fn letter_unit(c: &Captures, after: &str) -> String {
     format!("{article}{number} {name}{plural}")
 }
 
-/// Montant : le nombre, puis son échelle, écrite (« million ») ou abrégée
-/// (« bn »).
-const AMOUNT: &str =
-    r"(\d[\d,.]*\d|\d)(?:(?:~|-)(thousand|million|billion|trillion)\b|([kKmMB]|bn|tn)\b)?";
+/// L'échelle abrégée d'un montant (« $5bn », « $28T »).
+const SCALE: &str = "[kKmMbBT]|[mbt]n";
+
+/// Montant : le nombre, puis son échelle, écrite (« million ») ou abrégée.
+static AMOUNT: LazyLock<String> = LazyLock::new(|| {
+    format!(r"(\d[\d,.]*\d|\d)(?:(?:~|-)(thousand|million|billion|trillion)\b|({SCALE})\b)?")
+});
 
 /// Signe devant le montant, puis signe derrière.
 static MONEY: LazyLock<[Regex; 2]> = LazyLock::new(|| {
+    let amount = &*AMOUNT;
     [
         // Un chiffre avant le signe (« 5€50 ») : la seconde le prend.
-        format!(r"(\d~)?(?:\b([aA]n?|[tT]his) )?({SIGN})(~){AMOUNT}"),
-        format!(r"{AMOUNT}~({SIGN})(\d|\p{{L}})?"),
+        format!(r"(\d~)?(?:\b([aA]n?|[tT]his) )?({SIGN})(~){amount}(\p{{L}})?"),
+        format!(r"{amount}~({SIGN})(\d|\p{{L}})?"),
     ]
     .map(|p| rules::pattern(&p, ""))
 });
 
 /// Ce qui se dit autour d'un montant, avant que sa monnaie ne passe derrière.
 static AROUND_MONEY: LazyLock<[(Regex, &str); 5]> = LazyLock::new(|| {
+    let amount = &*AMOUNT;
     [
         // « A$5 », « HK$5 ».
         (r"\b(A|AU|C|CA|HK|NZ|S)\$~(\d)".to_owned(), "${1} $$${2}"),
@@ -509,12 +549,9 @@ static AROUND_MONEY: LazyLock<[(Regex, &str); 5]> = LazyLock::new(|| {
             format!(r"({SIGN})~(\d[\d,.]*)~[-–]~(\d)"),
             "${2} to ${1}${3}",
         ),
-        (
-            format!(r"(\d(?:[kKmMB]|bn|tn)?)~[-–]~({SIGN})"),
-            "${1} to ${2}",
-        ),
+        (format!(r"(\d(?:{SCALE})?)~[-–]~({SIGN})"), "${1} to ${2}"),
         // « $30/month », « £5bn/year », « 30 €/h ».
-        (format!(r"((?:{SIGN})~{AMOUNT})/(\p{{L}})"), "${1} per ${5}"),
+        (format!(r"((?:{SIGN})~{amount})/(\p{{L}})"), "${1} per ${5}"),
         (format!(r"(\d~(?:{SIGN}))/(\p{{L}})"), "${1} per ${2}"),
     ]
     .map(|(p, said)| (rules::pattern(&p, ""), said))
@@ -528,9 +565,9 @@ fn money(number: &str, scale: Option<&str>, sign: &str, single: bool) -> String 
     let named = |count: &str| if single || count == "1" { one } else { many };
     let scale = scale.map(|scale| match scale {
         "k" | "K" => "thousand",
-        "m" | "M" => "million",
-        "B" | "bn" => "billion",
-        "tn" => "trillion",
+        "m" | "M" | "mn" => "million",
+        "b" | "B" | "bn" => "billion",
+        "T" | "tn" => "trillion",
         written => written,
     });
     if let Some(scale) = scale {
@@ -577,8 +614,9 @@ fn amounts(text: &str) -> String {
         let said = money(&c[5], scale(c, 6).as_deref(), &c[3], single);
         let article = article.map_or_else(String::new, |a| format!("{a} "));
         // Un signe muet : « 5 100 dollar bills » serait un millier.
-        let apart = if next { "\u{2060}" } else { "" };
-        format!("{digit}{apart}{article}{said}")
+        let mute = if next { "\u{2060}" } else { "" };
+        let stuck = rules::apart(c.get(8));
+        format!("{digit}{mute}{article}{said}{stuck}")
     });
     replace(behind, &s, |c, _| {
         money(&c[1], scale(c, 2).as_deref(), &c[4], false) + &apart(c.get(5))
@@ -639,6 +677,11 @@ pub(super) fn prepared(text: &str) -> String {
     for re in &*PHONES {
         s = replace(re, &s, phone);
     }
+    s = replace(&NATIONAL, &s, |c, after| match c.get(1) {
+        Some(_) => c[0].to_owned(),
+        None => phone(c, after),
+    });
+    s = TOLL_FREE.replace_all(&s, "one ${1}${2}").into_owned();
     s = replace(&NAMES, &s, |c, after| match after.starts_with('-') {
         true => c[0].to_owned(),
         false => format!("{} {}", &c[1], &c[2]),
@@ -658,11 +701,9 @@ pub(super) fn prepared(text: &str) -> String {
             .trim_start()
             .to_owned()
     });
+    s = SCORE.replace_all(&s, "${1} out of ${2}").into_owned();
+    s = replace(&PARTS, &s, part);
     s = replace(&ON_A_DAY, &s, on_a_day);
-    s = replace(&PARTS, &s, |c, _| {
-        part_of_a_whole(&ENGLISH, &c[2], &c[3], "")
-            .map_or_else(|| c[0].to_owned(), |part| format!("{}{part} of", &c[1]))
-    });
     s = replace(&DAYS, &s, day_of_a_month);
     s = replace(&CLOCK, &s, clock);
     s = replace(&HALF_DAY, &s, half_day);
@@ -745,6 +786,11 @@ mod tests {
             ),
             ("$1.00, $1.01", "one dollar, one dollar and one cent"),
             ("$0.99", "ninety-nine cents"),
+            (
+                "hit $28T, a $10mn deal, $1.2b",
+                "hit twenty-eight trillion dollars, a ten million dollar deal, one point two billion dollars",
+            ),
+            ("$5USD", "five dollars USD"),
             ("£12.50", "twelve pounds and fifty pence"),
             ("5€50, 5€ 10€", "five euros fifty, five euros ten euros"),
             (
@@ -798,7 +844,7 @@ mod tests {
                 "9am-5pm, 9:30–5:30",
                 "nine a.m. to five p.m., nine thirty to five thirty",
             ),
-            ("won 3:1, John 3:5", "won three to one, John three five"),
+            ("won 3:1, John 3:5", "won three to one, John three, five"),
         ]);
     }
 
@@ -811,6 +857,20 @@ mod tests {
         all_said(&[
             ("+1 415 555 0132", &format!("one, {said}")),
             ("555-0132", "five five five, zero one three two"),
+            ("415 555 0132", said),
+            (
+                "1 800 555 0199",
+                "one, eight zero zero, five five five, zero one nine nine",
+            ),
+            (
+                "0800 123 4567",
+                "zero eight zero zero, one two three, four five six seven",
+            ),
+            (
+                "01632 960983",
+                "zero one six three two, nine six zero nine eight three",
+            ),
+            ("our 1-800 number", "our one eight hundred number"),
             (
                 "MA 02111-1307",
                 "MA zero two one one one, one three zero seven",
@@ -837,8 +897,8 @@ mod tests {
             ("1,2,3", "one, two, three"),
             ("1,000us", "one thousand us"),
             (
-                "10 000 people, 1\u{a0}000\u{202f}000, $10 000",
-                "ten thousand people, one million, ten thousand dollars",
+                "10 000 people, 1\u{a0}000\u{202f}000, 1 000 000, $10 000",
+                "ten thousand people, one million, one million, ten thousand dollars",
             ),
             (
                 "10,000 files, 5,000,000 bytes, 0.002",
@@ -871,6 +931,14 @@ mod tests {
                 "a ten second delay, zero point five seconds",
             ),
             (
+                "in the 800s, highs in the 100s, the late 900s",
+                "in the eight hundreds, highs in the one hundreds, the late nine hundreds",
+            ),
+            (
+                "iPhone 5s, a 300s timeout, early 20s",
+                "iPhone five s, a three hundred second timeout, early twenties",
+            ),
+            (
                 "10s of files, 1000s of files",
                 "tens of files, thousands of files",
             ),
@@ -879,6 +947,14 @@ mod tests {
                 "from ten to twenty, twenty twenty to twenty twenty-one",
             ),
             ("2½ hours, 1/2 cup", "two and a half hours, one half cup"),
+            (
+                "a 3/8 inch pipe, on 3/8-inch bolts, 1/8 teaspoon",
+                "a three eighths inch pipe, on three eighths-inch bolts, one eighth teaspoon",
+            ),
+            (
+                "rated 4.5/5, 24/7",
+                "rated four point five out of five, twenty-four/seven",
+            ),
             (
                 "5+ years, 2+2=4",
                 "five plus years, two plus two equals four",

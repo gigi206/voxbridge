@@ -525,3 +525,8 @@ fr|Chapitres I à IV. Phase I à IV. Tome I, II et IV. Partie III et IV. Type I 
 en|He paid with 5 $100 bills and won 10 $500 prizes. → He paid with five one hundred dollar bills and won ten five hundred dollar prizes.
 en|The concert is 7:30-9 pm, not 9am–5pm. → The concert is seven thirty to nine p.m., not nine a.m. to five p.m.
 de|Geöffnet 15:30-17:00 Uhr, 1.500-2.000 Menschen, 1.000-2.000 €. → Geöffnet fünfzehn Uhr dreißig bis siebzehn Uhr, eintausendfünfhundert bis zweitausend Menschen, eintausend bis zweitausend Euro.
+en|Psalm 119:105 and Exodus 20:3. → Psalm one hundred nineteen, one hundred five and Exodus twenty, three.
+en|They play a 4-3-3, dial 9-1-1, a 10-20 range. → They play a four, three, three, dial nine, one, one, a ten to twenty range.
+fr|Le PSG joue en 4-3-3, du 10-20. → Le pé-esse-gé joue en quatre, trois, trois, du dix à vingt.
+en|On Jan. 6, 2021, it rained. We met Jan. Then it ended 6 Sept. 2020. → On January sixth, twenty twenty-one, it rained. We met Jan. Then it ended six September twenty twenty.
+en|Rated 4.5/5 stars, open 24/7. → Rated four point five out of five stars, open twenty-four seven.

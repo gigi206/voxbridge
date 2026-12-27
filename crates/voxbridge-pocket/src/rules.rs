@@ -62,6 +62,15 @@ pub(crate) fn day_month<'a>(day: &str, month: &str, months: &[&'a str]) -> Optio
 /// toutes langues confondues ; pas « de cada año », qui suit une date.
 pub(crate) const OF_THE: &str = r" (?:d(?:es|u|er|el|e (?:la|los|las|sus?|leurs?|ses|nos))\b|de l['’]|dell(?:[aoe]\b|['’])|dei\b|degli\b|do\b|d[oa]s \p{L}|da\b|aller\b|vom\b|von den\b|van (?:de|het|alle|onze?)\b)";
 
+/// « 4-3-3 », « 9-1-1 » : trois nombres courts ou plus, pas un intervalle.
+pub(crate) const SERIES: &str = r"(?:^|[^\d–-])\d{1,3}(?:[-–]\d{1,4}){2,}";
+
+/// La suite que [`SERIES`] a trouvée, nombre à nombre ; une virgule, pour ne
+/// pas former un millier.
+pub(crate) fn series(c: &Captures) -> String {
+    c[0].replace(['-', '–'], ", ")
+}
+
 /// « 1/2 », « 2/3 »… : la fraction en un seul signe.
 pub(crate) fn fraction(part: &str, whole: &str) -> Option<char> {
     Some(match (part, whole) {
