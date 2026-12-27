@@ -190,12 +190,10 @@ impl DictationSettings {
     }
 
     /// Passer à `next` recharge le moteur d'écoute (le relais qui le
-    /// remplace sans clé compris).
+    /// remplace sans clé compris). La langue et la mise en forme n'en sont
+    /// pas : chaque appui les lui donne.
     pub fn reloads(&self, next: &Self) -> bool {
-        self.listen != next.listen
-            || self.relays != next.relays
-            || self.language != next.language
-            || self.smart != next.smart
+        self.listen != next.listen || self.relays != next.relays
     }
 }
 
@@ -1015,7 +1013,7 @@ impl Worker {
                 // Échec déjà connu (connexion refusée pendant l'appui) : rien à attendre.
                 let gemini = match l.gemini_failed.take() {
                     Some(e) => Err(e),
-                    None => wait_gemini(rx),
+                    None => wait_gemini(rx, |n| self.send(DictationEvent::Notice(n))),
                 };
                 match gemini {
                     Ok(text) => Ok((Ok(text), "Gemini".to_owned())),
@@ -1177,14 +1175,16 @@ fn late_opening(lost: bool) -> &'static str {
     }
 }
 
-/// Texte (ou échec) de l'énoncé que Gemini termine.
-fn wait_gemini(rx: &mpsc::Receiver<SttEvent>) -> Result<String, String> {
+/// Texte (ou échec) de l'énoncé que Gemini termine ; ce qu'il dit avant passe
+/// par `notice`.
+fn wait_gemini(rx: &mpsc::Receiver<SttEvent>, notice: impl Fn(String)) -> Result<String, String> {
     let deadline = Instant::now() + GEMINI_WAIT;
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         match rx.recv_timeout(left) {
             Ok(SttEvent::Final { text, .. }) => return Ok(text),
             Ok(SttEvent::Failed(e)) => return Err(e),
+            Ok(SttEvent::Notice(n)) => notice(n),
             Ok(_) => {}
             Err(_) => {
                 return Err(tr!("dictation.gemini_no_answer").into());
@@ -1205,6 +1205,7 @@ pub(crate) fn level(samples: &[f32]) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
     use std::sync::atomic::AtomicUsize;
 
     use voxbridge_audio_pw::{AudioError, PwThread};
@@ -1593,6 +1594,9 @@ mod tests {
         assert!(take(&next, None));
         next.output = DictationOutput::Copy;
         assert!(!take(&next, None));
+        next.language = Lang::new("de-DE");
+        next.smart = !next.smart;
+        assert!(!take(&next, None));
         next.relays = vec![whisper("canary")];
         assert!(take(&next, None));
         // La clé Gemini ne sert pas à ce service.
@@ -1625,7 +1629,8 @@ mod tests {
         assert_eq!(worker.settings, before);
     }
 
-    /// Gemini rend un texte, une erreur, ou s'arrête sans rien dire.
+    /// Gemini rend un texte, une erreur, ou s'arrête sans rien dire ; son avis
+    /// (« liste de mots refusée ») passe, une fois.
     #[test]
     fn gemini_is_waited_for_until_it_answers_or_stops() {
         let answer = |event: Option<SttEvent>| {
@@ -1633,7 +1638,10 @@ mod tests {
             tx.send(SttEvent::Notice("connexion".into())).unwrap();
             event.into_iter().for_each(|e| tx.send(e).unwrap());
             drop(tx);
-            wait_gemini(&rx)
+            let said = RefCell::new(Vec::new());
+            let answer = wait_gemini(&rx, |n| said.borrow_mut().push(n));
+            assert_eq!(said.take(), ["connexion"]);
+            answer
         };
         let done = SttEvent::Final {
             id: 0,

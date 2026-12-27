@@ -47,6 +47,9 @@ const STILL_WRITING: Duration = Duration::from_secs(10);
 /// Dictée : passé ce délai après le relâchement, l'appui ne repart plus : la
 /// connexion (4 s) et le texte (3 s) viendraient après l'attente de l'appli.
 const LAST_RESEND: Duration = Duration::from_millis(7_500);
+/// Dictée : attente avant de rouvrir une connexion qui n'a pas abouti (réseau
+/// pas encore revenu).
+const REOPEN_AFTER: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TranscribeConfig {
@@ -314,6 +317,7 @@ impl Worker {
     }
 
     fn connect(&mut self) {
+        self.retry_at = None;
         if self.connecting.is_none() && !self.refused {
             let setup = setup_message(&self.config, self.mode);
             self.connecting = Some(live::opening(&self.url, &self.key, setup));
@@ -552,7 +556,9 @@ impl Worker {
                 // Refusé sans la liste aussi : elle n'y était pour rien.
                 self.keep_words();
                 if self.mode == Mode::Dictation {
-                    if self.utterance.take().is_some() {
+                    if !e.permanent && self.restart() {
+                        self.retry_at = Some(Instant::now() + REOPEN_AFTER);
+                    } else if self.utterance.take().is_some() {
                         self.emit(SttEvent::Failed(wording::gemini(&e)));
                     }
                 } else if e.permanent {
@@ -812,7 +818,10 @@ impl Worker {
         }
         if self.retry_at.is_some_and(|t| t <= now) {
             self.retry_at = None;
-            self.connect();
+            // L'appui qui l'attendait a pu finir, sans rien d'audible.
+            if self.mode == Mode::Subtitles || self.utterance.is_some() {
+                self.connect();
+            }
             return;
         }
         let Some(conn) = &self.conn else {
@@ -864,9 +873,14 @@ impl Worker {
     }
 
     fn on_vocabulary(&mut self, words: Vec<String>) {
-        // La liste retirée, redonnée par les réglages, ne repart pas.
-        let known = !words.is_empty() && (words == self.refused_words || words == self.dropped);
-        if !known && words != self.config.vocabulary {
+        // La liste retirée, redonnée par les réglages, ne repart pas ; une
+        // autre, partie entre-temps, non plus.
+        if !words.is_empty() && words == self.dropped {
+            return;
+        }
+        let refused = words == self.refused_words;
+        let words = if refused { Vec::new() } else { words };
+        if words != self.config.vocabulary {
             self.dropped.clear();
             self.config.vocabulary = words;
             self.stale = true;
@@ -885,10 +899,19 @@ impl Worker {
         true
     }
 
-    /// Recommence l'appui en cours sur une connexion neuve, avec tout son son.
-    /// Une seule fois, et tant que l'appli l'attend ; jamais s'il n'est plus
-    /// gardé en entier, ni après un texte.
+    /// Recommence l'appui en cours sur une connexion neuve ([`Self::restart`]).
     fn resend(&mut self) -> bool {
+        let again = self.restart();
+        if again {
+            self.connect();
+        }
+        again
+    }
+
+    /// Remet l'appui en cours à son début, à renvoyer en entier. Une seule
+    /// fois, et tant que l'appli l'attend ; jamais s'il n'est plus gardé en
+    /// entier, ni après un texte.
+    fn restart(&mut self) -> bool {
         let Some(u) = &mut self.utterance else {
             return false;
         };
@@ -903,7 +926,6 @@ impl Worker {
         u.deadline = None;
         self.sent = self.recent_start;
         self.conn = None;
-        self.connect();
         true
     }
 
@@ -1167,6 +1189,9 @@ mod tests {
         // Une autre liste repart, à la prochaine connexion.
         worker.on_vocabulary(vec!["Ibiki".into()]);
         assert!(worker.stale);
+        // Retour à la liste refusée : l'autre n'est plus envoyée non plus.
+        worker.on_vocabulary(vec!["Hibiki".into()]);
+        assert!(worker.config.vocabulary.is_empty());
         // Même langue : la connexion reste ; une autre en ouvre une.
         worker.stale = false;
         let (languages, smart) = (worker.config.languages.clone(), worker.config.smart);
@@ -1322,6 +1347,49 @@ mod tests {
             orders.send(Cmd::Stop).unwrap();
             running.await.unwrap();
             assert!(events.try_iter().next().is_none(), "un texte de trop");
+        }
+    }
+
+    /// L'ouverture ratée en passant (réveil, changement de réseau) est refaite
+    /// une fois, et tout l'appui y part ; ratée encore, il échoue. Un appui
+    /// silencieux ne rouvre rien.
+    #[tokio::test]
+    async fn a_press_survives_a_failed_opening() {
+        for (audible, fails_again) in [(true, false), (true, true), (false, false)] {
+            let server = FakeServer::start().await;
+            let (worker, events) = worker_on(&server, Mode::Dictation);
+            let (orders, rx) = tmpsc::unbounded_channel();
+            let running = tokio::spawn(worker.run(rx));
+            let speech = 2 * BLOCK;
+            orders.send(Cmd::Begin).unwrap();
+            let loud = if audible { 0.5 } else { 0.0 };
+            orders.send(Cmd::Audio(vec![loud; speech])).unwrap();
+            server.refuse(503).await;
+            orders.send(Cmd::End).unwrap();
+            if !audible {
+                assert!(matches!(
+                    received(&events).await,
+                    SttEvent::Final { text, .. } if text.is_empty()
+                ));
+                assert!(server.stays_alone(REOPEN_AFTER * 2).await);
+            } else if fails_again {
+                server.refuse(503).await;
+                assert!(matches!(received(&events).await, SttEvent::Failed(_)));
+                assert!(server.stays_alone(REOPEN_AFTER * 2).await);
+            } else {
+                let mut conn = server.open().await;
+                assert_eq!(conn.turn().await.len(), speech);
+                conn.say(said("Bonjour.")).await;
+                conn.say(json!({"serverContent": {"generationComplete": true}}))
+                    .await;
+                assert!(matches!(
+                    received(&events).await,
+                    SttEvent::Final { id: 1, text, .. } if text == "Bonjour."
+                ));
+            }
+            orders.send(Cmd::Stop).unwrap();
+            running.await.unwrap();
+            assert!(events.try_iter().next().is_none(), "un événement de trop");
         }
     }
 
