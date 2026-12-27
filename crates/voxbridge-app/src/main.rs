@@ -46,6 +46,7 @@ mod settings;
 mod shared;
 mod shortcuts;
 mod subtitles;
+mod terminal;
 mod theme;
 mod transcribe;
 mod tray;

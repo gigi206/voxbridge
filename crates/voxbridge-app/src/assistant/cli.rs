@@ -23,6 +23,7 @@ use super::{AssistantEvent, AssistantSettings, TextAccess};
 use crate::seance::lock_transcript;
 use crate::subtitles::Subtitles;
 use crate::subtitles::cli::{Companion, SubtitlesArgs, run_with};
+use crate::terminal::{say, tell};
 use crate::{secrets, settings};
 
 #[derive(Debug, clap::Args)]
@@ -190,7 +191,7 @@ pub fn run(args: AssistantArgs) -> Result<()> {
         .then(|| cfg.triage.endpoint(&app.services).err())
         .flatten();
     if let Some(why) = &unusable {
-        eprintln!("Assistant : {}", no_triage(why, settings.triage.is_empty()));
+        tell!("Assistant : {}", no_triage(why, settings.triage.is_empty()));
     }
     let modes: Vec<&str> = [(settings.auto, "auto"), (settings.solicited, "sollicité")]
         .into_iter()
@@ -200,7 +201,7 @@ pub fn run(args: AssistantArgs) -> Result<()> {
     let keys = secrets::reader();
     let (text, notes) = TextAccess::resolve(&settings, &keys).map_err(anyhow::Error::msg)?;
     for note in &notes {
-        eprintln!("Assistant : {note}");
+        tell!("Assistant : {note}");
     }
     let models = if cfg.per_mode {
         format!(
@@ -211,7 +212,7 @@ pub fn run(args: AssistantArgs) -> Result<()> {
     } else {
         format!("modèle {}", chain_label(&settings.cards))
     };
-    eprintln!(
+    tell!(
         "Assistant : mode {} ; {models}{}",
         modes.join(" + "),
         if settings.solicited {
@@ -225,7 +226,7 @@ pub fn run(args: AssistantArgs) -> Result<()> {
         }
     );
     for (i, t) in settings.triage.iter().enumerate() {
-        eprintln!(
+        tell!(
             "Assistant : {} par {} ({}), seuil {:.2}",
             if i == 0 && unusable.is_none() {
                 "tri"
@@ -339,7 +340,7 @@ impl AssistantCli {
         if self.runner.is_none() {
             return;
         }
-        println!("[{at:7.2}] Assistant        appui ({source})");
+        say!("[{at:7.2}] Assistant        appui ({source})");
         self.log(json!({"t": at, "evt": "appui", "source": source}));
         if let Some(r) = &self.runner {
             r.press();
@@ -353,7 +354,7 @@ impl AssistantCli {
         if answer.done {
             let wait = answer.first.map_or(0.0, |f| (f - pressed).max(0.0));
             let what = if answer.update { "mise à jour, " } else { "" };
-            println!(
+            say!(
                 "[{pressed:7.2}] Assistant        réponse #{id} ({what}à l'écran après {wait:.2} s) : {}",
                 answer.text
             );
@@ -364,9 +365,11 @@ impl AssistantCli {
         match &event {
             AssistantEvent::Card { card, at } => {
                 let kind = kind_label(card.kind);
-                println!(
+                say!(
                     "[{at:7.2}] Assistant        fiche ({kind}, réplique {} de {}) : {}",
-                    card.reply, card.name, card.text
+                    card.reply,
+                    card.name,
+                    card.text
                 );
                 self.log(
                     json!({"t": at, "evt": "fiche", "type": kind, "replique": card.reply,
@@ -375,7 +378,7 @@ impl AssistantCli {
             }
             AssistantEvent::CardsDone { .. } => {}
             AssistantEvent::CardsFailed { message, at } => {
-                println!("[{at:7.2}] Assistant        fiches : ÉCHEC {message}");
+                say!("[{at:7.2}] Assistant        fiches : ÉCHEC {message}");
                 self.log(json!({"t": at, "evt": "echec_fiches", "message": message}));
             }
             AssistantEvent::Asked {
@@ -392,7 +395,7 @@ impl AssistantCli {
                 } else {
                     "calcul d'avance"
                 };
-                println!("[{at:7.2}] Assistant        {what} #{id}");
+                say!("[{at:7.2}] Assistant        {what} #{id}");
                 self.log(
                     json!({"t": at, "evt": "demande", "id": id, "voulue": wanted, "maj": update}),
                 );
@@ -425,34 +428,34 @@ impl AssistantCli {
                 self.log(json!({"t": at, "evt": "reponse", "id": id, "texte": text}));
                 match pressed {
                     Some(p) => self.show(*id, p),
-                    None => println!("[{at:7.2}] Assistant        réponse d'avance #{id} prête"),
+                    None => {
+                        say!("[{at:7.2}] Assistant        réponse d'avance #{id} prête");
+                    }
                 }
             }
             AssistantEvent::AnswerFailed { id, message, at } => {
-                println!("[{at:7.2}] Assistant        réponse #{id} : ÉCHEC {message}");
+                say!("[{at:7.2}] Assistant        réponse #{id} : ÉCHEC {message}");
                 self.log(json!({"t": at, "evt": "echec_reponse", "id": id, "message": message}));
             }
             AssistantEvent::Show { id, at } => {
                 self.log(json!({"t": at, "evt": "montre", "id": id}));
                 if !self.answers.get(id).is_some_and(|a| a.done) {
-                    println!("[{at:7.2}] Assistant        appui → réponse #{id} (en cours)");
+                    say!("[{at:7.2}] Assistant        appui → réponse #{id} (en cours)");
                 }
                 self.show(*id, *at);
             }
             AssistantEvent::Waiting { at } => {
-                println!("[{at:7.2}] Assistant        appui → attente de la réponse d'avance");
+                say!("[{at:7.2}] Assistant        appui → attente de la réponse d'avance");
                 self.log(json!({"t": at, "evt": "attente"}));
                 self.waiting = Some(*at);
             }
             AssistantEvent::NoText { at } => {
-                println!(
-                    "[{at:7.2}] Assistant        appui → dernière réplique pas encore transcrite"
-                );
+                say!("[{at:7.2}] Assistant        appui → dernière réplique pas encore transcrite");
                 self.log(json!({"t": at, "evt": "pas_de_texte"}));
                 self.waiting = None;
             }
             AssistantEvent::TextPending { at } => {
-                println!(
+                say!(
                     "[{at:7.2}] Assistant        appui → texte pas encore arrivé, réponse en attente"
                 );
                 self.log(json!({"t": at, "evt": "attente_texte"}));
@@ -468,25 +471,23 @@ impl AssistantCli {
             } => {
                 let what = if *keep { "gardée" } else { "écartée" };
                 let by = if *relayed { ", par le secours" } else { "" };
-                println!("[{at:7.2}] Assistant        tri : réplique {what} ({p:.2}{by})");
+                say!("[{at:7.2}] Assistant        tri : réplique {what} ({p:.2}{by})");
                 self.log(json!({"t": at, "evt": "tri", "garde": keep, "p": p, "secours": relayed}));
             }
             AssistantEvent::TriageFailed { message, at } => {
-                println!("[{at:7.2}] Assistant        tri : ÉCHEC {message} (réplique gardée)");
+                say!("[{at:7.2}] Assistant        tri : ÉCHEC {message} (réplique gardée)");
                 self.log(json!({"t": at, "evt": "echec_tri", "message": message}));
             }
             AssistantEvent::TriagePaused { model, at } => {
-                println!(
-                    "[{at:7.2}] Assistant        tri : {model} sauté 1 min (3 échecs de suite)"
-                );
+                say!("[{at:7.2}] Assistant        tri : {model} sauté 1 min (3 échecs de suite)");
                 self.log(json!({"t": at, "evt": "pause_tri", "modele": model}));
             }
             AssistantEvent::TriageServer { message, at } => {
-                println!("[{at:7.2}] Assistant        tri : {message}");
+                say!("[{at:7.2}] Assistant        tri : {message}");
                 self.log(json!({"t": at, "evt": "serveur_tri", "message": message}));
             }
             AssistantEvent::Notice { message, at } => {
-                println!("[{at:7.2}] Assistant        {message}");
+                say!("[{at:7.2}] Assistant        {message}");
                 self.log(json!({"t": at, "evt": "remarque", "message": message}));
             }
         }
@@ -510,7 +511,7 @@ impl Companion for AssistantCli {
                     self.runner = Some(r);
                     self.events = Some(rx);
                 }
-                Err(e) => eprintln!("Assistant : ÉCHEC du démarrage ({e})"),
+                Err(e) => tell!("Assistant : ÉCHEC du démarrage ({e})"),
             }
         }
         if !self.error_shown
@@ -519,7 +520,7 @@ impl Companion for AssistantCli {
                 .as_ref()
                 .and_then(|r| lock_view(&r.view()).error.clone())
         {
-            eprintln!("Assistant : ÉCHEC {e}");
+            tell!("Assistant : ÉCHEC {e}");
             self.error_shown = true;
         }
         let at = session.started().elapsed().as_secs_f64();
@@ -560,7 +561,7 @@ impl Companion for AssistantCli {
             self.handle(event);
         }
         if let Some((model, today)) = &self.calls {
-            eprintln!(
+            tell!(
                 "Assistant : {today} appel{} à {model} aujourd'hui{}",
                 if *today > 1 { "s" } else { "" },
                 if self.google_day {

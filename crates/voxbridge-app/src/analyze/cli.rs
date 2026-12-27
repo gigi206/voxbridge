@@ -14,6 +14,7 @@ use crate::dictation::listeners::Listener;
 use crate::exports;
 use crate::monitor;
 use crate::seance::{SharedTranscript, lock_transcript};
+use crate::terminal::{say, tell};
 use voxbridge_sherpa::diarize::GPU_BUILD;
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -82,7 +83,8 @@ pub fn run(args: AnalyzeArgs) -> Result<()> {
         }),
         translate: args.translate.as_deref().map(Lang::new),
     };
-    // Arrêtée par Ctrl+C : ce qui est transcrit s'imprime et s'écrit.
+    job.ready().map_err(anyhow::Error::msg)?;
+    // Arrêtée par Ctrl+C : ce qui est transcrit s'écrit et s'imprime.
     let stop = monitor::stop_flag()?;
     analyze_and_write(&job, args.out.as_deref(), &stop)
 }
@@ -91,30 +93,33 @@ fn analyze_and_write(job: &Job, out: Option<&Path>, stop: &AtomicBool) -> Result
     let transcript = SharedTranscript::default();
     let t0 = Instant::now();
     let report = |progress: Progress| match progress {
-        Progress::Notice(n) => eprintln!("{n}"),
+        Progress::Notice(n) => tell!("{n}"),
         Progress::Transcribing { done, total } if done % 10 != 0 && done + 1 != total => {}
-        other => eprintln!("[{:6.1} s] {other:?}", t0.elapsed().as_secs_f64()),
+        other => tell!("[{:6.1} s] {other:?}", t0.elapsed().as_secs_f64()),
     };
     let done = analyze(job, &transcript, stop, &report);
     let stopped = stop.load(Ordering::Relaxed);
     let transcript = lock_transcript(&transcript);
-    // Échec ou arrêt en route : ce qui est transcrit s'imprime et s'écrit quand
+    // Échec ou arrêt en route : ce qui est transcrit s'écrit et s'imprime quand
     // même ; rien encore, un fichier déjà là n'est pas vidé.
     let mut written = Ok(());
     if (done.is_ok() && !stopped) || !transcript.phrases().is_empty() {
         let view = TranslatedView::Both;
-        print!("{}", transcript.to_text(view));
+        let text = transcript.to_text(view);
         if let Some(out) = out {
             written = exports::write([
                 (with_added_extension(out, "srt"), transcript.to_srt(view)),
-                (with_added_extension(out, "txt"), transcript.to_text(view)),
+                (with_added_extension(out, "txt"), text.clone()),
             ]);
+        }
+        if !text.is_empty() {
+            say!("{}", text.trim_end());
         }
     }
     let done = done.map_err(anyhow::Error::msg)?;
     written?;
     let elapsed = t0.elapsed().as_secs_f64();
-    eprintln!("{} phrases en {elapsed:.1} s", done.segments);
+    tell!("{} phrases en {elapsed:.1} s", done.segments);
     // Un texte incomplet n'est pas un succès pour qui lance la commande.
     anyhow::ensure!(!stopped, "arrêt demandé : texte incomplet");
     let missing: Vec<String> = done.missing().collect();

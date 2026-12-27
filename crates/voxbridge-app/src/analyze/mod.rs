@@ -27,7 +27,7 @@ use crate::dictation::listeners::{Batch, Listener, Relays};
 use crate::dictation::local::{LocalEngine, surroundings};
 use crate::gpu;
 use crate::i18n::{colon, io_reason, tr};
-use crate::listen_setup::installed;
+use crate::listen_setup::{installed, language};
 use crate::seance::{SharedTranscript, lock_transcript};
 use crate::subtitles::lane::{assign, attribute, heard, print_of};
 use crate::subtitles::local_translation::{LocalTranslator, long_wait};
@@ -66,6 +66,26 @@ pub(crate) struct Job {
     pub speakers: Option<Speakers>,
     /// Traduire vers cette langue (Hy-MT3).
     pub translate: Option<Lang>,
+}
+
+impl Job {
+    /// Modèles demandés, quelle que soit l'écoute : la coupe en phrases, et ce
+    /// qui distingue les voix des autres.
+    fn models(&self) -> Vec<AsrModel> {
+        let them = self.sounds.iter().any(|(_, voice)| *voice == Voice::Them);
+        let speakers = self.speakers.filter(|_| them).map(|s| match s.engine {
+            SpeakerEngine::Precise => AsrModel::Diarizer,
+            SpeakerEngine::Light => AsrModel::Speakers,
+        });
+        std::iter::once(AsrModel::Silero).chain(speakers).collect()
+    }
+
+    /// Un de ces modèles manque : à dire avant de lire des heures de son.
+    pub(crate) fn ready(&self) -> Result<(), String> {
+        self.models()
+            .into_iter()
+            .try_for_each(|model| installed(model).map(drop))
+    }
 }
 
 /// Où en est l'analyse.
@@ -492,7 +512,7 @@ impl Heard {
 /// Son du fichier `path` à la fréquence de la transcription, sa lecture dite
 /// à chaque point gagné, et ce qui en manque s'il est abîmé ou interrompu ;
 /// `cancelled` l'arrête.
-fn read_sound(
+pub(crate) fn read_sound(
     path: &Path,
     cancelled: &dyn Fn() -> bool,
     report: &dyn Fn(Progress),
@@ -572,6 +592,7 @@ pub(crate) fn run(
         None => Some(Ears::load(job)?),
         Some(kind) => {
             if job.backups.is_empty() {
+                language(kind, &job.language)?;
                 LocalEngine::dir(kind)?;
             }
             None
@@ -752,13 +773,15 @@ fn transcribe(
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+pub(crate) mod tests {
+    use voxbridge_core::config::LocalAsr;
+
     use crate::dictation::listeners::ServiceListener;
 
     use super::*;
 
     /// WAV muet de `seconds` secondes, à effacer.
-    pub(super) fn silent_wav(name: &str, seconds: u32) -> PathBuf {
+    pub(crate) fn silent_wav(name: &str, seconds: u32) -> PathBuf {
         let spec = hound::WavSpec {
             channels: 1,
             sample_rate: STT_RATE,
@@ -811,6 +834,43 @@ pub(super) mod tests {
         let done = run(&job, &transcript, &go, &|p| panic!("déjà {p:?}"));
         std::fs::remove_file(&path).unwrap();
         assert_eq!(done.err().as_deref(), Some("pas de clé"));
+    }
+
+    /// De même, une langue que le modèle d'ici ne transcrit pas.
+    #[test]
+    fn a_language_that_cannot_be_heard_is_told_before_reading() {
+        let path = silent_wav("sans-langue", 1);
+        let job = Job {
+            language: Lang::new("auto"),
+            ..job_of(&path, Listener::Local(LocalAsr::Cohere))
+        };
+        let (transcript, go) = (SharedTranscript::default(), AtomicBool::new(false));
+        let done = run(&job, &transcript, &go, &|p| panic!("déjà {p:?}"));
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(done.err(), language(LocalAsr::Cohere, &job.language).err());
+    }
+
+    /// Les modèles à vérifier d'avance : ceux que l'analyse demandera.
+    #[test]
+    fn an_analysis_knows_the_models_it_needs() {
+        let needed = |voice, engine: Option<SpeakerEngine>| {
+            let mut job = job_of(Path::new("x.wav"), service());
+            job.sounds[0].1 = voice;
+            job.speakers = engine.map(|engine| Speakers { engine, gpu: false });
+            job.models()
+        };
+        let silero = AsrModel::Silero;
+        assert_eq!(needed(Voice::Them, None), [silero]);
+        assert_eq!(
+            needed(Voice::Them, Some(SpeakerEngine::Precise)),
+            [silero, AsrModel::Diarizer]
+        );
+        assert_eq!(
+            needed(Voice::Them, Some(SpeakerEngine::Light)),
+            [silero, AsrModel::Speakers]
+        );
+        // Ma voix ne se distingue pas.
+        assert_eq!(needed(Voice::Me, Some(SpeakerEngine::Light)), [silero]);
     }
 
     /// De même, une langue que rien ici ne traduit.

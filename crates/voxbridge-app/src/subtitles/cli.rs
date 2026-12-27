@@ -17,6 +17,7 @@ use voxbridge_sherpa::diarize::GPU_BUILD;
 
 use super::{SOUND_HOLD, SOUND_PEAK, Source, SubtitleEvent, SubtitleSettings, Subtitles};
 use crate::seance::{Seance, lock_transcript};
+use crate::terminal::{say, tell};
 use crate::{exports, monitor, secrets, settings};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -226,7 +227,7 @@ pub(crate) fn run_with(
             Source::Mic(Some(mic)) => format!("micro {mic}"),
             Source::Mic(None) => "micro par défaut".into(),
         };
-        eprintln!("{} : {what}, langue {}", voice.label(), lang.as_str());
+        tell!("{} : {what}, langue {}", voice.label(), lang.as_str());
     }
     if settings.speakers && app.is_some() {
         let how = match (settings.speaker_engine, settings.speakers_gpu) {
@@ -234,7 +235,7 @@ pub(crate) fn run_with(
             (SpeakerEngine::Precise, true) => "suivi en continu, carte graphique",
             (SpeakerEngine::Precise, false) => "suivi en continu, processeur",
         };
-        eprintln!("Interlocuteur : plusieurs voix distinguées ({how})");
+        tell!("Interlocuteur : plusieurs voix distinguées ({how})");
     }
     if let Some(lang) = settings.translate.as_ref().filter(|_| app.is_some()) {
         let by = if settings.engine == SubtitleEngine::Gemini {
@@ -242,7 +243,7 @@ pub(crate) fn run_with(
         } else {
             "Hy-MT3, sur cette machine".to_owned()
         };
-        eprintln!("Interlocuteur : traduit en {} ({by})", lang.as_str());
+        tell!("Interlocuteur : traduit en {} ({by})", lang.as_str());
     }
     let settings_voices = settings.voices.clone();
     let stop = monitor::stop_flag()?;
@@ -271,34 +272,19 @@ pub(crate) fn run_with(
     {
         std::thread::sleep(Duration::from_millis(100));
         let at = t0.elapsed().as_secs_f64();
-        for event in rx.try_iter() {
-            match event {
-                SubtitleEvent::Ready { voice, engine } => {
-                    eprintln!("[{at:7.2}] {} : {engine} prêt", voice.label())
-                }
-                SubtitleEvent::Relay { voice, message }
-                | SubtitleEvent::Notice { voice, message } => {
-                    eprintln!("[{at:7.2}] {} : {message}", voice.label())
-                }
-                SubtitleEvent::Failed { voice, message } => {
-                    eprintln!("[{at:7.2}] {} : ÉCHEC {message}", voice.label());
-                    failed += 1;
-                }
-                SubtitleEvent::Overlay(message) => eprintln!("[{at:7.2}] {message}"),
-            }
-        }
+        failed += tell_events(&rx, at);
         // Application trouvée ou non : de quoi vérifier son nom.
         let streams = session.app_streams();
         if streams != linked
             && let (Some(n), Some(app)) = (streams, &app)
         {
             if n == 0 {
-                eprintln!(
+                tell!(
                     "[{at:7.2}] Interlocuteur : aucun son de « {app} » pour l'instant \
                      (lecture arrêtée, ou nom différent : voir `voxbridge apps`)"
                 );
             } else {
-                eprintln!("[{at:7.2}] Interlocuteur : « {app} » capté ({n} flux)");
+                tell!("[{at:7.2}] Interlocuteur : « {app} » capté ({n} flux)");
             }
             linked = streams;
         }
@@ -314,25 +300,30 @@ pub(crate) fn run_with(
                 } else {
                     "silence".into()
                 };
-                eprintln!("[{at:7.2}] {} : {state}", voice.label());
+                tell!("[{at:7.2}] {} : {state}", voice.label());
                 sound_shown.insert(*voice, sound);
             }
         }
         let t = lock_transcript(&transcript);
+        // Plus personne ne lit (`| head`) : rien ne sert de continuer.
+        let mut read = true;
         for line in shown.news(&t) {
-            println!("[{at:7.2}] {line}");
+            read &= say!("[{at:7.2}] {line}");
         }
         if args.partials {
             for voice in Voice::ALL {
                 if let Some(p) = t.partial(voice)
                     && partials.get(&voice) != Some(&p.text)
                 {
-                    println!("[{at:7.2}] {:16}   … {}", t.partial_label(voice), p.text);
+                    read &= say!("[{at:7.2}] {:16}   … {}", t.partial_label(voice), p.text);
                     partials.insert(voice, p.text.clone());
                 }
             }
         }
         drop(t);
+        if !read {
+            break;
+        }
         if let Some(c) = &mut companion {
             c.tick(&session);
         }
@@ -342,10 +333,8 @@ pub(crate) fn run_with(
     }
     // Arrêt : captures fermées, derniers segments du moteur local.
     drop(session);
+    let at = t0.elapsed().as_secs_f64();
     let t = lock_transcript(&transcript);
-    for line in shown.news(&t) {
-        println!("[{:7.2}] {line}", t0.elapsed().as_secs_f64());
-    }
     let view = if args.traduit {
         TranslatedView::Translated
     } else {
@@ -357,16 +346,42 @@ pub(crate) fn run_with(
         args.tsv.as_deref().map(|path| (path, tsv(&t))),
     ];
     let written = exports::write(exports.into_iter().flatten());
+    // Ce que l'arrêt a donné, et ce qui explique son état.
+    failed += tell_events(&rx, at);
+    for line in shown.news(&t) {
+        say!("[{at:7.2}] {line}");
+    }
     if written.is_err() {
         // La séance n'existe qu'ici : elle ne se perd pas avec son fichier.
-        println!("{}", t.to_text(view));
+        say!("{}", t.to_text(view));
     }
-    eprintln!("{} segments", t.entries().len());
+    tell!("{} segments", t.entries().len());
     written?;
     if failed > 0 && t.entries().is_empty() {
         bail!("aucun sous-titre (voie arrêtée sur une erreur)");
     }
     Ok(())
+}
+
+/// Dit ce que la session a signalé ; rend le nombre de voies en échec.
+fn tell_events(events: &mpsc::Receiver<SubtitleEvent>, at: f64) -> usize {
+    let mut failed = 0;
+    for event in events.try_iter() {
+        match event {
+            SubtitleEvent::Ready { voice, engine } => {
+                tell!("[{at:7.2}] {} : {engine} prêt", voice.label());
+            }
+            SubtitleEvent::Relay { voice, message } | SubtitleEvent::Notice { voice, message } => {
+                tell!("[{at:7.2}] {} : {message}", voice.label());
+            }
+            SubtitleEvent::Failed { voice, message } => {
+                tell!("[{at:7.2}] {} : ÉCHEC {message}", voice.label());
+                failed += 1;
+            }
+            SubtitleEvent::Overlay(message) => tell!("[{at:7.2}] {message}"),
+        }
+    }
+    failed
 }
 
 /// Dernier texte et nom affichés par segment (voie, id) : le nom change quand
@@ -425,5 +440,23 @@ mod tests {
         let ends = ["On commence demain.", "Merci."];
         assert_eq!(news.len(), 2, "{news:?}");
         assert!(news.iter().zip(ends).all(|(line, end)| line.ends_with(end)));
+    }
+
+    /// Lu à l'arrêt aussi : un avis de la fin est dit, une voie en échec
+    /// comptée.
+    #[test]
+    fn failures_are_counted_among_the_events() {
+        let (events, heard) = mpsc::channel();
+        let (voice, message) = (Voice::Them, String::from("Hy-MT3 trop lent"));
+        let notice = SubtitleEvent::Notice {
+            voice,
+            message: message.clone(),
+        };
+        events.send(notice).unwrap();
+        events
+            .send(SubtitleEvent::Failed { voice, message })
+            .unwrap();
+        assert_eq!(tell_events(&heard, 1.0), 1);
+        assert_eq!(tell_events(&heard, 2.0), 0);
     }
 }
