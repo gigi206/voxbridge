@@ -59,7 +59,7 @@ pub struct Card {
 }
 
 /// Demande de fiches à envoyer.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct CardsRequest {
     pub prompt: String,
     pub from: usize,

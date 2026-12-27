@@ -632,6 +632,28 @@ impl Worker {
         }
     }
 
+    fn cards_done(&mut self, req: &CardsRequest, result: Result<Vec<RawCard>, TextError>, at: f64) {
+        let Some(auto) = self.auto.as_mut() else {
+            return;
+        };
+        match result {
+            Ok(raw) => {
+                let cards = auto.succeeded(req, raw);
+                self.emit(AssistantEvent::CardsDone { at });
+                for card in cards {
+                    self.emit(AssistantEvent::Card { card, at });
+                }
+            }
+            // L'assistant s'arrête : rien à signaler.
+            Err(TextError::Cancelled) => {}
+            Err(e) => {
+                auto.failed(at);
+                let message = e.to_string();
+                self.emit(AssistantEvent::CardsFailed { message, at });
+            }
+        }
+    }
+
     fn press(&mut self, done: &mpsc::Sender<Done>) {
         let now = self.now();
         let action = {
@@ -700,25 +722,7 @@ impl Worker {
                 self.triaged(&key, outcome, at);
                 return;
             }
-            Done::Cards { req, result } => {
-                if let Some(auto) = self.auto.as_mut() {
-                    match result {
-                        Ok(raw) => {
-                            let _ = self.events.send(AssistantEvent::CardsDone { at });
-                            for card in auto.succeeded(&req, raw) {
-                                let _ = self.events.send(AssistantEvent::Card { card, at });
-                            }
-                        }
-                        Err(e) => {
-                            auto.failed(at);
-                            let message = e.to_string();
-                            let _ = self
-                                .events
-                                .send(AssistantEvent::CardsFailed { message, at });
-                        }
-                    }
-                }
-            }
+            Done::Cards { req, result } => self.cards_done(&req, result, at),
             Done::Ask { id, result } => {
                 let wanted = self.in_flight.done(id);
                 if let Some(a) = self.anticipation.as_mut() {
@@ -1021,6 +1025,36 @@ mod tests {
         assert_eq!(run_chain(&[1], primary_down).answered, Some((1, 0.8)));
         let none = run_chain(&[0, 1], |_| Err("pas de réponse en 2 s".to_owned()));
         assert_eq!((none.answered, none.failures.len()), (None, 2));
+    }
+
+    /// Fiches annulées par l'arrêt : l'écran ne garde pas « demande annulée »
+    /// comme dernier échec ; une vraie panne se dit.
+    #[test]
+    fn cards_cancelled_by_the_stop_are_not_a_failure() {
+        let (events, received) = mpsc::channel();
+        let calls = Arc::new(Mutex::new(DailyCalls::default()));
+        let mut worker = Worker {
+            transcript: Arc::default(),
+            t0: Instant::now(),
+            auto: Some(Auto::new()),
+            judges: Vec::new(),
+            anticipation: None,
+            settings: AssistantSettings::from_config(&AssistantConfig::default(), &[]),
+            client: Arc::new(Client::with_chains(Vec::new(), Vec::new(), calls.clone())),
+            calls,
+            counted: None,
+            events,
+            in_flight: InFlight::default(),
+            stop: Arc::default(),
+        };
+        let req = CardsRequest::default();
+        worker.cards_done(&req, Err(TextError::Cancelled), 1.0);
+        assert!(received.try_recv().is_err());
+        worker.cards_done(&req, Err(TextError::Network("coupé".into())), 2.0);
+        assert!(matches!(
+            received.try_recv(),
+            Ok(AssistantEvent::CardsFailed { .. })
+        ));
     }
 
     #[test]
