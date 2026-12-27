@@ -8,9 +8,12 @@
 //! voie.
 
 use std::collections::BTreeMap;
+use std::fs::File;
+use std::os::unix::fs::FileExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use eframe::egui::epaint::text::VariationCoords;
 use eframe::egui::{self, FontData, FontDefinitions, FontFamily, LayerId, Shape};
 use voxbridge_core::config::Lang;
 use voxbridge_core::sync::LockExt as _;
@@ -206,7 +209,7 @@ fn system_font(script: Script, face: CjkFace) -> Option<Located> {
     let key = (script, cjk.map(|(rank, _)| rank));
     let find = || {
         if let Some((rank, _)) = cjk
-            && let Some(known) = CJK_FONTS.iter().find(|path| Path::new(path).exists())
+            && let Some(known) = CJK_FONTS.iter().find(|path| opens(path, rank))
         {
             return Some((known.into(), rank));
         }
@@ -214,7 +217,8 @@ fn system_font(script: Script, face: CjkFace) -> Option<Located> {
         first
             .iter()
             .chain(script.asked())
-            .find_map(|language| matched(language))
+            .filter_map(|language| matched(language))
+            .find(|(path, face)| opens(path, *face))
     };
     SEARCHED.locked().entry(key).or_insert_with(find).clone()
 }
@@ -232,14 +236,40 @@ fn matched(language: &str) -> Option<Located> {
 }
 
 /// Fichier et face dans la réponse de `fc-match`, si `language` est parmi les
-/// langues de la police.
+/// langues de la police. D'une police variable, `%{index}` dit aussi la
+/// graisse, dans ses 16 bits du haut.
 fn chosen<'a>(answer: &'a str, language: &str) -> Option<(&'a str, u32)> {
     let mut lines = answer.lines();
     let (file, index, languages) = (lines.next()?, lines.next()?, lines.next()?);
     if languages.split('|').all(|l| l != language) {
         return None;
     }
-    Some((file, index.trim().parse().ok()?))
+    let index: u32 = index.trim().parse().ok()?;
+    Some((file, index & 0xFFFF))
+}
+
+/// egui sait-il lire la face `face` de ce fichier ? Il s'arrête sur une
+/// police d'un autre format, comme sur une face que le fichier n'a pas.
+fn opens(path: impl AsRef<Path>, face: u32) -> bool {
+    let read = |file: File| {
+        let word = |at: u64| {
+            let mut bytes = [0; 4];
+            file.read_exact_at(&mut bytes, at).ok()?;
+            Some(bytes)
+        };
+        let number = |at| word(at).map(|b| u64::from(u32::from_be_bytes(b)));
+        let face = u64::from(face);
+        // Plusieurs faces dans un fichier : leur nombre, puis où est chacune.
+        let (count, start) = match word(0)? {
+            [b't', b't', b'c', b'f'] => (number(8)?, number(12 + 4 * face)),
+            _ => (1, Some(0)),
+        };
+        let start = start.filter(|_| face < count)?;
+        // L'en-tête d'une face fait douze octets.
+        word(start + 8)?;
+        Some([[0, 1, 0, 0], *b"OTTO", *b"true"].contains(&word(start)?))
+    };
+    File::open(path).ok().and_then(read).unwrap_or_default()
 }
 
 /// Un fichier lu une fois et gardé jusqu'à la fermeture (une police peut
@@ -278,6 +308,7 @@ fn definitions(scripts: &[Script], face: CjkFace) -> FontDefinitions {
     }
     let pair = UI_FONTS
         .iter()
+        .filter(|(regular, bold)| opens(regular, 0) && opens(bold, 0))
         .find_map(|(regular, bold)| Some((font_file(regular)?, font_file(bold)?)));
     if let Some((plain, bold)) = pair {
         add("ui", FontData::from_static(plain));
@@ -293,6 +324,9 @@ fn definitions(scripts: &[Script], face: CjkFace) -> FontDefinitions {
         };
         let mut data = FontData::from_static(bytes);
         data.index = index;
+        // Une police variable s'ouvre à sa graisse par défaut, parfois la plus
+        // fine ; sans effet sur les autres.
+        data.tweak.coords = VariationCoords::new([(b"wght", 400.0)]);
         let name = format!("{script:?}");
         add(&name, data);
         for family in [&mut regular, &mut semibold] {
@@ -453,6 +487,42 @@ mod tests {
         assert_eq!(chosen(answer, "fa"), Some(("/polices/a.ttf", 1)));
         assert_eq!(chosen(answer, "hi"), None);
         assert_eq!(chosen("", "hi"), None);
+    }
+
+    /// Police variable : fontconfig joint au rang de la face celui de sa
+    /// graisse, et egui s'arrête sur un rang que le fichier n'a pas.
+    #[test]
+    fn a_variable_font_gives_its_face_without_its_weight() {
+        let bold = "/polices/a[wght].ttf\n458752\nhi";
+        assert_eq!(chosen(bold, "hi"), Some(("/polices/a[wght].ttf", 0)));
+        let third = "/polices/a-VF.ttc\n262146\nzh-cn";
+        assert_eq!(chosen(third, "zh-cn"), Some(("/polices/a-VF.ttc", 2)));
+    }
+
+    /// Une police qu'egui ne lit pas est une police absente.
+    #[test]
+    fn only_a_face_egui_can_read_is_kept() {
+        let dir = std::env::temp_dir().join(format!("voxbridge-polices-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dossier d'essai");
+        let font = |name: &str, bytes: &[u8]| {
+            let path = dir.join(name);
+            std::fs::write(&path, bytes).expect("écriture");
+            path
+        };
+        let directory = [&[0, 1, 0, 0][..], &[0; 8]].concat();
+        let single = font("seule.ttf", &directory);
+        assert!(opens(&single, 0) && !opens(&single, 1));
+
+        // Deux faces, la seconde d'un format inconnu.
+        let head = [*b"ttcf", [0, 1, 0, 0], [0, 0, 0, 2]].concat();
+        let faces = [&head[..], &[0, 0, 0, 20], &[0, 0, 0, 0], &directory].concat();
+        let several = font("plusieurs.ttc", &faces);
+        assert!(opens(&several, 0) && !opens(&several, 1) && !opens(&several, 2));
+
+        assert!(!opens(font("autre.woff2", b"wOF2 et la suite"), 0));
+        assert!(!opens(font("coupee.ttf", &directory[..6]), 0));
+        assert!(!opens(dir.join("absente.ttf"), 0));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// La ponctuation chinoise ne vient pas de la police des emoji, et les
