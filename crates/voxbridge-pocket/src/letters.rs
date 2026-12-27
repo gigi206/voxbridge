@@ -139,6 +139,21 @@ fn ordinal(n: u64) -> String {
         format!("{c}ième")
     }
 }
+/// Un mot d'un nombre écrit en toutes lettres.
+pub(crate) fn counts(word: &str) -> bool {
+    const LARGE: [&str; 9] = [
+        "une",
+        "cent",
+        "cents",
+        "mille",
+        "million",
+        "millions",
+        "milliard",
+        "milliards",
+        "virgule",
+    ];
+    UNITS.contains(&word) || TENS.contains(&word) || LARGE.contains(&word)
+}
 /// Ce qui, devant « M. », en fait autre chose qu'un titre : une initiale ou un
 /// sigle (« J. M. Keynes », « I.R.M. »), « H&M. », un nombre.
 const NOT_A_TITLE: &str = r"\b\p{Lu}\.[ \u{a0}-]?|&|\d~";
@@ -892,6 +907,14 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
                 let end = c.get(3).map_or_else(String::new, |m| format!(".{}", m.as_str()));
                 format!("{when} Jésus-Christ{end}")
             },
+        ),
+        // « Karim M. Il est jugé » : une phrase finie par une initiale.
+        rule(
+            &format!(
+                r"({FIRST_NAME})M\.([^\S\r\n]+(?:(?:{})[^\S\r\n]+\p{{Ll}}|\p{{Lu}}['’]\p{{Ll}}))",
+                rules::FRENCH_OPENERS.join("|")
+            ),
+            |c| format!("{}emme.{}", &c[1], &c[2]),
         ),
         // « M. et Mme Dupont », « M. le maire », « M. de Villepin » ; « Karim M.
         // de meurtre », « Karim M. le 12 mars » : une initiale.

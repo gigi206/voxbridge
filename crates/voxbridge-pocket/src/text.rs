@@ -14,7 +14,7 @@ use crate::{Language, abbreviations, letters, numbers, rules, signs};
 
 /// Morceaux d'au plus `max` jetons (comptés par `count`), à lire l'un après
 /// l'autre : phrases entières si possible, sinon coupées aux virgules, puis
-/// entre deux mots.
+/// devant une liaison, enfin entre deux mots.
 pub(crate) fn pieces(
     text: &str,
     language: Language,
@@ -23,17 +23,13 @@ pub(crate) fn pieces(
 ) -> Vec<String> {
     let text = readable(text, language);
     let mut segments: Vec<&str> = Vec::new();
-    for sentence in split_after(&text, &['.', '!', '?']) {
+    for sentence in split_after(&text, &['.', '!', '?'], language) {
         if count(sentence) <= max {
             segments.push(sentence);
             continue;
         }
-        for clause in split_after(sentence, &[',']) {
-            if count(clause) <= max {
-                segments.push(clause);
-            } else {
-                segments.extend(clause.split(' '));
-            }
+        for clause in split_after(sentence, &[','], language) {
+            segments.extend(split_before_links(clause, language, |s| count(s) <= max));
         }
     }
     let mut pieces: Vec<String> = Vec::new();
@@ -50,11 +46,50 @@ pub(crate) fn pieces(
     pieces.iter().filter_map(|p| finish(p)).collect()
 }
 
+/// `clause` en morceaux qui tiennent (`fits`), coupés devant une liaison ; à
+/// défaut, ni après un nombre (« deux millions | quatre cent mille ») ni après
+/// un petit mot (« de la | commune »).
+fn split_before_links(clause: &str, language: Language, fits: impl Fn(&str) -> bool) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut rest = clause;
+    while !fits(rest) {
+        let spaces: Vec<usize> = rest.match_indices(' ').map(|(i, _)| i).collect();
+        // Un mot seul qui déborde passe entier.
+        let Some(&first) = spaces.first() else {
+            break;
+        };
+        let held = spaces.iter().take_while(|&&i| fits(&rest[..i])).count();
+        let before = |i: usize| rest[..i].rsplit(' ').next().unwrap_or_default();
+        // Le début ne suffit pas à faire un morceau.
+        let late = &spaces[held / 4..held];
+        let link = |&&i: &&usize| {
+            rules::links(&rest[i + 1..], language)
+                && before(i).chars().count() > 2
+                && !rules::links(&rest[i - before(i).len()..], language)
+        };
+        let full = |&&i: &&usize| {
+            let word = before(i);
+            word.chars().count() > 3
+                && !rules::counts(word, language)
+                && !rules::announces(word, language)
+        };
+        let cut = (late.iter().rfind(link))
+            .or_else(|| late.iter().rfind(full))
+            .or(late.last());
+        let cut = *cut.unwrap_or(&first);
+        out.push(&rest[..cut]);
+        rest = &rest[cut + 1..];
+    }
+    out.push(rest);
+    out
+}
+
 /// Le point qui finit `text`, avant `next`, n'est pas celui d'une phrase :
 /// « Mr. Smith », « J. Dupont », « the U.S. economy », « nine p.m. on Monday »,
-/// « eg. five » ; « mon prof. », « 300 ms. » la finissent. Une minuscule après
-/// lui n'en dit rien : un nombre, déjà en lettres, commence aussi une phrase.
-fn abbreviated(text: &str, next: &str) -> bool {
+/// « eg. five » ; « mon prof. », « 300 ms. », « la vitamine C. Elle » la
+/// finissent. Une minuscule après lui n'en dit rien : un nombre, déjà en
+/// lettres, commence aussi une phrase.
+fn abbreviated(text: &str, next: &str, language: Language) -> bool {
     const SHORT: [&str; 9] = ["Mr", "Mrs", "Ms", "Dr", "Prof", "St", "eg", "ie", "cf"];
     let Some(text) = text.strip_suffix('.') else {
         return false;
@@ -63,7 +98,7 @@ fn abbreviated(text: &str, next: &str) -> bool {
     let word = words.next().unwrap_or_default();
     let initials = text[..text.len() - word.len()].ends_with('.');
     let letter = match word.chars().count() {
-        1 if word.starts_with(char::is_uppercase) => true,
+        1 if word.starts_with(char::is_uppercase) => !rules::a_sentence_opens(next, language),
         1 => initials && next.starts_with(char::is_lowercase),
         _ => false,
     };
@@ -71,12 +106,12 @@ fn abbreviated(text: &str, next: &str) -> bool {
 }
 
 /// Coupe après chacun de `marks` suivi d'une espace.
-fn split_after<'a>(text: &'a str, marks: &[char]) -> Vec<&'a str> {
+fn split_after<'a>(text: &'a str, marks: &[char], language: Language) -> Vec<&'a str> {
     let mut out = Vec::new();
     let mut start = 0;
     for (i, _) in text.match_indices(' ') {
         let sentence = &text[start..i];
-        if sentence.ends_with(marks) && !abbreviated(sentence, &text[i + 1..]) {
+        if sentence.ends_with(marks) && !abbreviated(sentence, &text[i + 1..], language) {
             out.push(sentence);
             start = i + 1;
         }
@@ -281,7 +316,7 @@ fn lines(text: &str, language: Language) -> Vec<String> {
                 .is_some_and(|word| word.ends_with(char::is_alphanumeric));
         // « la visite de M.⏎Dupont » n'en est pas un.
         let title = body.chars().count() < SHORT_LINE
-            && !abbreviated(body, next)
+            && !abbreviated(body, next, language)
             && (numbered.is_some()
                 || next.starts_with(|c: char| c.is_uppercase() || c.is_ascii_digit()));
         let ends = !word_goes_on && (next.is_empty() || item || title);
@@ -716,6 +751,8 @@ mod tests {
             ["Voyons combien il y en a.", "Ensuite il faudra appeler."],
             ["Il est tard, allons-y.", "Le magasin ferme bientôt."],
             ["C'est encore mon ancien prof.", "Il arrive demain."],
+            ["Il prend de la vitamine C.", "Elle est bonne pour lui."],
+            ["On déploie partout la cinq G.", "L'opérateur est content."],
             [
                 "Attendre au moins trois cents ms.",
                 "Relancer ensuite le programme.",
@@ -728,6 +765,52 @@ mod tests {
             [
                 "On embauche dans le pays.",
                 "Quinze mille postes sont créés."
+            ]
+        );
+    }
+
+    /// Une longue phrase sans virgule se coupe devant une liaison, pas au milieu
+    /// d'un nombre.
+    #[test]
+    fn a_long_clause_is_cut_before_a_link() {
+        assert_eq!(
+            pieces(
+                "La commune a dépensé 2 450 000 euros pour rénover l'école et vingt et un gymnases",
+                Language::French,
+                12,
+                words
+            ),
+            [
+                "La commune a dépensé deux millions quatre cent cinquante mille euros.",
+                "Pour rénover l'école et vingt et un gymnases."
+            ]
+        );
+        assert_eq!(
+            pieces(
+                "The empire fell after World War I. It left two and a half million people without a home.",
+                Language::English,
+                9,
+                words
+            ),
+            [
+                "The empire fell after World War I.",
+                "It left two and a half million people.",
+                "Without a home."
+            ]
+        );
+        assert_eq!(
+            pieces(
+                "La commune a dépensé 2 450 000 euros cette année, soit une hausse de 40 % depuis janvier.",
+                Language::French,
+                8,
+                words
+            ),
+            [
+                "La commune a dépensé.",
+                "Deux millions quatre cent cinquante mille euros.",
+                "Cette année.",
+                "Soit une hausse de quarante pour cent.",
+                "Depuis janvier."
             ]
         );
     }

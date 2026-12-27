@@ -11,7 +11,7 @@
 
 mod abbreviated;
 mod dutch;
-mod english;
+pub(crate) mod english;
 mod german;
 mod italian;
 mod portuguese;

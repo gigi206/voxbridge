@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 
 use regex::{Captures, Match, Regex};
 
-use crate::Language;
+use crate::{Language, letters, numbers};
 
 /// Motif d'une règle : `~` espace facultative (insécable comprise), `<N>` un
 /// nombre tel que `number` le reconnaît ; `\d` reste aux chiffres 0-9, sans
@@ -333,6 +333,101 @@ const PORTUGUESE_OPENERS: [&str; 36] = [
     "O", "Os", "Para", "Por", "Quando", "Se", "Seu", "Sua", "Um", "Uma",
 ];
 
+/// Les mêmes en français et en anglais : après « la vitamine C. », « World War
+/// I. », ils disent que la phrase est finie.
+pub(crate) const FRENCH_OPENERS: [&str; 62] = [
+    "Alors", "Après", "Au", "Aucun", "Aucune", "Aujourd", "Aussi", "Aux", "Avant", "Avec", "Ce",
+    "Cela", "Celui", "Ces", "Cet", "Cette", "Chaque", "Comme", "Comment", "Dans", "De", "Depuis",
+    "Des", "Du", "Elle", "Elles", "En", "Ensuite", "Est", "Et", "Il", "Ils", "Je", "La", "Le",
+    "Les", "Leur", "Leurs", "Lors", "Mais", "Nous", "On", "Or", "Ou", "Par", "Pour", "Pourquoi",
+    "Puis", "Quand", "Que", "Qui", "Sa", "Sans", "Selon", "Ses", "Si", "Son", "Sur", "Tous", "Un",
+    "Une", "Vous",
+];
+const ENGLISH_OPENERS: [&str; 54] = [
+    "After", "All", "Also", "Although", "An", "And", "As", "At", "Because", "Before", "But", "By",
+    "Do", "Does", "During", "For", "From", "He", "Her", "His", "How", "However", "If", "In", "Is",
+    "It", "Its", "Many", "Most", "My", "No", "Not", "Now", "On", "Our", "She", "Since", "So",
+    "Some", "That", "The", "Their", "Then", "There", "These", "They", "This", "Those", "To", "We",
+    "What", "When", "While", "You",
+];
+
+/// Mots devant lesquels une longue phrase se coupe sans se défaire. Ni « de »
+/// ni « à », qu'un nombre précède ou suit (« deux millions de », « dix à »).
+const FRENCH_LINKS: [&str; 25] = [
+    "afin", "avant", "avec", "car", "comme", "contre", "dans", "depuis", "dont", "en", "et",
+    "lorsque", "mais", "ou", "où", "par", "parce", "pendant", "pour", "quand", "que", "qui",
+    "sans", "si", "sur",
+];
+const ENGLISH_LINKS: [&str; 25] = [
+    "after", "and", "as", "at", "because", "before", "but", "by", "during", "for", "from", "if",
+    "in", "on", "or", "since", "that", "when", "where", "which", "while", "who", "with", "without",
+    "whose",
+];
+
+/// `word` est un nombre, ou en fait partie (« vingt-trois », « thousand »).
+pub(crate) fn counts(word: &str, language: Language) -> bool {
+    let first = word.split('-').next().unwrap_or_default();
+    match language {
+        Language::French => letters::counts(first),
+        Language::English => numbers::english::counts(first),
+        _ => false,
+    }
+}
+
+/// `text` commence par une liaison ; pas celle d'un nombre (« vingt | et un »,
+/// « two | and a half », « dix | pour cent »).
+pub(crate) fn links(text: &str, language: Language) -> bool {
+    let mut words = text.split(' ');
+    let (first, second) = (words.next().unwrap_or_default(), words.next());
+    let known: &[&str] = match language {
+        Language::French => &FRENCH_LINKS,
+        Language::English => &ENGLISH_LINKS,
+        _ => &[],
+    };
+    let numbered = second.is_some_and(|word| match first {
+        "et" => counts(word, language) || ["demi", "demie", "quart"].contains(&word),
+        "and" => counts(word, language) || word == "a",
+        "pour" => ["cent", "mille"].contains(&word),
+        _ => false,
+    });
+    known.contains(&first) && !numbered
+}
+
+/// `word` annonce ce qui le suit, sans s'arrêter là (« cette | année »).
+pub(crate) fn announces(word: &str, language: Language) -> bool {
+    let known: &[&str] = match language {
+        Language::French => &[
+            "cette",
+            "chaque",
+            "chez",
+            "entre",
+            "leur",
+            "leurs",
+            "notre",
+            "quelques",
+            "plusieurs",
+            "sous",
+            "vers",
+            "votre",
+        ],
+        Language::English => &[
+            "about", "between", "each", "every", "into", "more", "most", "over", "their", "these",
+            "this", "those", "under", "very", "your",
+        ],
+        _ => &[],
+    };
+    known.contains(&word) || links(word, language)
+}
+
+/// `text` commence une phrase : « Elle est », « L'équipe » ; pas « Le Goff ».
+pub(crate) fn a_sentence_opens(text: &str, language: Language) -> bool {
+    let mut words = text.split_whitespace();
+    let (first, second) = (words.next().unwrap_or_default(), words.next());
+    language == Language::French && first.chars().nth(1).is_some_and(|c| "'’".contains(c))
+        || opens_a_sentence(first_word(first), language)
+            && second.is_none_or(|word| !word.starts_with(char::is_uppercase))
+}
+
 /// `word`, une majuscule en tête, commence souvent une phrase : ce n'est pas
 /// un nom propre.
 pub(crate) fn opens_a_sentence(word: &str, language: Language) -> bool {
@@ -342,7 +437,8 @@ pub(crate) fn opens_a_sentence(word: &str, language: Language) -> bool {
         Language::Spanish => &SPANISH_OPENERS,
         Language::Italian => &ITALIAN_OPENERS,
         Language::Portuguese => &PORTUGUESE_OPENERS,
-        Language::French | Language::English => &[],
+        Language::French => &FRENCH_OPENERS,
+        Language::English => &ENGLISH_OPENERS,
     };
     openers.contains(&word)
 }

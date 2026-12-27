@@ -48,6 +48,14 @@ const SCALES: [(u64, &str); 5] = [
     (1, ""),
 ];
 
+/// Un mot d'un nombre écrit en toutes lettres.
+pub(crate) fn counts(word: &str) -> bool {
+    ONES.contains(&word)
+        || TENS.contains(&word)
+        || word == "hundred"
+        || SCALES.iter().any(|(_, scale)| scale.trim_start() == word)
+}
+
 fn below_1000(n: u64) -> String {
     let (h, r) = ((n / 100) as usize, (n % 100) as usize);
     let rest = match (r / 10, r % 10) {

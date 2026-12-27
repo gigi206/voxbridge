@@ -578,3 +578,5 @@ fr|Selon lui[réf. nécessaire], c'est vrai. → Selon lui, c'est vrai.
 en|Paris is the capital of France.[1] It has two million people[2] → Paris is the capital of France. It has two million people.
 en|As shown in [12], argv[0] is set. → As shown in, twelve, argv, zero, is set.
 fr|Comptez 10‑15 minutes, un porte‑monnaie. → Comptez dix à quinze minutes, un porte-monnaie.
+fr|La police a arrêté Karim M. Il est jugé demain. → La police a arrêté Karim emme. Il est jugé demain.
+fr|Selon Paris M. Le Goff et M. d'Ormesson sont là. → Selon Paris Monsieur Le Goff et Monsieur d'Ormesson sont là.
