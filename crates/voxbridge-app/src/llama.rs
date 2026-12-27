@@ -77,6 +77,12 @@ pub fn own_server() -> Option<PathBuf> {
 }
 
 /// Tailles de llama.cpp : à télécharger, puis sur le disque.
+/// Publication de llama.cpp que voxbridge télécharge (« b11815 »).
+pub fn version() -> &'static str {
+    let root = SERVER_ARCHIVE.root;
+    root.strip_prefix("llama-").unwrap_or(root)
+}
+
 pub const SERVER_SIZES: (u64, u64) = (SERVER_ARCHIVE.file.1, SERVER_ARCHIVE.installed);
 
 /// Télécharge llama.cpp (archive épinglée, SHA-256 vérifié, extraite).
@@ -449,7 +455,8 @@ mod tests {
     /// Une autre version prend un autre dossier (`voxbridge_fetch::Place`).
     #[test]
     fn each_version_has_its_own_folder() {
-        let release = SERVER_ARCHIVE.root.strip_prefix("llama-").unwrap();
+        let release = version();
+        assert!(release.starts_with('b'));
         assert_eq!(OWN_SERVER, format!("llama.cpp/{release}-vulkan"));
         assert!(SERVER_URL.contains(&format!("/{release}/")));
         let folder = |release: &str| version_of(&format!("{release}-vulkan")).unwrap();

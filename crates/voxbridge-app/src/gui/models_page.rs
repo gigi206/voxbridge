@@ -14,7 +14,7 @@ use voxbridge_sherpa::asr::AsrModel;
 
 use super::VoxApp;
 use super::declared::RowView;
-use super::local_models::{Fetch, LocalModel};
+use super::local_models::{Delete, Fetch, LocalModel};
 use super::models::ago;
 use super::profiles::Uses;
 use super::shell::Page;
@@ -520,37 +520,12 @@ impl VoxApp {
     }
 
     /// Place prise par les modèles de voxbridge (pas ceux d'un autre
-    /// programme ; les fichiers communs aux deux Hibiki comptés une fois).
+    /// programme).
     fn local_disk_total(&mut self) -> u64 {
-        let mut hibiki_seen = false;
-        let mut total = 0;
-        for role in ROLES {
-            let models = role.models().iter().copied().chain(
-                (role == Role::Voice)
-                    .then_some(POCKET_OTHERS.map(LocalModel::PocketLanguage))
-                    .into_iter()
-                    .flatten(),
-            );
-            for model in models {
-                if model.foreign().is_some() || !self.local_models.present(model) {
-                    continue;
-                }
-                total += match model {
-                    LocalModel::Hibiki(_) if hibiki_seen => self.local_models.removable(model),
-                    LocalModel::Hibiki(_) => {
-                        hibiki_seen = true;
-                        model.sizes().map_or(0, |(_, disk)| disk)
-                    }
-                    _ if self.local_models.outdated(model) => self.local_models.removable(model),
-                    // Un dossier de langue, voix ajoutées comprises.
-                    LocalModel::PocketLanguage(_) | LocalModel::Voice(LocalVoice::Pocket) => {
-                        self.local_models.removable(model)
-                    }
-                    _ => model.sizes().map_or(0, |(_, disk)| disk),
-                };
-            }
-        }
-        total
+        let others = POCKET_OTHERS.map(LocalModel::PocketLanguage);
+        let listed = ROLES.iter().flat_map(|r| r.models()).copied();
+        let models: Vec<LocalModel> = listed.chain(others).collect();
+        self.local_models.taken(&models)
     }
 
     /// Un modèle de cette page est sur cet ordinateur (copie d'un autre
@@ -821,9 +796,18 @@ impl VoxApp {
                 .on_hover_text(tr!("models_page.frees_after_confirmation"))
                 .on_disabled_hover_text(view.in_use.unwrap_or_default());
                 if delete.clicked() {
-                    self.ask_local_delete(model);
+                    self.ask_local_delete(model, Delete::All);
                 }
-                if let Some(size) = view.size.filter(|_| !view.outdated()) {
+                if let Some(old) = view.old.as_ref().filter(|old| !old.serves) {
+                    let freed = crate::i18n::size(old.size);
+                    let label = tr!("models_page.delete_old");
+                    if kit::button(ui, "", label, Button::Small, true)
+                        .on_hover_text(tr!("models_page.frees_after_confirmation"))
+                        .clicked()
+                    {
+                        self.ask_local_delete(model, Delete::Old);
+                    }
+                } else if let Some(size) = view.size.filter(|_| !view.outdated()) {
                     ui.label(small(&crate::i18n::size(size)));
                 }
             }
@@ -885,7 +869,7 @@ impl VoxApp {
             .on_hover_text(tr!("models_page.frees_after_confirmation"))
             .on_disabled_hover_text(tr!("models_page.another_download_of_this_language_is"));
         if delete.clicked() {
-            self.ask_local_delete(model);
+            self.ask_local_delete(model, Delete::All);
         }
     }
 }

@@ -815,6 +815,26 @@ mod tests {
         );
     }
 
+    /// Le nouveau détecteur installé, l'ancien part ; les autres modèles du
+    /// même dossier restent.
+    #[test]
+    fn an_installed_detector_drops_only_the_old_one() {
+        let root = std::env::temp_dir().join(format!("voxbridge-silero-la-{}", std::process::id()));
+        let write = |folder: &str, size| {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+            std::fs::write(root.join(folder).join(SILERO.0), vec![0; size]).unwrap();
+        };
+        let new = AsrModel::Silero.folder();
+        write("silero-vad", 643_854);
+        write(AsrModel::Speakers.folder(), 5);
+        write(new, SILERO.1 as usize);
+        let place = AsrModel::Silero.place_in(&root);
+        assert_eq!(installed(&place), root.join(new));
+        let there = ["silero-vad", AsrModel::Speakers.folder(), new].map(|f| root.join(f).exists());
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(there, [false, true, true]);
+    }
+
     /// Mise à jour réelle, dans un dossier temporaire : l'ancien détecteur
     /// sert en attendant, et part une fois le nouveau installé.
     /// `cargo test -p voxbridge-sherpa -- --ignored replaces`

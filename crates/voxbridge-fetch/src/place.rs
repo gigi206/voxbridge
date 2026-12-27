@@ -452,6 +452,11 @@ mod tests {
         assert_eq!((old.size, old.serves), (15, false));
         let dirs = ["v-2", "v-0", "v-1.5"].map(|d| root.0.join(d));
         assert_eq!(place.dirs(), dirs);
+        // Sans la version attendue, aucune ne sert à sa place.
+        let next = Place::alone(root.0.join("v-3"), NEW, v);
+        assert_eq!(next.installed(), None);
+        let old = next.old().unwrap();
+        assert_eq!((old.size, old.serves), (20, false));
         place.drop_old();
         assert_eq!(place.old(), None);
         assert_eq!(root.left(), ["v-2", "v-2.lock"]);

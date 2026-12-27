@@ -7,6 +7,7 @@
 //! d3-mini, llama.cpp ou CUDA d'un autre programme est réutilisé tel quel (rien
 //! à télécharger, jamais supprimé ici).
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -264,14 +265,11 @@ impl LocalModel {
         }
     }
 
-    /// Octets qu'un téléchargement lancé a encore à écrire.
-    fn left(self, progress: Option<&(String, u64, u64)>) -> u64 {
-        let download = match progress {
-            Some((file, ..)) if file == EXTRACTING => 0,
-            Some((_, done, total)) => total.saturating_sub(*done),
-            None => self.sizes().map_or(0, |(download, _)| download),
-        };
-        download + self.unpacked()
+    /// Octets à écrire pour l'avoir, `started` étant déjà là d'un
+    /// téléchargement arrêté.
+    fn to_write(self, started: u64) -> u64 {
+        let download = self.sizes().map_or(0, |(download, _)| download);
+        download.saturating_sub(started) + self.unpacked()
     }
 
     /// Ce qui empêche de s'en servir sur cette machine (rien à télécharger
@@ -304,8 +302,12 @@ impl LocalModel {
     }
 
     /// D'où vient le téléchargement, quand ce n'est pas dit ailleurs.
-    pub(super) fn source(self) -> Option<&'static str> {
-        match self {
+    pub(super) fn source(self) -> Option<Cow<'static, str>> {
+        if self == LocalModel::LlamaCpp {
+            let version = llama::version();
+            return Some(tr!("local_models.github_official_llama_cpp").into());
+        }
+        let source = match self {
             LocalModel::Asr(AsrModel::Cohere) => {
                 Some("Hugging Face, handy-computer/cohere-transcribe-2.0-gguf (Apache-2.0)")
             }
@@ -316,16 +318,14 @@ impl LocalModel {
                 Some("Hugging Face, handy-computer/Nemotron-3-Diarization-gguf (OpenMDW-1.1)")
             }
             LocalModel::D3Mini => Some("Hugging Face, ggml-org/vllm-d3-mini-GGUF (Apache-2.0)"),
-            LocalModel::LlamaCpp => Some(crate::i18n::tr!(
-                "local_models.github_official_llama_cpp_b11815_vulkan"
-            )),
             LocalModel::NvidiaLibraries => Some("PyPI, NVIDIA CUDA (NVIDIA EULA)"),
             LocalModel::HyMt3 => Some("Hugging Face, tencent/Hy-MT3-1.8B-GGUF (Apache-2.0)"),
             LocalModel::PocketLanguage(_) | LocalModel::PocketVoice(..) => {
                 Some("Hugging Face, kyutai/pocket-tts-without-voice-cloning (CC-BY 4.0)")
             }
             _ => None,
-        }
+        };
+        source.map(Cow::Borrowed)
     }
 
     /// Fichier d'un autre programme réutilisé tel quel, quand voxbridge n'a
@@ -349,11 +349,15 @@ impl LocalModel {
         }
     }
 
-    fn remove(self) -> Result<u64, String> {
+    fn remove(self, what: Delete) -> Result<u64, String> {
         if let LocalModel::PocketVoice(l, v) = self {
             return voxbridge_pocket::remove_voice(l, v);
         }
-        self.place().ok_or_else(crate::i18n::no_home)?.remove()
+        let place = self.place().ok_or_else(crate::i18n::no_home)?;
+        match what {
+            Delete::All => place.remove(),
+            Delete::Old => place.remove_old(),
+        }
     }
 
     fn spawn_download(
@@ -481,18 +485,6 @@ impl Fetch {
     }
 }
 
-/// Ajoute `size` octets à ceux qui arrivent (`coming`), si `room` dit que
-/// l'ensemble tient.
-fn reserve(
-    coming: &mut u64,
-    size: u64,
-    room: impl Fn(u64) -> Result<(), String>,
-) -> Result<(), String> {
-    room(*coming + size)?;
-    *coming += size;
-    Ok(())
-}
-
 /// Où en est un téléchargement : ses octets, ou rien pendant l'extraction.
 pub(super) fn progress_text(done: Option<(u64, u64)>) -> String {
     match done {
@@ -505,10 +497,22 @@ pub(super) fn progress_text(done: Option<(u64, u64)>) -> String {
 struct Download {
     rx: mpsc::Receiver<DownloadMsg>,
     cancel: Arc<AtomicBool>,
+    /// Octets à écrire à son départ, dont `unpacked` pour l'extraction.
+    to_write: u64,
+    unpacked: u64,
     progress: Option<(String, u64, u64)>,
 }
 
 impl Download {
+    /// Octets encore à écrire.
+    fn left(&self) -> u64 {
+        match &self.progress {
+            None => self.to_write,
+            Some((file, ..)) if file == EXTRACTING => self.unpacked,
+            Some((_, done, total)) => total.saturating_sub(*done) + self.unpacked,
+        }
+    }
+
     /// Lit ce qui est arrivé ; rend le résultat s'il est fini, un fil mort
     /// compris.
     fn drain(&mut self) -> Option<Result<(), String>> {
@@ -549,6 +553,28 @@ impl OnDisk {
     fn outdated(&self) -> bool {
         self.old.as_ref().is_some_and(|old| old.serves)
     }
+
+    /// Tout ce qu'il occupe, anciennes versions comprises.
+    fn taken(&self) -> u64 {
+        self.size + self.old.as_ref().map_or(0, |old| old.size)
+    }
+
+    /// Reste d'un téléchargement arrêté : voir [`LocalModels::leftover`].
+    fn leftover(&self) -> u64 {
+        if self.present && !self.outdated() {
+            0
+        } else {
+            self.size
+        }
+    }
+}
+
+/// Ce que « Supprimer » efface d'un modèle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Delete {
+    All,
+    /// L'ancienne version : celle qui sert reste.
+    Old,
 }
 
 #[derive(Default)]
@@ -561,7 +587,7 @@ pub(super) struct LocalModels {
     /// « supprimés : 1,5 Go libérés ».
     notices: HashMap<LocalModel, String>,
     /// Modèle dont la suppression attend confirmation.
-    confirm: Option<LocalModel>,
+    confirm: Option<(LocalModel, Delete)>,
     /// La licence de NVIDIA attend d'être acceptée, avant le téléchargement.
     licence: Option<Licence>,
     /// Téléchargements finis et suppressions depuis le lancement.
@@ -577,26 +603,30 @@ impl LocalModels {
         self.status(model).present
     }
 
-    /// Une version précédente sert, faute de la nouvelle.
-    pub(super) fn outdated(&mut self, model: LocalModel) -> bool {
-        self.status(model).outdated()
-    }
-
     /// Place libérée en le supprimant, ancienne version comprise.
     pub(super) fn removable(&mut self, model: LocalModel) -> u64 {
-        let status = self.status(model);
-        status.size + status.old.as_ref().map_or(0, |old| old.size)
+        self.status(model).taken()
+    }
+
+    /// Place que prennent ces modèles ; les fichiers communs aux variantes
+    /// d'Hibiki, qu'aucune ne libère seule, comptés une fois.
+    pub(super) fn taken(&mut self, models: &[LocalModel]) -> u64 {
+        let (mut total, mut shared) = (0, 0);
+        for &model in models {
+            let disk = self.status(model);
+            total += disk.taken();
+            if matches!(model, LocalModel::Hibiki(_)) && disk.present {
+                let whole = model.sizes().map_or(0, |(_, whole)| whole);
+                shared = shared.max(whole.saturating_sub(disk.size));
+            }
+        }
+        total + shared
     }
 
     /// Octets d'un téléchargement commencé d'un modèle absent, ou de sa mise
     /// à jour : à reprendre ou à supprimer.
     pub(super) fn leftover(&mut self, model: LocalModel) -> u64 {
-        let status = self.status(model);
-        if status.present && !status.outdated() {
-            0
-        } else {
-            status.size
-        }
+        self.status(model).leftover()
     }
 
     /// Une ancienne version, que son téléchargement remplacerait.
@@ -606,8 +636,13 @@ impl LocalModels {
 
     /// Octets que les téléchargements en cours ont encore à écrire.
     fn still_coming(&self) -> u64 {
-        let left = |(model, dl): (&LocalModel, &Download)| model.left(dl.progress.as_ref());
-        self.downloads.iter().map(left).sum()
+        self.downloads.values().map(Download::left).sum()
+    }
+
+    /// Refuse un téléchargement de `size` octets si `room` dit qu'il ne tient
+    /// pas avec ceux en cours.
+    fn fits(&self, size: u64, room: impl Fn(u64) -> Result<(), String>) -> Result<(), String> {
+        room(self.still_coming() + size)
     }
 
     /// Un autre téléchargement écrit dans son dossier : celui de sa langue
@@ -622,10 +657,15 @@ impl LocalModels {
 
     /// `model` a changé sur le disque : ce qui en était su, et de ce qui
     /// partage son dossier (la langue, ses voix et, en français, la voix de
-    /// lecture), est à revoir ; un refus de supprimer un voisin ne tient plus.
+    /// lecture) ou ses fichiers (l'autre variante d'Hibiki), est à revoir ; un
+    /// refus de supprimer un voisin ne tient plus.
     fn changed(&mut self, model: LocalModel) {
         self.changes += 1;
         self.status.remove(&model);
+        if let LocalModel::Hibiki(_) = model {
+            self.status
+                .retain(|m, _| !matches!(m, LocalModel::Hibiki(_)));
+        }
         if let Some(language) = model.pocket_language() {
             let elsewhere = |m: &LocalModel| m.pocket_language() != Some(language);
             self.status.retain(|m, _| elsewhere(m));
@@ -673,8 +713,8 @@ impl VoxApp {
     }
 
     /// Ouvre la confirmation de suppression du modèle.
-    pub(super) fn ask_local_delete(&mut self, model: LocalModel) {
-        self.local_models.confirm = Some(model);
+    pub(super) fn ask_local_delete(&mut self, model: LocalModel, what: Delete) {
+        self.local_models.confirm = Some((model, what));
     }
 
     /// Progression et fin des téléchargements (appelé à chaque image).
@@ -869,23 +909,9 @@ impl VoxApp {
         models: impl IntoIterator<Item = LocalModel>,
         ctx: &egui::Context,
     ) {
-        let cache = voxbridge_paths::cache_dir("").unwrap_or_default();
-        let mut coming = self.local_models.still_coming();
         for model in models {
-            let state = self.fetch_state(model);
-            if !state.startable() {
-                continue;
-            }
-            // Un téléchargement repris a déjà une part de ses octets.
-            let started = self.local_models.leftover(model);
-            let left = state.missing_bytes().saturating_sub(started) + model.unpacked();
-            match reserve(&mut coming, left, |all| {
-                voxbridge_fetch::check_space(&cache, all)
-            }) {
-                Ok(()) => self.start_local_download(model, ctx),
-                Err(e) => {
-                    self.local_models.errors.insert(model, e);
-                }
+            if self.fetch_state(model).startable() {
+                self.start_local_download(model, ctx);
             }
         }
     }
@@ -955,7 +981,15 @@ impl VoxApp {
         }
     }
 
+    /// Lance un téléchargement, s'il tient sur le disque avec ceux en cours.
     fn begin_download(&mut self, model: LocalModel, ctx: &egui::Context) {
+        let to_write = model.to_write(self.local_models.leftover(model));
+        let cache = voxbridge_paths::cache_dir("").unwrap_or_default();
+        let room = |all| voxbridge_fetch::check_space(&cache, all);
+        if let Err(e) = self.local_models.fits(to_write, room) {
+            self.local_models.errors.insert(model, e);
+            return;
+        }
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let ctx = ctx.clone();
@@ -967,6 +1001,8 @@ impl VoxApp {
             Download {
                 rx,
                 cancel,
+                to_write,
+                unpacked: model.unpacked(),
                 progress: None,
             },
         );
@@ -975,16 +1011,18 @@ impl VoxApp {
     /// « Supprimer … ? » : la suppression n'a lieu qu'après confirmation.
     pub(super) fn local_delete_modal(&mut self, ctx: &egui::Context) {
         use crate::i18n::tr;
-        let Some(model) = self.local_models.confirm else {
+        let Some((model, what)) = self.local_models.confirm else {
             return;
         };
-        let present = self.local_models.present(model);
-        let removable = self.local_models.removable(model);
+        let current_stays = what == Delete::Old;
         let started = self.local_models.leftover(model) > 0;
-        let old = self
-            .local_models
-            .old(model)
-            .filter(|_| !present && !started);
+        let old = self.local_models.old(model);
+        let removable = match (&old, what) {
+            (Some(old), Delete::Old) => old.size,
+            _ => self.local_models.removable(model),
+        };
+        let present = self.local_models.present(model) && !current_stays;
+        let old = old.filter(|_| !present && !started);
         // Variantes de Hibiki : leurs fichiers communs ne sont pas comptés. Les
         // autres modèles n'en ont pas (une ancienne version qui sert encore ou
         // une langue Pocket peuvent seulement être plus légères).
@@ -1026,6 +1064,7 @@ impl VoxApp {
             |ui| {
                 crate::kit::modal_text(ui, &tr!("local_models.will_be_freed_on_disk"), false);
                 let after = match (&foreign, &again) {
+                    _ if current_stays => tr!("local_models.the_current_version_stays").to_owned(),
                     _ if old.is_some() => String::new(),
                     _ if !present => {
                         tr!("local_models.the_next_download_will_start_over").to_owned()
@@ -1069,7 +1108,7 @@ impl VoxApp {
             // Revérifié : un flux a pu démarrer pendant que la fenêtre était ouverte.
             let result = match self.local_model_in_use(model).filter(|_| present) {
                 Some(reason) => Err(reason.to_owned()),
-                None => model.remove(),
+                None => model.remove(what),
             };
             match result {
                 Ok(freed) => {
@@ -1159,19 +1198,30 @@ fn pocket_voice_serves(
 mod tests {
     use super::*;
 
-    /// « Tout télécharger » : ce qui tient part, dans l'ordre ; un plus petit
-    /// après un trop gros aussi.
+    /// Un téléchargement dont il reste `left` octets à écrire.
+    fn running(left: u64) -> Download {
+        Download {
+            rx: mpsc::channel().1,
+            cancel: Arc::default(),
+            to_write: left,
+            unpacked: 0,
+            progress: None,
+        }
+    }
+
+    /// Lancés ensemble ou l'un après l'autre, les téléchargements se comptent
+    /// ensemble ; un plus petit part encore après un trop gros.
     #[test]
     fn downloads_start_only_if_they_fit_together() {
-        let started = |free: u64, sizes: &[u64]| -> Vec<u64> {
-            let mut coming = 1;
-            let room = |all| (all <= free).then_some(()).ok_or_else(String::new);
-            let fits = |size: &&u64| reserve(&mut coming, **size, room).is_ok();
-            sizes.iter().filter(fits).copied().collect()
-        };
-        assert_eq!(started(10, &[6, 6]), [6]);
-        assert_eq!(started(13, &[6, 6]), [6, 6]);
-        assert_eq!(started(10, &[12, 3]), [3]);
+        let room = |all| (all <= 10).then_some(()).ok_or_else(String::new);
+        let mut models = LocalModels::default();
+        assert!(models.fits(6, room).is_ok());
+        models.downloads.insert(LocalModel::D3Mini, running(6));
+        assert!(models.fits(6, room).is_err() && models.fits(4, room).is_ok());
+        // Ce qui est reçu ne compte plus.
+        let arriving = models.downloads.get_mut(&LocalModel::D3Mini).unwrap();
+        arriving.progress = Some(("modele".into(), 4, 6));
+        assert!(models.fits(6, room).is_ok());
     }
 
     /// Une archive s'extrait à côté d'elle-même : la place des deux, jusqu'à
@@ -1180,16 +1230,84 @@ mod tests {
     fn an_archive_needs_room_for_what_it_holds() {
         let archive = LocalModel::Asr(AsrModel::Nemotron);
         let (download, disk) = archive.sizes().unwrap();
-        let at = |file: &str, done| (file.to_owned(), done, download);
-        assert_eq!(archive.left(None), download + disk);
-        assert_eq!(
-            archive.left(Some(&at("a.tar.bz2", 100))),
-            download - 100 + disk
-        );
-        assert_eq!(archive.left(Some(&at(EXTRACTING, download))), disk);
+        assert_eq!(archive.to_write(0), download + disk);
+        assert_eq!(archive.to_write(100), download - 100 + disk);
+        let left = |file: &str, done| {
+            let mut dl = running(archive.to_write(0));
+            dl.unpacked = archive.unpacked();
+            dl.progress = Some((file.to_owned(), done, download));
+            dl.left()
+        };
+        assert_eq!(left("a.tar.bz2", 100), download - 100 + disk);
+        assert_eq!(left(EXTRACTING, download), disk);
         // Un fichier posé tel quel.
         let file = LocalModel::Asr(AsrModel::Cohere);
-        assert_eq!(file.left(None), file.sizes().unwrap().0);
+        assert_eq!(file.to_write(0), file.sizes().unwrap().0);
+    }
+
+    fn old(size: u64, serves: bool) -> Option<Old> {
+        let names = None;
+        Some(Old {
+            names,
+            size,
+            serves,
+        })
+    }
+
+    /// Absent, commencé, à jour, avec un reste, dépassé, dépassé et sa mise à
+    /// jour commencée : ce qui en est dit et compté.
+    #[test]
+    fn what_is_on_disk_is_counted_whatever_its_state() {
+        let cases = [
+            // présent, taille, ancienne → dépassé, reste, total
+            ((false, 0, None), (false, 0, 0)),
+            ((false, 3, None), (false, 3, 3)),
+            ((true, 9, None), (false, 0, 9)),
+            ((true, 9, old(5, false)), (false, 0, 14)),
+            ((true, 0, old(5, true)), (true, 0, 5)),
+            ((true, 3, old(5, true)), (true, 3, 8)),
+            // Une ancienne version qui ne sert plus, seule sur le disque.
+            ((false, 0, old(5, false)), (false, 0, 5)),
+        ];
+        let model = LocalModel::LlamaCpp;
+        for ((present, size, old), (outdated, leftover, taken)) in cases {
+            let mut models = LocalModels::default();
+            let disk = OnDisk { present, size, old };
+            models.status.insert(model, disk);
+            assert_eq!(models.present(model), present);
+            assert_eq!(models.status(model).outdated(), outdated);
+            assert_eq!(models.leftover(model), leftover);
+            assert_eq!(models.removable(model), taken);
+            assert_eq!(models.taken(&[model]), taken);
+        }
+    }
+
+    /// Les fichiers communs aux deux variantes d'Hibiki se comptent une fois,
+    /// et l'arrivée de l'une change ce que l'autre libère.
+    #[test]
+    fn the_two_hibiki_share_their_files() {
+        let both = HibikiWeights::ALL.map(LocalModel::Hibiki);
+        let whole = both.map(|m| m.sizes().unwrap().1);
+        let common = 385;
+        let on_disk = |size| OnDisk {
+            present: true,
+            size,
+            old: None,
+        };
+        let mut models = LocalModels::default();
+        models.status.insert(both[0], on_disk(whole[0]));
+        models.status.insert(both[1], OnDisk::default());
+        models.status.insert(LocalModel::D3Mini, on_disk(1));
+        assert_eq!(models.taken(&both), whole[0]);
+        models.changed(both[1]);
+        assert_eq!(
+            models.status.keys().collect::<Vec<_>>(),
+            [&LocalModel::D3Mini]
+        );
+        for (model, whole) in both.into_iter().zip(whole) {
+            models.status.insert(model, on_disk(whole - common));
+        }
+        assert_eq!(models.taken(&both), whole[0] + whole[1] - common);
     }
 
     /// La langue Pocket et ses voix partagent un dossier : rien ne s'y supprime
@@ -1200,12 +1318,7 @@ mod tests {
         let voice = LocalModel::PocketVoice(Language::French, voxbridge_pocket::VOICES[0]);
         let other = LocalModel::PocketLanguage(Language::German);
         let mut models = LocalModels::default();
-        let dl = Download {
-            rx: mpsc::channel().1,
-            cancel: Arc::default(),
-            progress: None,
-        };
-        models.downloads.insert(voice, dl);
+        models.downloads.insert(voice, running(1));
         assert!(models.shares_a_download(language));
         // Le sien se montre autrement ; une autre langue a son dossier.
         assert!(!models.shares_a_download(voice) && !models.shares_a_download(other));
@@ -1234,12 +1347,7 @@ mod tests {
             if let Some(last) = last {
                 tx.send(last).unwrap();
             }
-            let dl = Download {
-                rx,
-                cancel: Arc::default(),
-                progress: None,
-            };
-            (tx, dl)
+            (tx, Download { rx, ..running(2) })
         };
         let (alive, mut dl) = download(None);
         assert_eq!(dl.drain(), None);
