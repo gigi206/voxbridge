@@ -32,7 +32,7 @@ use voxbridge_gemini::turns::MUTE_AFTER;
 
 use super::SOUND_PEAK;
 use super::listening::{RATE, TICK};
-use super::originals::Originals;
+use super::originals::{ORPHAN, Originals};
 use crate::flows;
 
 /// Une fois le texte arrivé : sans nouveau fragment depuis ce délai, plus rien ne vient
@@ -272,6 +272,9 @@ fn elided(text: &str) -> bool {
 pub struct Pairing {
     phrases: Phrases,
     originals: Originals,
+    /// Arrivée du dernier fragment entendu, tant que sa traduction peut
+    /// encore venir.
+    awaited: Option<f64>,
 }
 
 impl Pairing {
@@ -283,6 +286,14 @@ impl Pairing {
     /// Fragment de l'entendu arrivé à `now`.
     pub fn heard(&mut self, fragment: &str, now: f64) {
         self.originals.heard(fragment, now);
+        self.awaited = Some(now);
+    }
+
+    /// Vrai une fois, quand le dernier entendu ne sera plus traduit : muet
+    /// depuis [`ORPHAN`], et aucune phrase traduite en cours.
+    pub fn gives_up(&mut self, now: f64) -> bool {
+        let over = |at: &mut f64| now - *at >= ORPHAN;
+        self.phrases.idle() && self.awaited.take_if(over).is_some()
     }
 
     /// Fragment de la traduction arrivé à `now`.

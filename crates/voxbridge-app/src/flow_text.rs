@@ -195,6 +195,9 @@ impl FlowText {
             Arrival::Sentences => Vec::new(),
         };
         self.write(&events, now);
+        if self.pairing.gives_up(now) {
+            self.writer.lock().give_up_heard(self.track);
+        }
         !events.is_empty()
     }
 
@@ -540,6 +543,45 @@ mod tests {
         let start = t.entries()[0].start.unwrap();
         assert!((start - 31.0).abs() < 1e-9, "{start}");
         assert!(t.entries().iter().all(|e| e.translated));
+    }
+
+    /// « Oui, d'accord. », déjà dans la langue d'arrivée : Gemini l'entend et
+    /// ne le traduira jamais. La réponse à la phrase d'avant revient.
+    #[test]
+    fn words_never_translated_do_not_hold_the_reply_for_ever() {
+        use voxbridge_core::assistant::{Action, Anticipation, EarlyPress};
+        let mut seance = Seance::default();
+        let access = seance.access();
+        let mut text = FlowText::new(&access, APP, Arrival::Fragments, Covered::default());
+        text.on_event_at(&transcript(TranscriptKind::Source, "When is it due?"), 1.0);
+        let said = transcript(TranscriptKind::Translation, "Pour quand est-ce ?");
+        text.on_event_at(&said, 1.4);
+        let shared = access.transcript();
+        let mut reply = Anticipation::new(EarlyPress::Wait);
+        let mut shown = None;
+        let mut now = 1.5;
+        let mut run = |text: &mut FlowText, now: &mut f64, until: f64| {
+            while *now < until {
+                text.tick_at(*now);
+                let t = lock_transcript(&shared);
+                if let Some(Action::Ask(ask)) = reply.poll(&t, *now) {
+                    reply.answered(ask.id);
+                    shown = Some(ask.id);
+                }
+                *now += 0.1;
+            }
+            let t = lock_transcript(&shared);
+            (reply.press(&t, *now), shown)
+        };
+        let (action, first) = run(&mut text, &mut now, 6.0);
+        assert_eq!(action, Action::Show(first.unwrap()));
+        text.on_event_at(&transcript(TranscriptKind::Source, "Oui, d'accord."), now);
+        // Sa traduction peut encore venir.
+        let (action, _) = run(&mut text, &mut now, 10.0);
+        assert_eq!(action, Action::Wait);
+        // Elle ne viendra plus.
+        let (action, last) = run(&mut text, &mut now, 17.0);
+        assert_eq!(action, Action::Show(last.unwrap()));
     }
 
     #[test]

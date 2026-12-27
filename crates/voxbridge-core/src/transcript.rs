@@ -505,6 +505,11 @@ impl Transcript {
         }
     }
 
+    /// L'entendu de `track` ne sera plus traduit : rien n'est plus attendu.
+    pub fn give_up_heard(&mut self, track: impl Into<Track>) {
+        self.lane_mut(track).heard_at = None;
+    }
+
     /// Détection locale de la parole de `track` : début (`true`) ou fin à `at`.
     pub fn speech(&mut self, track: impl Into<Track>, started: bool, at: f64) {
         let lane = self.lane_mut(track);

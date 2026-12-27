@@ -29,7 +29,7 @@ const SETTLE: f64 = 2.0;
 /// traduira plus, elle revient à la phrase traduite d'avant. Rejeu S-o :
 /// traduction arrivée jusqu'à 7,4 s après la fin entendue (phrases courtes
 /// traduites avec la suivante).
-const ORPHAN: f64 = 10.0;
+pub(super) const ORPHAN: f64 = 10.0;
 /// Au plus tant de caractères après la dernière traduction : un reste de
 /// phrase, qui la rejoint. Au-delà, une parole que Gemini ne traduit pas (déjà
 /// dans la langue d'arrivée), qui s'écrit à part.
