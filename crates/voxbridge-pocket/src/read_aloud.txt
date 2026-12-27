@@ -614,7 +614,9 @@ fr|On soupçonne Karim M. le premier jour. → On soupçonne Karim emme le premi
 fr|La C.G.T. M. Roy l'a reçu. Le plan B. M. Roy prévient. → La C.G.T. Monsieur Roy l'a reçu. Le plan B. Monsieur Roy prévient.
 fr|Une aide aux P.M.E. Elles embauchent. → Une aide aux PME. Elles embauchent.
 fr|Merci Mme. Bonne journée. Merci Mr. À bientôt. → Merci Madame. Bonne journée. Merci Monsieur. À bientôt.
-fr|Le coureur 1 part vite, la fusée Ariane 1 part de Kourou. Le soir 1 part de pizza. → Le coureur un part vite, la fusée Ariane un part de Kourou. Le soir une part de pizza.
+fr|Le coureur 1 part vite. Dans le verre 1 part de rhum, pour le ciment 1 part suffit. → Le coureur un part vite. Dans le verre une part de rhum, pour le ciment une part suffit.
+fr|À Paris M. L'Hermitte est élu. Merci M. L'Europe attendra. → À Paris Monsieur L'Hermitte est élu. Merci Monsieur. L'Europe attendra.
+fr|Merci Mme. L'Europe attendra. Les P.M.E. L'État les aide. → Merci Madame. L'Europe attendra. Les PME. L'État les aide.
 fr|Bonjour M. Votre dossier est prêt. Merci M. Le Goff. → Bonjour Monsieur. Votre dossier est prêt. Merci Monsieur Le Goff.
 fr|Bien avant J.-C. Les Grecs naviguaient. → Bien avant Jésus-Christ. Les Grecs naviguaient.
 fr|Il est arrivé avant J.-C. Dupont. → Il est arrivé avant J.-C. Dupont.

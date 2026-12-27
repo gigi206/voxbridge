@@ -453,9 +453,9 @@ pub(crate) fn a_sentence_opens(text: &str, language: Language) -> bool {
     let mut words = text.split_whitespace();
     let (first, second) = (words.next().unwrap_or_default(), words.next());
     let mut letters = first.chars().skip(1);
-    // « L'équipe », pas « J. D'Ormesson ».
+    // « L'équipe », « L'Europe », « D'abord », pas « J. D'Ormesson ».
     let elided = letters.next().is_some_and(|c| "'’".contains(c))
-        && letters.next().is_some_and(char::is_lowercase);
+        && (first.starts_with('L') || letters.next().is_some_and(char::is_lowercase));
     let capital = first.starts_with(char::is_uppercase);
     language == Language::French && capital && elided
         || opens_a_sentence(first_word(first), language)

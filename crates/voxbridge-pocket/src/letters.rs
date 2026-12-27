@@ -996,10 +996,15 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         ),
         // « Karim M. Il est jugé », « Merci M. Bonne journée » : une phrase finie.
         rule_before(&format!(r"({FIRST_NAME}|\b(?:{greetings})~)M\."), |c, after| {
-            if after.is_empty() || stop(after).is_empty() {
+            let said = after_a_name(&c[1]);
+            // « À Paris M. L'Hermitte » : un nom.
+            let name = said == "emme"
+                && after.trim_start().starts_with('L')
+                && after.chars().filter(|c| c.is_alphabetic()).nth(1).is_some_and(char::is_uppercase);
+            if name || after.is_empty() || stop(after).is_empty() {
                 c[0].into()
             } else {
-                format!("{}{}.", &c[1], after_a_name(&c[1]))
+                format!("{}{said}.", &c[1])
             }
         }),
         // « la C.G.T. M. Martinez », « le plan B. M. le maire » : la phrase d'avant
@@ -1092,20 +1097,11 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
                 None if &c[2] == "1" || c[3].ends_with(['s', 'x']) => format!("{} {}", gender(&c[2], true), &c[3]),
                 _ => c[0].into(),
             }),
-        // « 1 part de tarte », « le soir 1 part » ; « le bus 1 part », « la fusée
-        // Ariane 1 part » est un verbe, « 2,1 part » une décimale.
+        // « 1 part de tarte », « dans le verre 1 part de rhum » ; « le bus 1 part »
+        // est un verbe, « 2,1 part » une décimale.
         rule(
-            r"(\d,|\b(?:[lL]e|[bB]us|[tT]rain|[gG]roupe|[éÉ]quipe|numéro)~|\b[lL](?:['’]|[ea]~)([\p{L}-]+)~(?:\p{Lu}[\p{L}-]+~)?)?\b1 part\b",
-            |c| {
-                let time = c
-                    .get(2)
-                    .is_some_and(|m| ["jour", "matin", "midi", "soir"].contains(&m.as_str()));
-                match c.get(1) {
-                    Some(before) if time => format!("{}une part", before.as_str()),
-                    Some(_) => c[0].into(),
-                    None => "une part".into(),
-                }
-            },
+            r"(\d,|\b(?:[lL]e|avion|bateau|[bB]us|coureur|[éÉ]quipe|[gG]roupe|métro|navette|numéro|[tT]rain|tram|vol)~)?\b1 part\b",
+            |c| c.get(1).map_or("une part", |_| &c[0]).to_owned(),
         ),
         // Ce qui reste : nombres, même collés à des lettres (« MP3 », « GPT-5 »).
         rule(r"(\p{L}-?)?(\d+(?:,\d+)?)(\p{L})?", |c| {
