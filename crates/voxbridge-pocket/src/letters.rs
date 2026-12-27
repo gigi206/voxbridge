@@ -1000,7 +1000,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         monsieur(NOT_A_TITLE, r"(?:et|ou)[^\S\r\n]+M(?:me|lle|\.)"),
         monsieur(
             NOT_A_TITLE,
-            r"(?:l[ea][^\S\r\n]+|l['’])(?i:ambassadeur|bâtonnier|commissaire|consul|curé|député|directeur|gouverneur|juge|maire|ministre|premier|préfet|président|principal|procureur|professeur|proviseur|recteur|secrétaire|sénateur|sous-préfet)\b",
+            r"(?:l[ea][^\S\r\n]+|l['’])(?i:ambassadeur|bâtonnier|commissaire|consul|curé|député|directeur|gouverneur|juge|maire|ministre|premier ministre|préfet|président|procureur|professeur|proviseur|recteur|secrétaire|sénateur|sous-préfet)\b",
         ),
         monsieur(
             &format!("{NOT_A_TITLE}|{FIRST_NAME}"),
@@ -1081,7 +1081,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         // « 1 part de tarte » ; « le bus 1 part » est un verbe, « 2,1 part » une
         // décimale.
         rule(
-            r"(\d,|\b(?:[lL]e|bus|car|train|tram|tramway|métro|navette|ligne|vol|groupe|équipe|numéro|TER|TGV)~)?\b1 part\b",
+            r"(\d,|\b(?:[lL]e|bus|car|train|tram|tramway|métro|navette|ligne|vol|groupe|équipe|numéro)~)?\b1 part\b",
             |c| c.get(1).map_or("une part", |_| &c[0]).to_owned(),
         ),
         // Ce qui reste : nombres, même collés à des lettres (« MP3 », « GPT-5 »).

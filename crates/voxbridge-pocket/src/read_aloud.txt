@@ -610,6 +610,7 @@ fr|Une ville de 10 000 habitants, M. Nguyễn y vit. → Une ville de dix mill
 fr|Il reste 1 part de tarte. Il a 2,1 part de marché. → Il reste une part de tarte. Il a deux virgule un part de marché.
 fr|Ajouter 1 c. à s. Mélanger. → Ajouter une cuillère à soupe. Mélanger.
 fr|À Paris M. le maire et M. et Mme Roy ont dîné. → À Paris Monsieur le maire et Monsieur et Madame Roy ont dîné.
+fr|On soupçonne Karim M. le premier jour. → On soupçonne Karim emme le premier jour.
 fr|La C.G.T. M. Roy l'a reçu. Le plan B. M. Roy prévient. → La C.G.T. Monsieur Roy l'a reçu. Le plan B. Monsieur Roy prévient.
 fr|Une aide aux P.M.E. Elles embauchent. → Une aide aux PME. Elles embauchent.
 fr|Merci Mme. Bonne journée. Merci Mr. À bientôt. → Merci Madame. Bonne journée. Merci Monsieur. À bientôt.

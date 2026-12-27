@@ -372,8 +372,10 @@ fn lines(text: &str, language: Language) -> Vec<String> {
             || next.starts_with("- ")
             || numbered.as_ref().is_some_and(|rank| {
                 let first = rank.n == 1 && !(rank.dot && language == Language::German);
-                // Un compte à rebours, des ex æquo, un numéro sauté.
-                first || last[usize::from(rank.letter)] > 0
+                // Un compte à rebours, des ex æquo, un numéro sauté ; pas
+                // « il a gagné en⏎2024. ».
+                let last = last[usize::from(rank.letter)];
+                first || last > 0 && rank.n <= last + 3
             });
         // « une longue prépara-⏎tion » : la voix dit bien « prépara-tion » ; pas
         // « pré-⏎et post-opératoires », ni « A-⏎B- ».
@@ -753,6 +755,10 @@ mod tests {
             (
                 "Des soins pré-\net post-opératoires, groupe A-\nB- absent.",
                 "Des soins pré- et post-opératoires, groupe A- B- absent.",
+            ),
+            (
+                "1. Arriver\n2. Raconter en détail tout ce que l'équipe a fait de bien en\n2024. Puis partir",
+                "Un. Arriver. deux. Raconter en détail tout ce que l'équipe a fait de bien en deux mille vingt-quatre. Puis partir.",
             ),
             // Un compte à rebours, une signature.
             (
