@@ -2,7 +2,7 @@
 //! Gemini (la clé, ses modèles) et les services ajoutés ; sur cet
 //! ordinateur, les modèles rangés par rôle, à télécharger ou supprimer.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Align, Layout, Margin, RichText, Ui, vec2};
 use voxbridge_core::catalog::Activity;
@@ -989,24 +989,26 @@ fn line_text(ui: &mut Ui, model: LocalModel, view: &LineView, depth: u8, width: 
 
 /// D'où vient ce qui sert, quand ce n'est pas d'ici ou qu'il y a le choix.
 fn origin(model: LocalModel, foreign: Option<&(PathBuf, bool)>) -> Option<String> {
-    let nvidia = model == LocalModel::NvidiaLibraries;
-    match foreign {
-        Some((path, true)) => {
-            // Elles sont plusieurs : leur dossier.
-            let shown = path.parent().filter(|_| nvidia).unwrap_or(path);
-            let short = super::local_models::short_path(shown);
-            Some(if nvidia {
-                tr!("nvidia.system_in_use")
-            } else {
-                tr!("models_page.reused_file")
-            })
-        }
-        None if nvidia => match nvidia::copies() {
-            Copies::OursThenSystem => Some(tr!("nvidia.ours_in_use").to_owned()),
-            Copies::SystemNext => Some(tr!("nvidia.system_takes_over").to_owned()),
-            Copies::One | Copies::System | Copies::OursNext => None,
-        },
-        _ => None,
+    if model == LocalModel::NvidiaLibraries {
+        return nvidia_origin(nvidia::copies(), nvidia::foreign());
+    }
+    let (path, _) = foreign.filter(|(_, checked)| *checked)?;
+    let short = super::local_models::short_path(path);
+    Some(tr!("models_page.reused_file"))
+}
+
+/// De même pour les bibliothèques de NVIDIA ; `system` : l'une de celles du
+/// système, si elles servent.
+fn nvidia_origin(copies: Copies, system: Option<&Path>) -> Option<String> {
+    // Elles sont plusieurs : leur dossier.
+    let folder = system.and_then(Path::parent);
+    let short = folder.map_or_else(String::new, super::local_models::short_path);
+    match copies {
+        Copies::System => Some(tr!("nvidia.system_in_use")),
+        Copies::SystemFirst => Some(tr!("nvidia.system_first")),
+        Copies::OursThenSystem => Some(tr!("nvidia.ours_in_use").to_owned()),
+        Copies::SystemNext => Some(tr!("nvidia.system_takes_over").to_owned()),
+        Copies::One | Copies::OursNext => None,
     }
 }
 
@@ -1033,6 +1035,19 @@ mod tests {
 
     use super::*;
     use voxbridge_core::usages::Engine;
+
+    /// Celles du système servent : leur dossier, et si celles de voxbridge
+    /// resteraient derrière.
+    #[test]
+    fn the_nvidia_line_says_which_copy_serves() {
+        let system = Path::new("/usr/lib/cuda/libcublasLt.so.12.4.5.8");
+        let said = |copies| nvidia_origin(copies, Some(system)).unwrap();
+        let (chosen, first) = (said(Copies::System), said(Copies::SystemFirst));
+        assert!(chosen.contains("/usr/lib/cuda") && !chosen.contains("libcublasLt"));
+        assert!(first.contains("/usr/lib/cuda") && first.contains("LD_LIBRARY_PATH"));
+        assert!(!chosen.contains("LD_LIBRARY_PATH"));
+        assert_eq!(nvidia_origin(Copies::One, None), None);
+    }
 
     fn engine(sink: Sink) -> Engine {
         Engine {

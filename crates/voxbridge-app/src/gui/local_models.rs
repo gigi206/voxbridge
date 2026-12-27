@@ -210,6 +210,15 @@ impl LocalModel {
         }
     }
 
+    /// Dossier où il s'écrit (une voix Pocket : celui de sa langue).
+    fn dir(self) -> Option<PathBuf> {
+        let place = match self {
+            LocalModel::PocketVoice(l, _) => voxbridge_pocket::place(l),
+            _ => self.place(),
+        };
+        place.map(|p| p.dir().to_owned())
+    }
+
     /// Ce que voxbridge en a sur le disque.
     fn on_disk(self) -> OnDisk {
         if let LocalModel::PocketVoice(l, v) = self {
@@ -513,6 +522,8 @@ pub(super) fn progress_text(done: Option<(u64, u64)>) -> String {
 struct Download {
     rx: mpsc::Receiver<DownloadMsg>,
     cancel: Arc<AtomicBool>,
+    /// Le disque où il s'écrit ([`voxbridge_fetch::disk_of`]).
+    disk: Option<u64>,
     /// Octets à écrire à son départ, dont `unpacked` pour l'extraction.
     to_write: u64,
     unpacked: u64,
@@ -650,15 +661,21 @@ impl LocalModels {
         self.status(model).old.clone()
     }
 
-    /// Octets que les téléchargements en cours ont encore à écrire.
-    fn still_coming(&self) -> u64 {
-        self.downloads.values().map(Download::left).sum()
+    /// Octets que les téléchargements en cours ont encore à écrire sur `disk`.
+    fn still_coming(&self, disk: Option<u64>) -> u64 {
+        let here = self.downloads.values().filter(|dl| dl.disk == disk);
+        here.map(Download::left).sum()
     }
 
-    /// Refuse un téléchargement de `size` octets si `room` dit qu'il ne tient
-    /// pas avec ceux en cours.
-    fn fits(&self, size: u64, room: impl Fn(u64) -> Result<(), String>) -> Result<(), String> {
-        room(self.still_coming() + size)
+    /// Refuse un téléchargement de `size` octets sur `disk` si `room` dit qu'il
+    /// n'y tient pas avec ceux en cours.
+    fn fits(
+        &self,
+        size: u64,
+        disk: Option<u64>,
+        room: impl Fn(u64) -> Result<(), String>,
+    ) -> Result<(), String> {
+        room(self.still_coming(disk) + size)
     }
 
     /// Un autre téléchargement écrit dans son dossier : celui de sa langue
@@ -1012,9 +1029,11 @@ impl VoxApp {
     /// Lance un téléchargement, s'il tient sur le disque avec ceux en cours.
     fn begin_download(&mut self, model: LocalModel, ctx: &egui::Context) {
         let to_write = model.to_write(self.local_models.leftover(model));
-        let cache = voxbridge_paths::cache_dir("").unwrap_or_default();
-        let room = |all| voxbridge_fetch::check_space(&cache, all);
-        if let Err(e) = self.local_models.fits(to_write, room) {
+        // Son dossier : le cache peut mener à un autre disque.
+        let dir = model.dir().unwrap_or_default();
+        let disk = voxbridge_fetch::disk_of(&dir);
+        let room = |all| voxbridge_fetch::check_space(&dir, all);
+        if let Err(e) = self.local_models.fits(to_write, disk, room) {
             self.local_models.errors.insert(model, e);
             return;
         }
@@ -1029,6 +1048,7 @@ impl VoxApp {
             Download {
                 rx,
                 cancel,
+                disk,
                 to_write,
                 unpacked: model.unpacked(),
                 progress: None,
@@ -1134,6 +1154,8 @@ impl VoxApp {
             },
         );
         if answer == Some(true) {
+            // Effacées mais encore chargées, elles gardent leur place.
+            let held = present && model == LocalModel::NvidiaLibraries && nvidia::ours_in_use();
             // Revérifié : un flux a pu démarrer pendant que la fenêtre était ouverte.
             let result = match self.local_model_in_use(model).filter(|_| present) {
                 Some(reason) => Err(reason.to_owned()),
@@ -1143,9 +1165,12 @@ impl VoxApp {
                 Ok(freed) => {
                     self.local_models.errors.remove(&model);
                     let freed = crate::i18n::size(freed);
-                    self.local_models
-                        .notices
-                        .insert(model, tr!("local_models.deleted_freed"));
+                    let notice = if held {
+                        tr!("nvidia.freed_when_it_closes").to_owned()
+                    } else {
+                        tr!("local_models.deleted_freed")
+                    };
+                    self.local_models.notices.insert(model, notice);
                 }
                 Err(e) => {
                     self.local_models.errors.insert(model, e);
@@ -1270,6 +1295,7 @@ mod tests {
         Download {
             rx: mpsc::channel().1,
             cancel: Arc::default(),
+            disk: Some(1),
             to_write: left,
             unpacked: 0,
             progress: None,
@@ -1282,13 +1308,15 @@ mod tests {
     fn downloads_start_only_if_they_fit_together() {
         let room = |all| (all <= 10).then_some(()).ok_or_else(String::new);
         let mut models = LocalModels::default();
-        assert!(models.fits(6, room).is_ok());
+        assert!(models.fits(6, Some(1), room).is_ok());
         models.downloads.insert(LocalModel::D3Mini, running(6));
-        assert!(models.fits(6, room).is_err() && models.fits(4, room).is_ok());
+        assert!(models.fits(6, Some(1), room).is_err() && models.fits(4, Some(1), room).is_ok());
+        // Sur un autre disque, il ne prend pas cette place.
+        assert!(models.fits(6, Some(2), room).is_ok());
         // Ce qui est reçu ne compte plus.
         let arriving = models.downloads.get_mut(&LocalModel::D3Mini).unwrap();
         arriving.progress = Some(("modele".into(), 4, 6));
-        assert!(models.fits(6, room).is_ok());
+        assert!(models.fits(6, Some(1), room).is_ok());
     }
 
     /// Une archive s'extrait à côté d'elle-même : la place des deux, jusqu'à

@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 use eframe::egui::Ui;
 
 use super::VoxApp;
+use voxbridge_core::config::ServiceConfig;
+
 use crate::guarded::guarded;
 use crate::i18n::tr;
 use crate::icons;
@@ -176,6 +178,12 @@ impl KeyStore {
         self.known(id)
     }
 
+    /// La clé qu'il faut à ce service est là ; s'il n'en faut pas, rien n'est
+    /// demandé au trousseau.
+    pub fn has_needed(&mut self, service: &ServiceConfig) -> bool {
+        service.needs_key() && self.get(&KeyId::Service(service.id.clone())).is_some()
+    }
+
     /// La clé déjà lue (rien n'est demandé).
     pub fn known(&self, id: &KeyId) -> Option<&(String, KeySource)> {
         match self.slots.get(id) {
@@ -296,6 +304,8 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    use voxbridge_core::config::TriageProtocol;
+
     use super::*;
     use crate::i18n::stopped_unexpectedly;
 
@@ -320,6 +330,24 @@ mod tests {
             None => answer(id, count.fetch_add(1, Ordering::SeqCst)),
         };
         (KeyStore::new(read, || {}), reads)
+    }
+
+    /// Un trousseau fermé ne se montre pas pour un serveur sans clé.
+    #[test]
+    fn a_service_without_a_key_asks_for_nothing() {
+        let (mut keys, reads) = store(|_, _| unreadable("verrouillé", true));
+        let mut service = ServiceConfig {
+            id: "ici".into(),
+            protocol: TriageProtocol::Chat,
+            keyless: true,
+            ..ServiceConfig::default()
+        };
+        assert!(!keys.has_needed(&service));
+        assert_eq!(reads.load(Ordering::SeqCst), 0);
+        assert_eq!(keys.any_trouble(), None);
+        service.keyless = false;
+        assert!(!keys.has_needed(&service));
+        assert!(keys.any_trouble().is_some());
     }
 
     #[test]

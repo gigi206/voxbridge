@@ -8,8 +8,9 @@ HERE=${APPDIR:-$(dirname "$(readlink -f "$0")")}
 # Les bibliothèques NVIDIA ne sont pas dans l'AppImage : voxbridge les
 # télécharge dans ce dossier (nvidia.rs), un par version de CUDA : la première
 # ligne de la liste. Le programme CUDA les cherche par le descripteur 9 (son
-# RUNPATH, build_appimage.sh), puis parmi celles du système ; LD_LIBRARY_PATH,
-# lui, vaudrait aussi pour llama-server et tout ce que voxbridge lance.
+# RUNPATH, build_appimage.sh), puis parmi celles du système. Pas par
+# LD_LIBRARY_PATH, qui vaudrait aussi pour llama-server et tout ce que voxbridge
+# lance ; s'il est déjà là, le chargeur le lit en premier (nvidia.rs le dit).
 read -r CUDA <"$HERE/usr/share/voxbridge/nvidia.txt"
 NVIDIA=$HOME/.cache/voxbridge/nvidia/$CUDA
 if [ -n "$CUDA" ] && [ -d "$NVIDIA" ] && [ -r "$NVIDIA" ]; then

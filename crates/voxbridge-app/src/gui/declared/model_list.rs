@@ -75,7 +75,7 @@ fn capability_label(m: &ServiceModel) -> (String, egui::Color32) {
         return (text.to_owned(), p.warn);
     }
     match m.capability {
-        Capability::Decision => (tr!("options.triage_and_text").into(), p.local),
+        Capability::Decision => (tr!("options.triage_only").into(), p.local),
         Capability::Text => (tr!("options.text").into(), p.local),
         Capability::Transcription => (tr!("options.listening").into(), p.local),
         Capability::Speech => {
@@ -485,6 +485,21 @@ mod tests {
         // Une recherche porte sur tous, essayés ou non.
         assert_eq!(ids("PETIT acme", true), ["acme/petit"]);
         assert!(ids("absent", false).is_empty());
+    }
+
+    /// Un modèle de décision ne sert qu'au tri : aucun choix de texte ne le
+    /// propose.
+    #[test]
+    fn a_decision_model_is_not_said_to_write_text() {
+        let label = |capability| {
+            let m = ServiceModel {
+                capability,
+                ..ServiceModel::default()
+            };
+            capability_label(&m).0
+        };
+        let (triage, text) = (label(Capability::Decision), label(Capability::Text));
+        assert!(!triage.is_empty() && !triage.contains(&text));
     }
 
     #[test]

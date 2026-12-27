@@ -99,13 +99,20 @@ fn bad_destination() -> String {
     tr!("fetch.invalid_destination_folder").to_owned()
 }
 
-/// Octets disponibles sur le disque de `path` (ou de son plus proche dossier
-/// existant).
+/// `path`, ou son plus proche dossier existant.
+fn existing(path: &Path) -> Option<&Path> {
+    path.ancestors().find(|p| p.exists())
+}
+
+/// Le disque où `path` s'écrira ; à comparer à un autre.
+pub fn disk_of(path: &Path) -> Option<u64> {
+    use std::os::unix::fs::MetadataExt;
+    Some(existing(path)?.metadata().ok()?.dev())
+}
+
+/// Octets disponibles sur le disque de `path`.
 pub fn free_space(path: &Path) -> Result<u64, String> {
-    let existing = path
-        .ancestors()
-        .find(|p| p.exists())
-        .ok_or_else(|| tr!("fetch.no_existing_folder"))?;
+    let existing = existing(path).ok_or_else(|| tr!("fetch.no_existing_folder"))?;
     let stat = rustix::fs::statvfs(existing).map_err(|e| disk(e.into()))?;
     Ok(stat.f_bavail.saturating_mul(stat.f_frsize))
 }

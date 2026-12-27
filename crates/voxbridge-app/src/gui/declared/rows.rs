@@ -178,7 +178,7 @@ impl VoxApp {
         };
         let badge = match &service {
             Some(s) => {
-                let has_key = self.service_tail(&s.id).is_some();
+                let has_key = self.keys.has_needed(s);
                 service_badge(s, has_key, self.keys.any_trouble().as_ref())
             }
             None => gemini_badge(self.gemini_source()),

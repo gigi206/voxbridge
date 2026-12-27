@@ -9,6 +9,7 @@
 //! relevées à la construction de l'AppImage (`scripts/liste_nvidia.py`), qui en
 //! porte la liste et la licence.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::AtomicBool;
@@ -251,6 +252,8 @@ pub enum Copies {
     One,
     /// Celle du système sert ; celle de voxbridge peut se télécharger.
     System,
+    /// Celle du système sert, et passerait devant celle de voxbridge.
+    SystemFirst,
     /// Celle du système sert encore ; celle de voxbridge, téléchargée depuis,
     /// au prochain lancement.
     OursNext,
@@ -266,16 +269,20 @@ pub fn copies() -> Copies {
         return Copies::One;
     }
     let system = foreign().is_some();
-    present(system, installed(), at_launch(), system_is_enough)
+    // Celle de voxbridge, là au lancement, n'a pas été prise : elle ne le
+    // serait pas davantage au prochain.
+    let first = || at_launch() || system_is_first();
+    present(system, installed(), first, system_is_enough)
 }
 
-/// `system` : celle du système est chargée ; `ours` et `at_launch` : celle de
-/// voxbridge est sur le disque, et y était au lancement ; `spare` : celle du
-/// système suffirait.
-fn present(system: bool, ours: bool, at_launch: bool, spare: impl Fn() -> bool) -> Copies {
+/// `system` : celle du système est chargée ; `ours` : celle de voxbridge est
+/// sur le disque ; `first` : celle du système passe devant ; `spare` : elle
+/// suffirait.
+fn present(system: bool, ours: bool, first: impl Fn() -> bool, spare: impl Fn() -> bool) -> Copies {
     match (system, ours) {
+        (true, _) if first() => Copies::SystemFirst,
         (true, false) => Copies::System,
-        (true, true) if !at_launch => Copies::OursNext,
+        (true, true) => Copies::OursNext,
         (false, true) if spare() => Copies::OursThenSystem,
         (false, false) if spare() => Copies::SystemNext,
         _ => Copies::One,
@@ -296,6 +303,20 @@ pub fn ours_in_use() -> bool {
 /// Supprimer celle de voxbridge laisse celle du système servir.
 pub fn system_takes_over() -> bool {
     foreign().is_some() || copies() == Copies::OursThenSystem
+}
+
+/// `LD_LIBRARY_PATH` mène à la copie du système : le chargeur le lit avant le
+/// dossier de voxbridge.
+fn system_is_first() -> bool {
+    static FIRST: OnceLock<bool> = OnceLock::new();
+    let dirs = || std::env::var_os("LD_LIBRARY_PATH").unwrap_or_default();
+    foreign().is_some_and(|library| *FIRST.get_or_init(|| in_one_of(library, &dirs())))
+}
+
+/// `library` est dans un de ces dossiers (séparés par « : »), liens suivis.
+fn in_one_of(library: &Path, dirs: &OsStr) -> bool {
+    let folder = library.parent().and_then(|dir| dir.canonicalize().ok());
+    folder.is_some() && std::env::split_paths(dirs).any(|dir| dir.canonicalize().ok() == folder)
 }
 
 /// Celle du système suffirait au programme en cours ; faux tant que ce n'est
@@ -347,16 +368,35 @@ mod tests {
     #[test]
     fn ours_and_the_system_copy_take_over_from_each_other() {
         let never = || panic!("rien à demander au système");
-        assert_eq!(present(true, false, false, never), Copies::System);
-        // Supprimée depuis le lancement, sans avoir servi.
-        assert_eq!(present(true, false, true, never), Copies::System);
-        assert_eq!(present(true, true, false, never), Copies::OursNext);
-        // Là au lancement et pas prise : une relance n'y changera rien.
-        assert_eq!(present(true, true, true, never), Copies::One);
-        assert_eq!(present(false, true, true, || true), Copies::OursThenSystem);
-        assert_eq!(present(false, true, true, || false), Copies::One);
-        assert_eq!(present(false, false, true, || true), Copies::SystemNext);
-        assert_eq!(present(false, false, true, || false), Copies::One);
+        let (yes, no) = (|| true, || false);
+        assert_eq!(present(true, false, no, never), Copies::System);
+        assert_eq!(present(true, true, no, never), Copies::OursNext);
+        // Télécharger celle de voxbridge, ou relancer, n'y changera rien.
+        assert_eq!(present(true, false, yes, never), Copies::SystemFirst);
+        assert_eq!(present(true, true, yes, never), Copies::SystemFirst);
+        assert_eq!(present(false, true, never, yes), Copies::OursThenSystem);
+        assert_eq!(present(false, true, never, no), Copies::One);
+        assert_eq!(present(false, false, never, yes), Copies::SystemNext);
+        assert_eq!(present(false, false, never, no), Copies::One);
+    }
+
+    /// Le dossier de la variable peut être un lien (`/usr/local/cuda`).
+    #[test]
+    fn a_library_is_found_in_the_searched_folders() {
+        let root = std::env::temp_dir().join(format!("voxbridge-chemin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("cuda-12.4/lib64")).unwrap();
+        std::fs::create_dir_all(root.join("autre")).unwrap();
+        std::os::unix::fs::symlink(root.join("cuda-12.4"), root.join("cuda")).unwrap();
+        let library = root.join("cuda-12.4/lib64/libcublasLt.so.12.4.5.8");
+        let found = |dirs: &str| {
+            let dirs = dirs.replace('@', root.to_str().unwrap());
+            in_one_of(&library, OsStr::new(&dirs))
+        };
+        let there = found("@/autre:@/cuda/lib64");
+        let elsewhere = found("@/autre::@/absent") || found("");
+        std::fs::remove_dir_all(&root).unwrap();
+        assert!(there && !elsewhere);
     }
 
     #[test]
