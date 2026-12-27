@@ -1220,15 +1220,20 @@ fn sentence(
                 (None, true) => (14.0, p.sub),
                 (None, false) => (14.0, p.text),
             };
-            if !text.is_empty() {
+            // Le passage cité se repère à son premier texte.
+            let mut cited = line.cited;
+            let mut write = |text: &str, size, color| {
                 let mut rich = RichText::new(text).font(regular(size)).color(color);
-                if line.cited {
+                if std::mem::take(&mut cited) {
                     rich = rich.background_color(kit::mix(p.well, p.warn, 0.3));
                 }
                 ui.add(egui::Label::new(rich).wrap());
+            };
+            if !text.is_empty() {
+                write(text, size, color);
             }
             if let Some(t) = below {
-                ui.add(egui::Label::new(RichText::new(t).font(regular(14.0)).color(p.text)).wrap());
+                write(t, 14.0, p.text);
             }
         });
     });

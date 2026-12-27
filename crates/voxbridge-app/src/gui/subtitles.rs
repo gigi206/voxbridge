@@ -326,7 +326,13 @@ pub(super) fn history_of(
         .iter()
         .filter(|e| tracks.contains(&e.track))
         .collect();
-    let at = cited.and_then(|c| c.find(&all));
+    // Un original peut couvrir plusieurs traductions : c'est sous la première
+    // qu'il se lit.
+    let shown = |i: usize| {
+        let same = |k: &usize| all[*k].track == all[i].track && all[*k].reading(view).is_some();
+        (0..=i).rev().find(same).unwrap_or(i)
+    };
+    let at = cited.and_then(|c| c.find(&all)).map(shown);
     let last = all.len().saturating_sub(SHOWN);
     let from = at.map_or(last, |i| last.min(i.saturating_sub(ABOVE_CITED)));
     let to = all.len().min(from + SHOWN);
@@ -586,6 +592,41 @@ mod tests {
         assert_eq!(state.engine, Some("Cohere"));
         assert_eq!(state.relay.as_deref(), Some("clé refusée"));
         assert_eq!(state.notice.as_deref(), Some("chargement"));
+    }
+
+    /// Une phrase rendue en deux traductions, la seconde citée : dans la vue
+    /// de l'original, le passage montré est celui qui le porte.
+    #[test]
+    fn a_quote_covered_by_the_previous_original_is_shown_there() {
+        use voxbridge_core::stt::SttEvent;
+        let mut t = Transcript::default();
+        let texts = [
+            ("I wanted to sum up.", "Je voulais faire le point."),
+            ("So here we go.", ""),
+        ];
+        for (id, (text, original)) in (0..).zip(texts) {
+            let said = SttEvent::Final {
+                id,
+                text: text.into(),
+                start: Some(id as f64),
+                end: Some(id as f64 + 1.0),
+                provisional: false,
+            };
+            let text = original.into();
+            t.apply(Voice::Them, &said, 5.0);
+            t.apply(Voice::Them, &SttEvent::Original { id, text }, 5.0);
+        }
+        let quote = recap::Line {
+            track: Voice::Them.into(),
+            id: 1,
+            at: 1.0,
+        };
+        let cited = |view| {
+            let h = history_of(&t, &Track::ALL, Some(&quote), view, theme::pal());
+            h.lines.iter().position(|line| line.cited)
+        };
+        assert_eq!(cited(TranslatedView::Original), Some(0));
+        assert_eq!(cited(TranslatedView::Both), Some(1));
     }
 
     #[test]
