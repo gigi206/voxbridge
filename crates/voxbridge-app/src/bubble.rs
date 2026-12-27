@@ -7,13 +7,14 @@
 //! §14 et §16). Lancé sans `WAYLAND_DISPLAY` (winit choisit alors X11), il
 //! lit ses ordres sur l'entrée standard et s'arrête quand elle se ferme.
 
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use eframe::egui::text::{LayoutJob, TextWrapping};
+use eframe::egui::text::LayoutJob;
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Pos2, Rect, Stroke, Vec2, ViewportCommand,
+    self, Align, Align2, Color32, CornerRadius, FontId, Galley, Painter, Pos2, Rect, Stroke, Vec2,
+    ViewportCommand,
 };
 
 use crate::i18n::tr;
@@ -28,7 +29,9 @@ const BARS: usize = 17;
 const ACCENT: Color32 = Color32::from_rgb(0x19, 0xAA, 0xD8);
 /// Durées d'affichage des messages de fin.
 const NOTHING_FOR: Duration = Duration::from_millis(1200);
-const ERROR_FOR: Duration = Duration::from_secs(3);
+const ERROR_FOR: Duration = Duration::from_secs(5);
+/// Place d'un message, loin des bords ronds.
+const TEXT_W: f32 = W - 24.0;
 
 /// Ordre envoyé à la bulle (une ligne de texte).
 #[derive(Debug, Clone, PartialEq)]
@@ -208,17 +211,27 @@ impl Bubble {
                 } else {
                     Color32::from_gray(200)
                 };
-                // Coupé à la largeur, et non à un nombre de signes : un signe
-                // chinois est bien plus large.
-                let mut job =
-                    LayoutJob::simple_singleline(text.clone(), FontId::proportional(14.0), color);
-                job.wrap = TextWrapping::truncate_at_width(W - 24.0);
-                let line = p.layout_job(job);
-                p.galley(rect.center() - line.size() / 2.0, line, color);
+                let text = message(p, text, color);
+                p.galley(rect.center() - text.size() / 2.0, text, color);
             }
             Show::Hidden => {}
         }
     }
+}
+
+/// Message sur une ligne ou, trop long, sur deux en plus petit. Coupé à la
+/// largeur, et non à un nombre de signes : un signe chinois est bien plus
+/// large.
+fn message(p: &Painter, text: &str, color: Color32) -> Arc<Galley> {
+    let lines = |max_rows, size| {
+        let font = FontId::proportional(size);
+        let mut job = LayoutJob::simple(text.to_owned(), font, color, TEXT_W);
+        job.wrap.max_rows = max_rows;
+        job.halign = Align::LEFT;
+        p.layout_job(job)
+    };
+    let line = lines(1, 14.0);
+    if line.elided { lines(2, 12.0) } else { line }
 }
 
 impl eframe::App for Bubble {
@@ -312,5 +325,28 @@ mod tests {
         );
         assert_eq!(Order::parse("inconnu"), None);
         assert_eq!(Order::parse("niveau x"), None);
+    }
+
+    /// Un message long passe sur deux lignes, sans sortir de la bulle : sa fin,
+    /// la raison d'un échec, se lit.
+    #[test]
+    fn a_long_message_takes_two_lines() {
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let lay = |text: &str| {
+            let mut laid = None;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                laid = Some(message(ui.painter(), text, Color32::WHITE));
+            });
+            output.textures_delta.clear();
+            let laid = laid.unwrap();
+            assert!(laid.size().x <= TEXT_W && laid.size().y <= H - 8.0);
+            (laid.rows.len(), laid.elided)
+        };
+        assert_eq!(lay("Micro perdu : texte incomplet"), (1, false));
+        let refused = "Le texte n'a pas pu être copié : presse-papiers occupé";
+        assert_eq!(lay(refused), (2, false));
+        assert_eq!(lay(&refused.repeat(3)), (2, true));
+        assert_eq!(lay(&"文".repeat(200)), (2, true));
     }
 }
