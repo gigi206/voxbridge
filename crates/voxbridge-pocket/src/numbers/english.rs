@@ -788,10 +788,21 @@ fn separators(text: &str) -> String {
     })
 }
 
+/// « the #1 song ».
+static RANK: LazyLock<Regex> = LazyLock::new(|| rules::pattern(r"(^|[\s(])#(\d+)\b", ""));
+
+/// « 40 hours/week », « 3 times/day » ; pas « 1 day/week/month », un choix.
+static PER: LazyLock<Regex> =
+    LazyLock::new(|| rules::pattern(r"(\d~\p{L}+)/((?:hour|day|week|month|year)\b)", ""));
+
 /// Ce qui est propre à l'anglais, mis en mots ; les nombres qui restent le
 /// sont par les règles communes.
 pub(super) fn prepared(text: &str) -> String {
-    let mut s = text.to_owned();
+    let mut s = RANK.replace_all(text, "${1}number ${2}").into_owned();
+    s = replace(&PER, &s, |c, after| match after.starts_with('/') {
+        true => c[0].to_owned(),
+        false => format!("{} per {}", &c[1], &c[2]),
+    });
     for re in &*PHONES {
         s = replace(re, &s, phone);
     }

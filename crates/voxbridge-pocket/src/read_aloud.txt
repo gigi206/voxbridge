@@ -594,3 +594,16 @@ fr|Il faut ranger, laver, plier...etc. C'est long. → Il faut ranger, laver, pl
 fr|Il atteint 12 mn € en 15 mn. → Il atteint douze millions d'euros en quinze minutes.
 fr|Depuis sept. 2024, le 12 sept. 2023, en févr. 2022. → Depuis septembre deux mille vingt-quatre, le douze septembre deux mille vingt-trois, en février deux mille vingt-deux.
 fr|Ajoutez 2 c. à soupe d'huile et 1 c. à café de sel, 3 c. à s. de miel. → Ajoutez deux cuillères à soupe d'huile et une cuillère à café de sel, trois cuillères à soupe de miel.
+fr|Vous êtes invité(e)s, tous·tes les étudiant·e·s, les citoyen.ne.s. Né(e) le 12 mars. → Vous êtes invités, tous les étudiants, les citoyens. Né le douze mars.
+fr|L'accès au(x) fichier(s), un(e) élève. La fonction f(x). C'est fini.le lendemain. → L'accès aux fichiers, un élève. La fonction f, x. C'est fini.le lendemain.
+en|Select the file(s) to delete, then the box(es), see f(x) and 401(k). → Select the files to delete, then the boxes, see f, x, and four hundred one, k.
+en|She got an A+ in math. Watch Disney+, C++ or gtk+-2.24, bread + butter. → She got an A plus in math. Watch Disney plus, C plus plus or gtk plus two point two four, bread plus butter.
+en|#1 in the world, the #1 song, a #tag, C# code. → Number one in the world, the number one song, a tag, C code.
+fr|Noté 4.5/5 sur Google, 4,5/5 ailleurs, 3.5/10. → Noté quatre virgule cinq sur cinq sur Google, quatre virgule cinq sur cinq ailleurs, trois virgule cinq sur dix.
+fr|Un matelas de 160 x 200 cm, une boîte de 15 x 8 x 3 cm, 3 x 50 cm, 3 x 10 min, 10 x 100 m. → Un matelas de cent soixante par deux cents centimètres, une boîte de quinze par huit par trois centimètres, trois fois cinquante centimètres, trois fois dix minutes, dix fois cent mètres.
+fr|Il travaille 35 h/semaine, 3 fois/jour, 24 h/24, 7 j/7, vue 1 jour/semaine/mois. → Il travaille trente-cinq heures par semaine, trois fois par jour, vingt-quatre heures sur vingt-quatre, sept jours sur sept, vue un jour semaine mois.
+en|He works 40 hours/week, 3 times/day, 24/7. → He works forty hours per week, three times per day, twenty-four seven.
+fr|Le prix est en €, le coût en €/m². Montant (en €) : 250 €. Le signe € suit, $HOME. → Le prix est en euros, le coût en euros par mètre carré. Montant, en euros, deux cent cinquante euros. Le signe euro suit, HOME.
+en|Prices are in €. The € fell to £5. → Prices are in euros. The euro fell to five pounds.
+en|It is 3+1⁄2 inches long. → It is three plus one half inches long.
+fr|Une ville de 10 000 habitants, M. Nguyễn y vit. → Une ville de dix mille habitants, Monsieur Nguyen y vit.

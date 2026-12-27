@@ -714,6 +714,10 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
                 None => format!("{},{}{}", &c[1], &c[2], &c[3]),
             },
         ),
+        // « Noté 4.5/5 ».
+        rule(r"\b(\d{1,2})\.(\d)~/~((?:5|10|20)\b)", |c| {
+            format!("{},{}/{}", &c[1], &c[2], &c[3])
+        }),
         // « 1,80 m » ; pas une surface, un volume ni une vitesse.
         rule(r"\b(\d+),([1-9]\d)~m\b([²³/])?", |c| match c.get(3) {
             Some(_) => c[0].into(),
@@ -730,6 +734,11 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         rule(r"(\d{3})[×x](\d{3})", |c| {
             format!("{} par {}", &c[1], &c[2])
         }),
+        // « 160 x 200 cm », « 15 x 8 x 3 cm » ; « 3 x 50 cm » en compte trois.
+        rule(
+            r"\b(\d{2,}~[×x]~\d{2,}|\d+(?:,\d+)?(?:~[×x]~\d+(?:,\d+)?){2,})(~(?:cm|mm|px|pixels?)\b)",
+            |c| c[1].replace(['×', 'x'], " par ") + &c[2],
+        ),
         rule(r"(\d)~[×x*]~(\d)", |c| format!("{} fois {}", &c[1], &c[2])),
         rule(r"~×~", |_| " fois ".into()),
         // « 1h5m30s » : des minutes, pas des mètres.
@@ -752,6 +761,12 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         // Un chiffre seul entre deux lettres (« A1B2C3 ») a servi à la
         // première : la seconde fois, il sert à celles qui le suivent.
         between_digits(),
+        // « 35 h/semaine », « 3 fois/jour » ; pas « 1 jour/semaine/mois », un
+        // choix.
+        rule(
+            r"(\d~\p{L}+)/(jour|nuit|heure|semaine|mois|an|personne)($|[^/\p{L}])",
+            |c| format!("{} par {}{}", &c[1], &c[2], &c[3]),
+        ),
         // Heures (féminin, zéro de tête muet).
         rule(r"\b24~h~/~24\b", |_| {
             "vingt-quatre heures sur vingt-quatre".into()
@@ -878,6 +893,14 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
                 format!("{said}{after}")
             },
         ),
+        rule(rules::LONE_SIGN, |c| {
+            let (one, many) = if &c[2] == "€" {
+                ("euro", "euros")
+            } else {
+                ("livre", "livres")
+            };
+            rules::lone_sign(c, one, many)
+        }),
         rule(r"~%(\p{L})?", |c| format!(" pour cent{}", apart(c.get(1)))),
         rule(r"~‰", |_| " pour mille".into()),
     ];

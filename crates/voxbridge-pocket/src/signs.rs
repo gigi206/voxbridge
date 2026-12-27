@@ -4,7 +4,7 @@
 
 use std::sync::LazyLock;
 
-use icu_normalizer::ComposingNormalizerBorrowed;
+use icu_normalizer::{ComposingNormalizerBorrowed, DecomposingNormalizerBorrowed};
 use regex::{Captures, Regex};
 
 use crate::Language;
@@ -26,6 +26,18 @@ pub(crate) fn plain(text: &str) -> String {
             | '\u{feff}' => {}
             // Traits d'union insécable et de césure.
             '‑' | '‐' => out.push('-'),
+            // « 1⁄2 », « 10 000 » avec une espace fine.
+            '⁄' => out.push('/'),
+            '\u{2009}' => out.push('\u{202f}'),
+            'ẞ' => out.push('ß'),
+            // « Nguyễn » : la lettre, sans des accents que la voix ignore.
+            '\u{1e00}'..='\u{1eff}' => {
+                out.extend(
+                    DecomposingNormalizerBorrowed::new_nfd()
+                        .normalize_iter([c].into_iter())
+                        .next(),
+                );
+            }
             // Variantes d'une lettre ou d'un chiffre. Pas les exposants :
             // « 10⁶ » deviendrait « 106 » ; mais « 1ʳᵉ », « XXIᵉ ».
             'ᵒ' => out.push('º'),

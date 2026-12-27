@@ -154,12 +154,42 @@ static LABEL: LazyLock<Regex> =
 static PRICE_DASH: LazyLock<Regex> =
     LazyLock::new(|| rules::pattern(r"(\d),[-–—]{1,2}($|[^\d\p{L}–—-])", ""));
 
+/// « file(s) », « invité(e)s », « étudiant·e·s », « citoyen.ne.s » : le mot,
+/// puis le pluriel s'il y est. Une lettre seule devant est une fonction
+/// (« f(x) ») ; après un point, « le », « ne » ou « se » seuls sont des mots
+/// (« C'est fini.le lendemain »).
+fn one_ending(text: &str) -> String {
+    static ENDINGS: LazyLock<Regex> = LazyLock::new(|| {
+        let feminine = "[fln]?e|te|se|i?ère|[rt]?rice|euse";
+        rules::pattern(
+            &format!(
+                r"(\p{{L}}{{2}})(?:\((?:(e?s|ren|x)|{feminine})\)(s)?|[·•‧⋅](?:{feminine})(?:[·•‧⋅]?(s))?|\.(?:{feminine})\.(s)|\.e)($|[^\p{{L}}\d(])"
+            ),
+            "",
+        )
+    });
+    rules::replace(&ENDINGS, text, |c, _| {
+        let plural = (2..=5).find_map(|i| c.get(i)).map_or("", |m| m.as_str());
+        match plural {
+            // « au(x) », pas « max(x) ».
+            "x" if !c[1].ends_with('u') => c[0].to_owned(),
+            // « tous·tes ».
+            "s" if c[1].ends_with(['s', 'x']) => format!("{}{}", &c[1], &c[6]),
+            _ => format!("{}{plural}{}", &c[1], &c[6]),
+        }
+    })
+}
+
 /// Texte sur une ligne, sans chiffre ni signe inconnu du modèle.
 fn readable(text: &str, language: Language) -> String {
     let mut out = String::new();
     for line in lines(&without_notes(&signs::plain(text)), language) {
         let line = LABEL.replace_all(&line, "${1}\u{2060}${2}${3}");
         let line = PRICE_DASH.replace_all(&line, "${1}${2}");
+        let line = match language {
+            Language::French | Language::English => one_ending(&line),
+            _ => line.into_owned(),
+        };
         let line = abbreviations::in_full(&line, language);
         let line = signs::in_words(&line, language);
         let line = match language {
@@ -283,11 +313,16 @@ fn lines(text: &str, language: Language) -> Vec<String> {
         if let Some(rank) = rank(line).filter(|_| joint.is_none()) {
             last[usize::from(rank.letter)] = rank.n;
         }
-        // « –5 », « –$5 » en tête de ligne : un signe moins, pas une puce.
-        let minus = line.strip_prefix('–').is_some_and(|rest| {
-            rest.starts_with(|c: char| c.is_ascii_digit() || "$€£¥".contains(c))
-        });
-        let unmarked = if minus {
+        // « –5 », « –$5 », « #1 » en tête de ligne : un signe moins, un rang,
+        // pas une puce.
+        let sign = |rest: &str, others: &str| {
+            rest.starts_with(|c: char| c.is_ascii_digit() || others.contains(c))
+        };
+        let said = line
+            .strip_prefix('–')
+            .is_some_and(|rest| sign(rest, "$€£¥"))
+            || line.strip_prefix('#').is_some_and(|rest| sign(rest, ""));
+        let unmarked = if said {
             line
         } else {
             line.trim_start_matches(bullet)

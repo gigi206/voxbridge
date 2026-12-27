@@ -152,6 +152,17 @@ pub(crate) fn dotted_thousands(number: &str) -> bool {
         && rest.iter().all(|g| g.len() == 3)
 }
 
+/// Une monnaie sans montant (« indiqué en € », « Prix (£) », « the € fell ») ;
+/// « $ » n'en est pas toujours une (« $ cargo build »).
+pub(crate) const LONE_SIGN: &str = r#"(^|\b(?:[tT]he|[pP]er|[lL]e|[dD]u|[pP]ar|[sS]igne?|[sS]ymbole?) |[\s("«/])([€£])($|[\s).,;:?!"»/])"#;
+
+/// Le nom d'une monnaie que [`LONE_SIGN`] a trouvée ; au singulier derrière un
+/// article.
+pub(crate) fn lone_sign(c: &Captures, one: &str, many: &str) -> String {
+    let single = c[1].starts_with(char::is_alphabetic);
+    format!("{}{}{}", &c[1], if single { one } else { many }, &c[3])
+}
+
 /// Ce qui remplace chaque expression trouvée, d'après ce qui la suit.
 pub(crate) fn replace(re: &Regex, text: &str, write: impl Fn(&Captures, &str) -> String) -> String {
     re.replace_all(text, |c: &Captures| {

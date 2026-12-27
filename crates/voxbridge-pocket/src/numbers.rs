@@ -394,6 +394,15 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         }),
         // Signes : perdus, ils changeraient le nombre.
         rule(r"(\d)~\+~", |t, c| format!("{} {} ", &c[1], t.plus)),
+        // « A+ », « C++ », « bread + butter ».
+        rule(r"(\p{L})(?:(\+\+?)(-|~)| \+ )", |t, c| {
+            let plus = format!(" {}", t.plus);
+            let times = c.get(2).map_or(1, |signs| signs.len());
+            // « gtk+-2.24 » : un trait d'union, pas un signe moins.
+            let dash = c.get(3).is_some_and(|m| m.as_str() == "-");
+            let end = if dash { "-" } else { " " };
+            format!("{}{}{end}", &c[1], plus.repeat(times))
+        }),
         rule(r"(\d~| )=~", |t, c| format!("{} {} ", &c[1], t.equals)),
         // Négatifs : avant que la monnaie ne passe derrière.
         rule(r"(^|[\s(])[-−–]([€$£¥]?\d)", |t, c| {
@@ -532,6 +541,11 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         }),
         rule(r"<N>~(<S>)(\p{L})?", |t, c| {
             money(t, &c[1], &c[2], None) + &apart(c.get(3))
+        }),
+        // « prices in € » : la monnaie seule.
+        rule(rules::LONE_SIGN, |t, c| {
+            let ((one, many), _) = currency(t, &c[2]);
+            rules::lone_sign(c, one, many)
         }),
         // Nom écrit : le nombre s'accorde avec lui.
         rule(r"\b<N>~(\p{L}+)\b", |t, c| {
