@@ -532,9 +532,9 @@ en|On Jan. 6, 2021, it rained. We met Jan. Then it ended 6 Sept. 2020. → On Ja
 en|The 5,000 2025 models, dial 0800 123 4567. → The five thousand twenty twenty-five models, dial zero eight zero zero, one two three, four five six seven.
 en|Sales rose 12% – 3 times the average, then 20% – 30%, from 9 a.m. – 5 p.m. → Sales rose twelve percent, three times the average, then twenty percent to thirty percent, from nine a.m. to five p.m.
 en|Rated 4.5/5 stars, open 24/7. → Rated four point five out of five stars, open twenty-four seven.
-fr|M. le maire est là, M. et Mme Dupont, M. DUPONT, M. d'Ormesson, J. M. Keynes. → Monsieur le maire est là, Monsieur et Madame Dupont, Monsieur Dupont, Monsieur d'Ormesson, J. M. Keynes.
+fr|M. le maire est là, M. et Mme Dupont, M. DUPONT, M. d'Ormesson, J. M. Keynes. → Monsieur le maire est là, Monsieur et Madame Dupont, Monsieur Dupont, Monsieur d'Ormesson, J. emme Keynes.
 fr|Cher M. DUPONT, selon M. MARTIN, 5 mn d'euros en 15 mn. → Cher Monsieur Dupont, selon Monsieur Martin, cinq millions d'euros en quinze minutes.
-fr|Karim M. est jugé, Julien M. a fui, pour 5 M. d'euros. M. du Pont arrive avec M. et Mlle Roy. → Karim M. est jugé, Julien M. a fui, pour cinq M. d'euros. Monsieur du Pont arrive avec Monsieur et Mademoiselle Roy.
+fr|Karim M. est jugé, Julien M. a fui, pour 5 M. d'euros. M. du Pont arrive avec M. et Mlle Roy. → Karim emme est jugé, Julien emme a fui, pour cinq M. d'euros. Monsieur du Pont arrive avec Monsieur et Mademoiselle Roy.
 fr|Du pain, du lait, etc., puis du beurre (sel, poivre, etc.) frais. Du sel, etc. Puis il part, etc. → Du pain, du lait, et cetera, puis du beurre, sel, poivre, et cetera, frais. Du sel, et cetera. Puis il part, et cetera.
 fr|Réunion jeudi 12/11 à 14h, lundi 3/4, samedi 1/2, jusqu'au 03/2027. → Réunion jeudi douze novembre à quatorze heures, lundi trois avril, samedi premier février, jusqu'au mars deux mille vingt-sept.
 fr|Ouvert 5/7 du lundi au vendredi, noté 12/20, dossier n° 03/2027. → Ouvert cinq sur sept du lundi au vendredi, noté douze sur vingt, dossier numéro zéro trois sur deux mille vingt-sept.
@@ -549,3 +549,18 @@ fr|En 2:45:30, à 14:30:00 puis à 14:30. → En deux heures quarante-cinq minut
 fr|Par rapport à N-1, à J-7, GPT-5. → Par rapport à N moins un, à J moins sept, gé-pé-té cinq.
 fr|Cuire 15 mn. Laisser 1h30 mn, puis 5 mn. de repos. → Cuire quinze minutes. Laisser une heure trente, puis cinq minutes de repos.
 fr|1 cuillère à soupe, 1 pincée de sel, 1 gousse, 21 tranches, 1 nuit, 1 étoile. → Une cuillère à soupe, une pincée de sel, une gousse, vingt et une tranches, une nuit, une étoile.
+fr|On soupçonne Karim M. d'avoir mis le feu. → On soupçonne Karim emme d'avoir mis le feu.
+fr|Le tribunal a condamné Karim M. le 12 mars. → Le tribunal a condamné Karim emme le douze mars.
+fr|Le parquet accuse Julien M. de meurtre, la nuit de vendredi. → Le parquet accuse Julien emme de meurtre, la nuit de vendredi.
+fr|La police a arrêté Julien M. la semaine dernière. → La police a arrêté Julien emme la semaine dernière.
+fr|Cher M. le maire, selon M. la nuit porte conseil. → Cher Monsieur le maire, selon Monsieur la nuit porte conseil.
+fr|Il passe une I.R.M. du genou et vit dans un H.L.M. de banlieue. → Il passe une IRM du genou et vit dans un hache-elle-emme de banlieue.
+fr|Le ministre J.-M. Blanquer est venu. → Le ministre J.-emme Blanquer est venu.
+fr|L'auteur (J. M. Barrie) est mort. → L'auteur, J. emme Barrie, est mort.
+fr|M. et M. Dupont se marient. → Monsieur et Monsieur Dupont se marient.
+fr|Il achète chez H&M. Le pull est bleu. → Il achète chez H et emme. Le pull est bleu.
+fr|Au Ve siècle avant J.-C., Athènes domine. → Au cinquième siècle avant Jésus-Christ, Athènes domine.
+fr|Au Ier siècle avant J.-C. César règne. → Au premier siècle avant Jésus-Christ. César règne.
+fr|Alésia tombe en 52 av. J.-C. M. Dupont le raconte. → Alésia tombe en cinquante-deux avant Jésus-Christ. Monsieur Dupont le raconte.
+fr|Mr et Mme. Martin sont là, Mr. Dupont aussi. → Monsieur et Madame Martin sont là, Monsieur Dupont aussi.
+fr|Bonjour Mme. → Bonjour Madame.

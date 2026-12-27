@@ -6,7 +6,11 @@ use std::sync::LazyLock;
 
 use regex::{Captures, Regex};
 
-use crate::rules::{self, SIGN, apart, roman};
+use crate::{
+    Language,
+    rules::{self, SIGN, apart, roman},
+    text,
+};
 
 const UNITS: [&str; 20] = [
     "zéro", "un", "deux", "trois", "quatre", "cinq", "six", "sept", "huit", "neuf", "dix", "onze",
@@ -135,12 +139,21 @@ fn ordinal(n: u64) -> String {
         format!("{c}ième")
     }
 }
-/// « M. » devant ce qu'il annonce, sauf après une initiale ou un nombre.
-fn monsieur(c: &Captures) -> String {
-    match c.get(1) {
-        Some(_) => c[0].into(),
-        None => format!("Monsieur{}", &c[2]),
-    }
+/// Ce qui, devant « M. », en fait autre chose qu'un titre : une initiale ou un
+/// sigle (« J. M. Keynes », « I.R.M. »), « H&M. », un nombre.
+const NOT_A_TITLE: &str = r"\b\p{Lu}\.[ \u{a0}-]?|&|\d~";
+/// Un prénom au milieu d'une phrase (« on soupçonne Karim M. la veille ») ; au
+/// début, la majuscule n'en dit rien (« Cher M. le maire »).
+const FIRST_NAME: &str = r"[\p{L}\d][^\S\r\n]+\p{Lu}[\p{L}'’-]*\p{L}[^\S\r\n]+";
+/// « M. » devant ce qu'il annonce, sauf après `unless`.
+fn monsieur(unless: &str, announced: &str) -> Rule {
+    rule(
+        &format!(r"({unless})?\bM\.([^\S\r\n]+{announced})"),
+        |c| match c.get(1) {
+            Some(_) => c[0].into(),
+            None => format!("Monsieur{}", &c[2]),
+        },
+    )
 }
 /// « Louis XIV », « François Ier » écrit « François I ».
 fn reign(c: &Captures) -> String {
@@ -414,6 +427,7 @@ fn between_digits() -> Rule {
 static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
     let units: Vec<&str> = ABBREVIATED.iter().map(|(p, ..)| *p).collect();
     let units = units.join("|");
+    let not_after_a_name = format!("{NOT_A_TITLE}|{FIRST_NAME}");
     let mut r = vec![
         // Adresses.
         rule(r"https?://(?:www\.)?", |_| String::new()),
@@ -865,23 +879,53 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             reign,
         ),
         // Abréviations.
-        // « M. le maire », « M. et Mme Dupont » ; « J. M. Keynes », « Karim M.
-        // est là » : une initiale ; « 5 M. d'euros » : des millions.
-        rule(r"((?:^|\s)\p{Lu}\.~)?\bM\.([^\S\r\n]+\p{Lu})", monsieur),
+        // « av. J.-C. », avant les titres : « C. » n'y est pas une initiale. Son
+        // dernier point finit aussi la phrase, à la fin ou devant une majuscule.
         rule(
-            r"((?:^|\s)\p{Lu}\.~|\d~)?\bM\.([^\S\r\n]+(?:(?:le|la|du|des|de)\b|[ld]['’]|(?:et|ou)[^\S\r\n]+(?:Mme|Mlle|M\.)))",
-            monsieur,
+            r"\b(?:(av|apr)\.~(?:J\.~-~C\.|JC\b|ji-cé\b|Jésus-Christ\b)|([aA]vant|[aA]près)~J\.~-~C\.)($|[^\S\r\n]+\p{Lu})?",
+            |c| {
+                let when = match (c.get(2), c.get(1)) {
+                    (Some(when), _) => when.as_str(),
+                    (_, Some(av)) if av.as_str() == "av" => "avant",
+                    _ => "après",
+                };
+                let end = c.get(3).map_or_else(String::new, |m| format!(".{}", m.as_str()));
+                format!("{when} Jésus-Christ{end}")
+            },
         ),
-        rule(r"\bMM\.", |_| "Messieurs".into()), rule(r"\bMme\b", |_| "Madame".into()), rule(r"\bMlle\b", |_| "Mademoiselle".into()),
+        // « M. et Mme Dupont », « M. le maire », « M. de Villepin » ; « Karim M.
+        // de meurtre », « Karim M. le 12 mars » : une initiale.
+        monsieur(&not_after_a_name, r"(?:et|ou)[^\S\r\n]+M(?:me|lle|\.)"),
+        monsieur(
+            &not_after_a_name,
+            r"(?:(?:l['’]|l[ea][^\S\r\n]+)\p{L}|(?:d['’]|d(?:e|u|es|e[^\S\r\n]+la)[^\S\r\n]+|de[^\S\r\n]+l['’])\p{Lu})",
+        ),
+        monsieur(NOT_A_TITLE, r"\p{Lu}"),
+        // La voix lit « Monsieur » tout « M. » qui reste (essayé le 2026-12-27) :
+        // un sigle perd ses points, une initiale s'épelle.
+        rule(r"\b(?:\p{Lu}\.){3,}", |c| {
+            if c[0].contains("M.") {
+                text::capital_word(&c[0].replace('.', ""), false, Language::French)
+            } else {
+                c[0].into()
+            }
+        }),
+        rule(
+            r"(\b\p{Lu}(?:\.[ \u{a0}-]?|[\p{L}'’-]*\p{L}[^\S\r\n]+)|&)M\.($)?",
+            |c| {
+                let ends = &c[1] == "&" || c.get(2).is_some();
+                format!("{}emme{}", &c[1], if ends { "." } else { "" })
+            },
+        ),
+        // « Mr Dupont », « Mme. Dupont » : deux fautes répandues.
+        rule(r"\bMr\b\.?([^\S\r\n]+(?:\p{Lu}|et\b))", |c| format!("Monsieur{}", &c[1])),
+        rule(r"\b(Mme|Mlle)\b(?:\.([^\S\r\n]+\p{Lu}))?", |c| {
+            let title = if &c[1] == "Mme" { "Madame" } else { "Mademoiselle" };
+            format!("{title}{}", c.get(2).map_or("", |m| m.as_str()))
+        }),
+        rule(r"\bMM\.", |_| "Messieurs".into()),
         rule(r"\bMmes\b", |_| "Mesdames".into()),
         rule(r"\bSt(e?)-(\p{Lu})", |c| format!("Saint{}-{}", &c[1], &c[2])),
-        // Son dernier point finit aussi la phrase, à la fin ou devant une
-        // majuscule.
-        rule(r"\b(av|apr)\.~(?:J\.~-~C\.|JC\b|ji-cé\b|Jésus-Christ\b)($|[^\S\r\n]+\p{Lu})?", |c| {
-            let when = if &c[1] == "av" { "avant" } else { "après" };
-            let end = c.get(2).map_or_else(String::new, |m| format!(".{}", m.as_str()));
-            format!("{when} Jésus-Christ{end}")
-        }),
         rule(r"\b(?:Dr|Pr)\b\.?", |c| if c[0].starts_with('D') { "Docteur".into() } else { "Professeur".into() }),
         rule(r"\b[nN][°º]~", |_| "numéro ".into()),
         // « phases I, II et III », avant qu'un chapitre n'en lise que le premier.

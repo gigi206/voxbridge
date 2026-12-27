@@ -236,7 +236,7 @@ fn capitals(line: &str, language: Language) -> String {
     out
 }
 
-fn capital_word(word: &str, shout: bool, language: Language) -> String {
+pub(crate) fn capital_word(word: &str, shout: bool, language: Language) -> String {
     let len = word.chars().count();
     if len < 2 || !word.chars().all(char::is_uppercase) {
         return word.to_owned();
