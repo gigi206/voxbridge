@@ -247,7 +247,10 @@ pub(crate) fn run_with(
     let settings_voices = settings.voices.clone();
     let stop = monitor::stop_flag()?;
     let pw = Arc::new(Mutex::new(PwThread::spawn()?));
-    let key = secrets::gemini_key_or_say();
+    // Trousseau verrouillé, la lire demande un mot de passe.
+    let key = (settings.engine == SubtitleEngine::Gemini)
+        .then(secrets::gemini_key_or_say)
+        .flatten();
     let (tx, rx) = mpsc::channel();
     // Séance de la commande, le temps de son exécution.
     let seance = Seance::default().access();
@@ -255,9 +258,7 @@ pub(crate) fn run_with(
     let session = Subtitles::start(pw, settings, seance, key, tx, Arc::new(|| {}))
         .map_err(anyhow::Error::msg)?;
     let transcript = session.transcript();
-    // Dernier texte et nom affichés par segment (voie, id) : le nom change
-    // quand une voix est confirmée.
-    let mut shown: BTreeMap<(Track, u64), (String, String)> = BTreeMap::new();
+    let mut shown = Shown::default();
     let mut partials: BTreeMap<Voice, String> = BTreeMap::new();
     let mut failed = 0;
     let mut linked = None;
@@ -321,18 +322,8 @@ pub(crate) fn run_with(
             }
         }
         let t = lock_transcript(&transcript);
-        for e in t.entries() {
-            let key = (e.track, e.id);
-            let label = t.label(e);
-            if shown.get(&key) != Some(&(e.text.clone(), label.clone())) && !e.text.is_empty() {
-                let span = match (e.start, e.end) {
-                    (Some(s), Some(end)) => format!("{s:7.2} → {end:7.2}"),
-                    _ => "      ?".into(),
-                };
-                let tag = if e.provisional { " (provisoire)" } else { "" };
-                println!("[{at:7.2}] {label:16} ({span}){tag} {}", e.text);
-                shown.insert(key, (e.text.clone(), label));
-            }
+        for line in shown.news(&t) {
+            println!("[{at:7.2}] {line}");
         }
         if args.partials {
             for voice in Voice::ALL {
@@ -355,6 +346,9 @@ pub(crate) fn run_with(
     // Arrêt : captures fermées, derniers segments du moteur local.
     drop(session);
     let t = lock_transcript(&transcript);
+    for line in shown.news(&t) {
+        println!("[{:7.2}] {line}", t0.elapsed().as_secs_f64());
+    }
     let view = if args.traduit {
         TranslatedView::Translated
     } else {
@@ -376,4 +370,63 @@ pub(crate) fn run_with(
         bail!("aucun sous-titre (voie arrêtée sur une erreur)");
     }
     Ok(())
+}
+
+/// Dernier texte et nom affichés par segment (voie, id) : le nom change quand
+/// une voix est confirmée.
+#[derive(Default)]
+struct Shown(BTreeMap<(Track, u64), (String, String)>);
+
+impl Shown {
+    /// Lignes des phrases nouvelles ou réécrites depuis le dernier appel.
+    fn news(&mut self, t: &Transcript) -> Vec<String> {
+        let mut lines = Vec::new();
+        for e in t.entries().iter().filter(|e| !e.text.is_empty()) {
+            let label = t.label(e);
+            let said = (e.text.clone(), label.clone());
+            if self.0.get(&(e.track, e.id)) == Some(&said) {
+                continue;
+            }
+            self.0.insert((e.track, e.id), said);
+            let span = match (e.start, e.end) {
+                (Some(s), Some(end)) => format!("{s:7.2} → {end:7.2}"),
+                _ => "      ?".into(),
+            };
+            let tag = if e.provisional { " (provisoire)" } else { "" };
+            lines.push(format!("{label:16} ({span}){tag} {}", e.text));
+        }
+        lines
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use voxbridge_core::stt::SttEvent;
+
+    /// Ce que l'arrêt réécrit ou ajoute se montre, et rien d'autre.
+    #[test]
+    fn only_new_or_rewritten_sentences_are_shown() {
+        fn say(t: &mut Transcript, id: u64, text: &str, provisional: bool) {
+            let event = SttEvent::Final {
+                id,
+                text: text.into(),
+                start: Some(id as f64),
+                end: Some(id as f64 + 1.0),
+                provisional,
+            };
+            t.apply(Voice::Them, &event, 5.0);
+        }
+        let (mut t, mut shown) = (Transcript::default(), Shown::default());
+        say(&mut t, 0, "Bonjour.", false);
+        say(&mut t, 1, "On commence", true);
+        assert_eq!(shown.news(&t).len(), 2);
+        assert!(shown.news(&t).is_empty());
+        say(&mut t, 1, "On commence demain.", false);
+        say(&mut t, 2, "Merci.", false);
+        let news = shown.news(&t);
+        let ends = ["On commence demain.", "Merci."];
+        assert_eq!(news.len(), 2, "{news:?}");
+        assert!(news.iter().zip(ends).all(|(line, end)| line.ends_with(end)));
+    }
 }
