@@ -758,6 +758,7 @@ audio_and_video = "音频和视频"
 choose_files = "选择文件"
 recordings_follow_each_other = "这些录音是先后录制的：将按顺序首尾相接处理。"
 not_taken_while_running = "未添加文件：列表正在处理中。请在结束后重新添加。"
+a_folder_is_not_added = "无法添加文件夹：请拖入其中的文件。"
 
 [keep]
 the_session_would_be_lost = "会话尚未保存，将会丢失。"

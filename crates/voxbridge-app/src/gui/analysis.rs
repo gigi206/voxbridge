@@ -397,7 +397,7 @@ impl VoxApp {
                 .dropped_files
                 .iter()
                 .map(|f| f.path().to_owned())
-                .filter(|p| p.is_file())
+                .filter(|p| p.is_file() || p.is_dir())
                 .collect()
         });
         if !dropped.is_empty() {
@@ -446,9 +446,10 @@ impl VoxApp {
         self.open_files(files, self.analysis.outcome.is_some());
     }
 
-    /// Ouvre la page avec ces fichiers ; `alone` : à la place des autres.
+    /// Ouvre la page avec ces fichiers ; `alone` : à la place des autres, s'il
+    /// y en a à prendre.
     fn open_files(&mut self, files: Vec<PathBuf>, alone: bool) {
-        if alone {
+        if alone && files.iter().any(|f| f.is_file()) {
             self.analysis.list.clear();
         }
         self.analysis.take(files);

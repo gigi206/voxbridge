@@ -756,6 +756,7 @@ audio_and_video = "Audio and video"
 choose_files = "Choose files"
 recordings_follow_each_other = "These recordings were made one after another: they are put end to end, in order."
 not_taken_while_running = "File not taken: the list is being processed. Add it again once it has finished."
+a_folder_is_not_added = "A folder can't be added: drop the files it contains."
 
 [keep]
 the_session_would_be_lost = "The session isn't saved and would be lost."

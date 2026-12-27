@@ -756,6 +756,7 @@ audio_and_video = "Áudio e vídeo"
 choose_files = "Escolher arquivos"
 recordings_follow_each_other = "Estas gravações foram feitas uma após a outra: elas são unidas em sequência, na ordem."
 not_taken_while_running = "Arquivo não recebido: a lista está sendo processada. Adicione-o de novo quando terminar."
+a_folder_is_not_added = "Não é possível adicionar uma pasta: arraste os arquivos que ela contém."
 
 [keep]
 the_session_would_be_lost = "A sessão não está salva e seria perdida."

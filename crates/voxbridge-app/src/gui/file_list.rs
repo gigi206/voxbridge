@@ -36,6 +36,8 @@ pub(super) struct FileList {
     path_error: Option<String>,
     /// Des fichiers sont arrivés pendant un traitement, donc pas pris.
     refused: bool,
+    /// Le dernier dépôt avait un dossier, qui n'est pas pris.
+    folder: bool,
 }
 
 impl FileList {
@@ -68,9 +70,13 @@ impl FileList {
         true
     }
 
-    /// Prend ces fichiers ; pas pendant un traitement (`busy`), parti avec la
-    /// liste d'avant : la page le dit. Vrai si des fichiers se sont ajoutés.
-    pub(super) fn take(&mut self, files: Vec<PathBuf>, busy: bool) -> bool {
+    /// Prend ces fichiers ; ni un dossier, ni pendant un traitement (`busy`),
+    /// parti avec la liste d'avant : la page le dit. Vrai si des fichiers se
+    /// sont ajoutés.
+    pub(super) fn take(&mut self, mut files: Vec<PathBuf>, busy: bool) -> bool {
+        let given = files.len();
+        files.retain(|f| !f.is_dir());
+        self.folder = files.len() < given;
         if busy {
             self.refused |= !files.is_empty();
             return false;
@@ -110,6 +116,10 @@ impl FileList {
     pub(super) fn show(&mut self, ui: &mut Ui, together: &str, busy: bool) -> bool {
         if self.refused {
             kit::callout(ui, pal().warn, tr!("file_list.not_taken_while_running"));
+            ui.add_space(10.0);
+        }
+        if self.folder {
+            kit::callout(ui, pal().warn, tr!("file_list.a_folder_is_not_added"));
             ui.add_space(10.0);
         }
         ui.add_enabled_ui(!busy, |ui| self.rows(ui, together)).inner
@@ -352,5 +362,22 @@ mod tests {
         assert!(choose(&mut list, false));
         assert!(!list.refused);
         assert_eq!(list.files().len(), 2);
+    }
+
+    /// Un dossier n'est pas pris, et c'est dit ; les fichiers glissés avec lui
+    /// le sont.
+    #[test]
+    fn a_dropped_folder_is_told_not_taken() {
+        let mut list = FileList::default();
+        let folder = std::env::temp_dir();
+        assert!(!list.take(vec![folder.clone()], false));
+        assert!(list.is_empty() && list.folder);
+        assert!(list.take(vec![folder.clone(), "/x/a.mp3".into()], false));
+        assert!(list.files().len() == 1 && list.folder);
+        // Seul pendant un traitement, le dossier n'est pas un fichier refusé.
+        assert!(!list.take(vec![folder], true));
+        assert!(list.folder && !list.refused);
+        assert!(list.take(vec!["/x/b.mp3".into()], false));
+        assert!(!list.folder);
     }
 }
