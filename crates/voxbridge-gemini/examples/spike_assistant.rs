@@ -213,6 +213,9 @@ struct Variant {
 }
 
 struct ModelSpec {
+    /// Tel que demandé, sans la pause : deux réflexions du même modèle se
+    /// notent à part.
+    name: String,
     id: String,
     level: Option<String>,
     pause: f64,
@@ -227,6 +230,7 @@ fn parse_spec(s: &str) -> Result<ModelSpec> {
             _ => (s, 4.0),
         };
         return Ok(ModelSpec {
+            name: rest.to_owned(),
             id: rest.to_owned(),
             level: None,
             pause,
@@ -240,7 +244,12 @@ fn parse_spec(s: &str) -> Result<ModelSpec> {
         Some((i, l)) => (i.to_owned(), Some(l.to_owned())),
         None => (rest.to_owned(), None),
     };
-    Ok(ModelSpec { id, level, pause })
+    Ok(ModelSpec {
+        name: rest.to_owned(),
+        id,
+        level,
+        pause,
+    })
 }
 
 fn schema() -> Value {
@@ -366,7 +375,7 @@ fn probe(key: &str, spec: &ModelSpec, timeout: Duration) -> Result<(Variant, Vec
         notes.push(format!("HTTP {} : {short}", r.status));
         let lower = msg.to_lowercase();
         if r.status != 400 {
-            bail!("{}: {}", spec.id, notes.join(" | "));
+            bail!("{}: {}", spec.name, notes.join(" | "));
         } else if v.thinking && lower.contains("thinking") {
             v.thinking = false;
         } else if v.schema && (lower.contains("schema") || lower.contains("json")) {
@@ -374,10 +383,10 @@ fn probe(key: &str, spec: &ModelSpec, timeout: Duration) -> Result<(Variant, Vec
         } else if !v.inline_system && (lower.contains("instruction") || lower.contains("system")) {
             v.inline_system = true;
         } else {
-            bail!("{}: {}", spec.id, notes.join(" | "));
+            bail!("{}: {}", spec.name, notes.join(" | "));
         }
     }
-    bail!("{}: {}", spec.id, notes.join(" | "))
+    bail!("{}: {}", spec.name, notes.join(" | "))
 }
 
 fn run_text(args: TextArgs) -> Result<()> {
@@ -421,13 +430,13 @@ fn run_text(args: TextArgs) -> Result<()> {
                 };
                 let variant = match probe(key, spec, timeout) {
                     Ok((v, notes)) => {
-                        println!("{} : réglages acceptés {v:?} {notes:?}", spec.id);
-                        write(json!({"kind": "sonde", "model": spec.id, "variant": format!("{v:?}"), "refus": notes}));
+                        println!("{} : réglages acceptés {v:?} {notes:?}", spec.name);
+                        write(json!({"kind": "sonde", "model": spec.name, "variant": format!("{v:?}"), "refus": notes}));
                         v
                     }
                     Err(e) => {
-                        println!("{} : abandon ({e})", spec.id);
-                        write(json!({"kind": "sonde", "model": spec.id, "erreur": e.to_string()}));
+                        println!("{} : abandon ({e})", spec.name);
+                        write(json!({"kind": "sonde", "model": spec.name, "erreur": e.to_string()}));
                         return;
                     }
                 };
@@ -445,20 +454,20 @@ fn run_text(args: TextArgs) -> Result<()> {
                             let err = r.body.pointer("/error/message").cloned();
                             println!(
                                 "{:24} [{from:2}-{upto:2}] HTTP {} {:5.2} s {} fiche(s)",
-                                spec.id,
+                                spec.name,
                                 r.status,
                                 r.seconds,
                                 fiches.as_ref().map_or("?".into(), |f| f.len().to_string())
                             );
-                            json!({"kind": "appel", "model": spec.id, "source": source,
+                            json!({"kind": "appel", "model": spec.name, "source": source,
                                    "from": from, "upto": upto, "status": r.status,
                                    "latence": r.seconds, "fiches": fiches,
                                    "brut": if fiches.is_none() { Value::String(text) } else { Value::Null },
                                    "erreur": err, "usage": usage})
                         }
                         Err(e) => {
-                            println!("{:24} [{from:2}-{upto:2}] échec : {e}", spec.id);
-                            json!({"kind": "appel", "model": spec.id, "source": source,
+                            println!("{:24} [{from:2}-{upto:2}] échec : {e}", spec.name);
+                            json!({"kind": "appel", "model": spec.name, "source": source,
                                    "from": from, "upto": upto, "status": 0, "erreur": e.to_string()})
                         }
                     };
@@ -1468,13 +1477,13 @@ fn run_ask(args: AskArgs) -> Result<()> {
                     let hit = element.is_some_and(|e| matches(&res.text, &e["faits"]));
                     println!(
                         "{:24} r{r} l{point:2} +{press:.1}s {config:15} {kind:16} HTTP {} premier {:>5} total {:5.2} {}",
-                        spec.id,
+                        spec.name,
                         res.status,
                         res.first.map_or("-".into(), |f| format!("{f:.2}")),
                         res.total,
                         if hit { "✓" } else { "✗" }
                     );
-                    let rec = json!({"model": spec.id, "repeat": r, "point": point, "press": press,
+                    let rec = json!({"model": spec.name, "repeat": r, "point": point, "press": press,
                         "config": config, "texte_dispo": kind, "derniere": current, "status": res.status,
                         "premier": res.first, "total": res.total, "reponse": res.text, "juste": hit,
                         "usage": res.usage, "erreur": res.error, "relancee": hedge_info.0, "gagnante": hedge_info.1});
