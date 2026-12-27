@@ -7,13 +7,15 @@ use std::sync::atomic::AtomicBool;
 use voxbridge_core::config::HibikiWeights;
 use voxbridge_core::i18n::tr;
 pub use voxbridge_fetch::DownloadProgress;
-use voxbridge_fetch::{FetchLimits, PinnedFile, Place};
+use voxbridge_fetch::{FetchLimits, PinnedFile, Place, Previous};
 
 /// Révision Hugging Face et fichiers attendus (nom, taille, SHA-256), relevés
 /// et vérifiés au spike S-b1.
 struct Pinned {
     revision: &'static str,
     files: &'static [PinnedFile],
+    /// Révisions d'avant : leur empreinte ne dit pas leur ordre.
+    previous: &'static [Previous],
 }
 
 fn pinned(weights: HibikiWeights) -> Pinned {
@@ -42,6 +44,7 @@ fn pinned(weights: HibikiWeights) -> Pinned {
                     "6a56c0b6ecf7fc8000c7cfe221ae58e65e2643fb90aec0352b7a999d4fc48615",
                 ),
             ],
+            previous: &[],
         },
         // Relevé sur l'API Hugging Face (empreintes LFS) ; config.toml haché
         // après téléchargement : seul `moshi_name` diffère de celui de Q8.
@@ -69,6 +72,7 @@ fn pinned(weights: HibikiWeights) -> Pinned {
                     "2e274e64499e46666eaaf651de6229b788d64cd279a12be3b79d7dded680779f",
                 ),
             ],
+            previous: &[],
         },
     }
 }
@@ -79,8 +83,7 @@ fn pinned(weights: HibikiWeights) -> Pinned {
 pub fn place(weights: HibikiWeights) -> Option<Place> {
     let pin = pinned(weights);
     let dir = voxbridge_paths::models_dir(weights.hf_repo())?.join(pin.revision);
-    // Une révision est une empreinte : elle ne dirait rien.
-    Some(Place::alone(dir, pin.files, |_| None))
+    Some(Place::among_others(dir, pin.files, pin.previous))
 }
 
 /// Dossier des poids s'il est complet : tous les fichiers épinglés, à la
@@ -115,13 +118,11 @@ pub fn download(
             name.replace('@', "%40")
         )
     };
-    // Mimi et le tokenizer des autres variantes déjà présentes.
+    // Mimi et le tokenizer changent moins souvent que le modèle : pris dans
+    // l'autre variante ou dans une révision d'avant.
     let others = || {
-        HibikiWeights::ALL
-            .into_iter()
-            .filter(|&w| w != weights)
-            .filter_map(local_dir)
-            .collect()
+        let places = HibikiWeights::ALL.into_iter().filter_map(self::place);
+        places.flat_map(|p| p.dirs()).collect()
     };
     voxbridge_fetch::install(
         dir,
@@ -152,6 +153,9 @@ mod tests {
         // Mimi et le tokenizer sont communs : réutilisables d'une variante à l'autre.
         let (q8, q6k) = (pinned(HibikiWeights::Q8), pinned(HibikiWeights::Q6k));
         assert_eq!(q8.files[1..3], q6k.files[1..3]);
+        // Changer une révision ici, c'est déclarer l'ancienne dans `previous`.
+        let revisions = [q8, q6k].map(|p| (&p.revision[..8], p.previous.len()));
+        assert_eq!(revisions, [("f1773534", 0), ("b9d459b3", 0)]);
     }
 
     /// Vérifie les fichiers locaux contre la table épinglée (2,3 Go lus).

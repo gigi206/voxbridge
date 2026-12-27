@@ -59,9 +59,16 @@ const SERVER_ARCHIVE: PinnedArchive = PinnedArchive {
 /// Dossiers de llama.cpp téléchargé par voxbridge : un par publication.
 pub fn place() -> Option<Place> {
     let dir = voxbridge_paths::cache_dir(OWN_SERVER)?;
-    Some(Place::alone(dir, SERVER_ARCHIVE.check, |folder| {
-        Some(format!("llama.cpp {}", folder.strip_suffix("-vulkan")?))
-    }))
+    Some(Place::alone(dir, SERVER_ARCHIVE.check, version_of))
+}
+
+/// `b11815-vulkan` : « llama.cpp b11815 », et son rang.
+fn version_of(folder: &str) -> Option<(String, Vec<u32>)> {
+    let version = folder.strip_suffix("-vulkan")?;
+    Some((
+        format!("llama.cpp {version}"),
+        voxbridge_fetch::rank(version)?,
+    ))
 }
 
 /// llama.cpp téléchargé par voxbridge, complet.
@@ -445,6 +452,9 @@ mod tests {
         let release = SERVER_ARCHIVE.root.strip_prefix("llama-").unwrap();
         assert_eq!(OWN_SERVER, format!("llama.cpp/{release}-vulkan"));
         assert!(SERVER_URL.contains(&format!("/{release}/")));
+        let folder = |release: &str| version_of(&format!("{release}-vulkan")).unwrap();
+        assert_eq!(folder(release).0, format!("llama.cpp {release}"));
+        assert!(folder("b9999").1 < folder(release).1);
         let pinned = [local_server::GGUF, hy_mt3::GGUF].map(|m| (m.folder, &m.file[0].2[..8]));
         assert_eq!(pinned, [("d3-mini", "ab3d4378"), ("hy-mt3", "bae6e591")]);
     }

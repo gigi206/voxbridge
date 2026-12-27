@@ -3,18 +3,33 @@
 //! pour le nouveau s'il a la même taille.
 //!
 //! Quand l'épingle d'un modèle change, son dossier change donc aussi, et
-//! l'ancien se déclare ([`Previous`]) s'il a d'autres modèles pour voisins.
-//! Chaque moteur a un essai qui fige ses dossiers et ses empreintes ensemble :
-//! il échoue quand l'un change sans l'autre.
+//! l'ancien se déclare ([`Previous`]), sauf si le nom des dossiers dit leur
+//! ordre ([`VersionOf`]). Chaque moteur téléchargé à une adresse écrite dans le
+//! code a un essai qui fige ses dossiers et ses empreintes ensemble : il échoue
+//! quand l'un change sans l'autre.
+//!
+//! Une version plus récente que celle attendue vient d'un voxbridge plus
+//! récent : elle n'est ni dite ancienne, ni effacée.
 
 use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use crate::{PinnedFile, is_complete, removable_size, remove_install, sibling};
 
-/// Nom d'une version d'après son dossier (« CUDA 12.4 ») ; aucun s'il ne dirait
-/// rien à personne.
-pub type NameOf = fn(folder: &str) -> Option<String>;
+/// Nom d'une version d'après son dossier (« CUDA 12.4 ») et son rang parmi les
+/// autres ([`rank`]). Un dossier dont il ne sait rien dire n'est pas touché.
+pub type VersionOf = fn(folder: &str) -> Option<(String, Vec<u32>)>;
+
+/// Rang d'une version, d'après ses nombres (`12.4.127`, `b11815`) ; aucun sans
+/// nombre, ou s'il est trop grand.
+pub fn rank(version: &str) -> Option<Vec<u32>> {
+    let numbers = version.split(|c: char| !c.is_ascii_digit());
+    let rank: Option<Vec<u32>> = numbers
+        .filter(|n| !n.is_empty())
+        .map(|n| n.parse().ok())
+        .collect();
+    rank.filter(|r| !r.is_empty())
+}
 
 /// Une version précédente d'un modèle rangé parmi d'autres.
 #[derive(Debug, Clone, Copy)]
@@ -55,9 +70,10 @@ impl Previous {
 /// Comment reconnaître les versions précédentes.
 #[derive(Debug, Clone)]
 enum Older {
-    /// Le dossier parent n'est qu'à ce modèle : tous les voisins en sont.
-    Beside(NameOf),
-    /// Parent commun à plusieurs modèles : celles-ci seulement.
+    /// Le dossier parent n'est qu'à ce modèle : les voisins de rang inférieur.
+    Beside(VersionOf),
+    /// Celles-ci seulement : parent commun à plusieurs modèles, ou noms de
+    /// dossier qui ne disent pas l'ordre.
     Named(&'static [Previous]),
 }
 
@@ -99,12 +115,12 @@ impl Place {
     pub fn alone(
         dir: PathBuf,
         files: impl Into<Cow<'static, [PinnedFile]>>,
-        name_of: NameOf,
+        version_of: VersionOf,
     ) -> Self {
         Self {
             dir,
             files: files.into(),
-            older: Older::Beside(name_of),
+            older: Older::Beside(version_of),
         }
     }
 
@@ -141,12 +157,25 @@ impl Place {
                 .map(|p| self.dir.with_file_name(p.folder))
                 .filter(|d| d.is_dir() || sibling(d, "partial").is_dir())
                 .collect(),
-            Older::Beside(_) => self.neighbours(),
+            Older::Beside(version_of) => self.neighbours(version_of),
         }
     }
 
-    /// Les autres dossiers du parent, `<nom>.partial` compté avec `<nom>`.
-    fn neighbours(&self) -> Vec<PathBuf> {
+    /// Dossier de la version attendue, puis des précédentes : ceux où un même
+    /// fichier peut se reprendre.
+    pub fn dirs(&self) -> Vec<PathBuf> {
+        let mut dirs = vec![self.dir.clone()];
+        dirs.extend(self.older_dirs());
+        dirs
+    }
+
+    /// Les dossiers du parent de rang inférieur, `<nom>.partial` compté avec
+    /// `<nom>`.
+    fn neighbours(&self, version_of: VersionOf) -> Vec<PathBuf> {
+        let rank = |dir: &Path| Some(version_of(folder(dir)?)?.1);
+        let Some(expected) = rank(&self.dir) else {
+            return Vec::new();
+        };
         let entries = self.dir.parent().and_then(|p| std::fs::read_dir(p).ok());
         let mut dirs: Vec<PathBuf> = entries
             .into_iter()
@@ -158,7 +187,7 @@ impl Place {
                 Some(e) if e == "partial" => p.with_extension(""),
                 _ => p,
             })
-            .filter(|p| *p != self.dir)
+            .filter(|p| rank(p).is_some_and(|r| r < expected))
             .collect();
         dirs.sort();
         dirs.dedup();
@@ -184,12 +213,14 @@ impl Place {
 
     /// Noms de ces versions précédentes, puis de la version attendue.
     fn names(&self, dirs: &[PathBuf]) -> Option<(String, String)> {
-        let folder = |d: &Path| d.file_name().and_then(|n| n.to_str()).map(str::to_owned);
         let (old, new): (Vec<String>, String) = match self.older {
-            Older::Beside(name_of) => (
-                dirs.iter().filter_map(|d| name_of(&folder(d)?)).collect(),
-                name_of(&folder(&self.dir)?)?,
-            ),
+            Older::Beside(version_of) => {
+                let name = |dir: &Path| Some(version_of(folder(dir)?)?.0);
+                (
+                    dirs.iter().filter_map(|d| name(d)).collect(),
+                    name(&self.dir)?,
+                )
+            }
             Older::Named(previous) => {
                 let named: Vec<_> = previous
                     .iter()
@@ -211,24 +242,43 @@ impl Place {
     /// Supprime le modèle, versions précédentes comprises (refusé pendant son
     /// téléchargement) ; renvoie les octets libérés.
     pub fn remove(&self) -> Result<u64, String> {
+        // La version attendue d'abord : son verrou protège l'ancienne qui sert.
         let mut freed = remove_install(&self.dir)?;
-        for old in self.older_dirs() {
-            freed += remove_install(&old)?;
+        match self.remove_old() {
+            Ok(old) => freed += old,
+            Err(e) if freed == 0 => return Err(e),
+            // L'ancienne reste, et sa ligne le dit.
+            Err(_) => {}
         }
-        if let (Older::Beside(_), Some(parent)) = (&self.older, self.dir.parent()) {
+        if let Some(parent) = self.dir.parent() {
             // Vide : retiré aussi.
             let _ = std::fs::remove_dir(parent);
         }
         Ok(freed)
     }
 
+    /// Supprime les versions précédentes seulement ; renvoie les octets
+    /// libérés, ou pourquoi aucune n'a pu l'être.
+    pub fn remove_old(&self) -> Result<u64, String> {
+        let (mut freed, mut refused) = (0, None);
+        for old in self.older_dirs() {
+            match remove_install(&old) {
+                Ok(size) => freed += size,
+                Err(e) => refused = Some(e),
+            }
+        }
+        refused.filter(|_| freed == 0).map_or(Ok(freed), Err)
+    }
+
     /// La version attendue vient d'être installée : les précédentes ne servent
     /// plus. Un échec laisse seulement un dossier.
     pub fn drop_old(&self) {
-        for old in self.older_dirs() {
-            let _ = remove_install(&old);
-        }
+        let _ = self.remove_old();
     }
+}
+
+fn folder(dir: &Path) -> Option<&str> {
+    dir.file_name()?.to_str()
 }
 
 #[cfg(test)]
@@ -322,30 +372,89 @@ mod tests {
         assert_eq!(place.installed(), None);
         assert_eq!(place.old().unwrap().size, 7);
         assert_eq!(place.remove(), Ok(7));
-        assert_eq!(root.left(), [""; 0]);
+        // Le dernier parti, le dossier parent vide part aussi.
+        assert!(!root.0.exists());
     }
 
-    /// Seul dans son dossier parent : tout voisin est une version précédente,
-    /// avec son verrou et son téléchargement commencé.
+    /// Une version prise par un autre voxbridge reste, sans cacher ce qui a été
+    /// libéré.
+    #[test]
+    fn a_busy_old_version_does_not_hide_what_was_freed() {
+        const PREVIOUS: &[Previous] = &[Previous::retired("old")];
+        let root = Root::new("place-busy");
+        let place = Place::among_others(root.0.join("new"), NEW, PREVIOUS);
+        root.write("old", 3);
+        root.write("new", 5);
+        let lock = std::fs::File::create(root.0.join("old.lock")).unwrap();
+        lock.try_lock().unwrap();
+        assert!(place.remove_old().is_err());
+        place.drop_old();
+        assert_eq!(place.remove(), Ok(5));
+        assert_eq!(root.left(), ["old", "old.lock"]);
+        // Rien n'a pu partir : la raison est rendue.
+        assert!(place.remove().is_err());
+        drop(lock);
+        assert_eq!(place.remove(), Ok(3));
+    }
+
+    fn v(folder: &str) -> Option<(String, Vec<u32>)> {
+        let version = folder.strip_prefix("v-")?;
+        Some((format!("V {version}"), rank(version)?))
+    }
+
+    #[test]
+    fn versions_rank_by_their_numbers() {
+        assert!(rank("b9999") < rank("b11815"));
+        assert!(rank("12.4.127") < rank("12.10.1"));
+        assert!(rank("12.4") < rank("12.4.127"));
+        for unknown in ["", "main", "b99999999999"] {
+            assert_eq!(rank(unknown), None, "{unknown}");
+        }
+    }
+
+    /// Téléchargée par un voxbridge plus récent, une version n'est pas « à
+    /// remplacer » par celle-ci : ni dite, ni effacée. Un dossier de même rang
+    /// ou au nom inconnu non plus.
+    #[test]
+    fn a_newer_version_is_never_touched() {
+        let root = Root::new("place-newer");
+        let place = Place::alone(root.0.join("v-2"), NEW, v);
+        for folder in ["v-3", "v-10.partial", "v-2-bis", "autre"] {
+            root.write(folder, 5);
+        }
+        assert_eq!((place.installed(), place.old()), (None, None));
+        root.write("v-2", 5);
+        root.write("v-1", 5);
+        assert_eq!(
+            place.old().unwrap().names,
+            Some(("V 1".into(), "V 2".into()))
+        );
+        place.drop_old();
+        assert_eq!(place.remove(), Ok(5));
+        assert_eq!(root.left(), ["autre", "v-10.partial", "v-2-bis", "v-3"]);
+    }
+
+    /// Seul dans son dossier parent : les voisins de rang inférieur sont des
+    /// versions précédentes, avec leur verrou et leur téléchargement commencé.
     #[test]
     fn neighbours_are_older_versions_when_the_parent_is_its_own() {
         let root = Root::new("place-alone");
-        let name_of: NameOf = |folder| Some(format!("V {}", folder.strip_prefix("v-")?));
         for folder in ["v-2", "v-1.5", "v-1.5.partial", "v-0.partial"] {
             root.write(folder, 5);
         }
         for lock in ["v-2.lock", "v-1.5.lock"] {
             std::fs::write(root.0.join(lock), "").unwrap();
         }
-        let place = Place::alone(root.0.join("v-2"), NEW, name_of);
+        let place = Place::alone(root.0.join("v-2"), NEW, v);
         assert_eq!(place.installed(), Some(root.0.join("v-2")));
         let old = place.old().unwrap();
         assert_eq!(old.names, Some(("V 0, V 1.5".into(), "V 2".into())));
         assert_eq!((old.size, old.serves), (15, false));
+        let dirs = ["v-2", "v-0", "v-1.5"].map(|d| root.0.join(d));
+        assert_eq!(place.dirs(), dirs);
         place.drop_old();
         assert_eq!(place.old(), None);
         assert_eq!(root.left(), ["v-2", "v-2.lock"]);
-        // Le dernier parti, le dossier parent vide part aussi.
         assert_eq!(place.remove(), Ok(5));
         assert!(!root.0.exists());
     }

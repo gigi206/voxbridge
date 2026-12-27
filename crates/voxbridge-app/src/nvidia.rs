@@ -86,7 +86,8 @@ pub fn place() -> Option<Place> {
     let dir = voxbridge_paths::cache_dir(format!("{FOLDER}/{}", release.folder))?;
     let files = voxbridge_fetch::zip_files(&release.wheels);
     Some(Place::alone(dir, files, |folder| {
-        Some(format!("CUDA {}", version_of(folder)))
+        let version = version_of(folder);
+        Some((format!("CUDA {version}"), voxbridge_fetch::rank(version)?))
     }))
 }
 

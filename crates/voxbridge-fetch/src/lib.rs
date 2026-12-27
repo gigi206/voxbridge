@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 use voxbridge_i18n::{colon, io_reason, net_reason, number, tr};
 
-pub use place::{NameOf, Old, Place, Previous};
+pub use place::{Old, Place, Previous, VersionOf, rank};
 
 /// Fichier attendu : nom (relatif au dossier), taille en octets, SHA-256.
 pub type PinnedFile = (&'static str, u64, &'static str);
@@ -923,7 +923,10 @@ fn read_range(
     if content_range != expected {
         return Err(RangeError::Fatal(tr!("fetch.range_received_instead_of")));
     }
-    let mut reader = response.into_body().into_reader().take(end - start);
+    let wanted = end - start;
+    // Un octet de plus que la tranche : la lecture suivante, qui n'en rend
+    // aucun, est celle où `ureq` voit la fin et garde la connexion.
+    let mut reader = response.into_body().into_reader().take(wanted + 1);
     let mut received = 0;
     loop {
         if cancel.load(Ordering::Relaxed) {
@@ -935,11 +938,12 @@ fn read_range(
         if n == 0 {
             break;
         }
+        let n = n.min((wanted - received) as usize);
         sink(&buf[..n]).map_err(|e| RangeError::Disk(disk(e)))?;
         received += n as u64;
     }
     // Corps plus court qu'annoncé : une connexion coupée, dite comme telle.
-    if received < end - start {
+    if received < wanted {
         let cut = io::ErrorKind::UnexpectedEof.into();
         return Err(RangeError::Transient(net_reason(&cut)));
     }
@@ -1022,15 +1026,19 @@ mod tests {
         NoRanges,
         /// Bonne tranche annoncée, corps vide.
         Empty,
+        /// Tranches, sur une connexion gardée ouverte.
+        KeepAlive,
     }
 
     struct Server {
         base: String,
         /// Requêtes reçues : (fichier, en-tête Range).
         requests: Arc<Mutex<Vec<(String, String)>>>,
+        connections: Arc<AtomicU32>,
     }
 
-    /// Serveur HTTP local (une connexion par requête) qui sert `files`.
+    /// Serveur HTTP local (une connexion par requête, sauf
+    /// [`Serve::KeepAlive`]) qui sert `files`.
     fn serve(files: Vec<(&'static str, Vec<u8>)>, mode: Serve) -> Server {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -1040,8 +1048,11 @@ mod tests {
             Serve::Stall { times, .. } => times,
             _ => 0,
         }));
+        let connections: Arc<AtomicU32> = Arc::default();
+        let opened = connections.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming() {
+                opened.fetch_add(1, Ordering::Relaxed);
                 let (mut stream, files, log, stalls_left) = (
                     stream.unwrap(),
                     files.clone(),
@@ -1050,64 +1061,77 @@ mod tests {
                 );
                 std::thread::spawn(move || {
                     let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
-                    let first = lines.next().unwrap().unwrap();
-                    let name = first.split(' ').nth(1).unwrap().trim_start_matches('/');
-                    let mut range = String::new();
-                    for line in lines.map(Result::unwrap) {
-                        if line.is_empty() {
-                            break;
+                    // Une requête par tour, tant que la connexion est gardée.
+                    while let Some(Ok(first)) = lines.next() {
+                        let name = first.split(' ').nth(1).unwrap().trim_start_matches('/');
+                        let mut range = String::new();
+                        for line in lines.by_ref().map(Result::unwrap) {
+                            if line.is_empty() {
+                                break;
+                            }
+                            if let Some(v) = line.to_ascii_lowercase().strip_prefix("range: ") {
+                                range = v.to_owned();
+                            }
                         }
-                        if let Some(v) = line.to_ascii_lowercase().strip_prefix("range: ") {
-                            range = v.to_owned();
-                        }
-                    }
-                    log.lock().unwrap().push((name.to_owned(), range.clone()));
-                    let data = &files.iter().find(|(n, _)| *n == name).unwrap().1;
-                    let len = data.len() as u64;
-                    let (first, last) = match range.strip_prefix("bytes=") {
-                        Some(r) if !matches!(mode, Serve::NoRanges) => {
-                            let (a, b) = r.split_once('-').unwrap();
-                            (a.parse::<u64>().unwrap(), b.parse::<u64>().unwrap())
-                        }
-                        _ => {
-                            let head = format!(
-                                "HTTP/1.1 200 OK\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n"
-                            );
-                            let _ = stream.write_all(head.as_bytes());
-                            let _ = stream.write_all(data);
+                        log.lock().unwrap().push((name.to_owned(), range.clone()));
+                        let data = &files.iter().find(|(n, _)| *n == name).unwrap().1;
+                        let len = data.len() as u64;
+                        let (first, last) = match range.strip_prefix("bytes=") {
+                            Some(r) if !matches!(mode, Serve::NoRanges) => {
+                                let (a, b) = r.split_once('-').unwrap();
+                                (a.parse::<u64>().unwrap(), b.parse::<u64>().unwrap())
+                            }
+                            _ => {
+                                let head = format!(
+                                    "HTTP/1.1 200 OK\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n"
+                                );
+                                let _ = stream.write_all(head.as_bytes());
+                                let _ = stream.write_all(data);
+                                return;
+                            }
+                        };
+                        let announced = match mode {
+                            Serve::Empty => 0,
+                            _ => last - first + 1,
+                        };
+                        let kept = matches!(mode, Serve::KeepAlive);
+                        let then = if kept { "keep-alive" } else { "close" };
+                        let head = format!(
+                            "HTTP/1.1 206 Partial Content\r\nContent-Length: {announced}\r\n\
+                         Content-Range: bytes {first}-{last}/{len}\r\nConnection: {then}\r\n\r\n",
+                        );
+                        let _ = stream.write_all(head.as_bytes());
+                        if announced == 0 {
                             return;
                         }
-                    };
-                    let announced = match mode {
-                        Serve::Empty => 0,
-                        _ => last - first + 1,
-                    };
-                    let head = format!(
-                        "HTTP/1.1 206 Partial Content\r\nContent-Length: {announced}\r\n\
-                         Content-Range: bytes {first}-{last}/{len}\r\nConnection: close\r\n\r\n",
-                    );
-                    let _ = stream.write_all(head.as_bytes());
-                    if announced == 0 {
-                        return;
-                    }
-                    let mut body = &data[first as usize..=last as usize];
-                    if let Serve::Stall { at, .. } = mode
-                        && (first..=last).contains(&at)
-                        && stalls_left
-                            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
-                            .is_ok()
-                    {
-                        body = &body[..(at - first) as usize];
+                        let mut body = &data[first as usize..=last as usize];
+                        if let Serve::Stall { at, .. } = mode
+                            && (first..=last).contains(&at)
+                            && stalls_left
+                                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                                    n.checked_sub(1)
+                                })
+                                .is_ok()
+                        {
+                            body = &body[..(at - first) as usize];
+                            let _ = stream.write_all(body);
+                            // Connexion figée : ni données ni fermeture.
+                            std::thread::sleep(Duration::from_secs(5));
+                            return;
+                        }
                         let _ = stream.write_all(body);
-                        // Connexion figée : ni données ni fermeture.
-                        std::thread::sleep(Duration::from_secs(5));
-                        return;
+                        if !kept {
+                            return;
+                        }
                     }
-                    let _ = stream.write_all(body);
                 });
             }
         });
-        Server { base, requests }
+        Server {
+            base,
+            requests,
+            connections,
+        }
     }
 
     const TEST_LIMITS: FetchLimits = FetchLimits {
@@ -1238,6 +1262,58 @@ mod tests {
         assert_eq!(ranges[0], "bytes=0-16383");
         assert_eq!(ranges[6], "bytes=98304-99999");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Une connexion neuve par tranche referait la mise en route à chacune.
+    #[test]
+    fn every_range_comes_over_the_same_connection() {
+        let dir = test_dir("connexion");
+        let data = pattern(100_000);
+        let server = serve(vec![("f", data.clone())], Serve::KeepAlive);
+        let (result, ..) = fetch_from(&server, &data, &dir.join("f"), &AtomicBool::new(false));
+        result.unwrap();
+        assert_eq!(std::fs::read(dir.join("f")).unwrap(), data);
+        assert_eq!(server.requests.lock().unwrap().len(), 7);
+        assert_eq!(server.connections.load(Ordering::Relaxed), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Mise à jour : ce que la version d'avant a déjà ne se retélécharge pas,
+    /// même si elle est incomplète.
+    #[test]
+    fn an_update_takes_unchanged_files_from_the_old_version() {
+        const PREVIOUS: &[Previous] = &[Previous::retired("ancienne")];
+        let root = test_dir("reprise-ancienne");
+        let (common, changed) = (pattern(5000), pattern(300));
+        let sha = |data: &[u8]| -> &'static str { hex(&Sha256::digest(data)).leak() };
+        let files: &'static [PinnedFile] = Vec::leak(vec![
+            ("commun", 5000, sha(&common)),
+            ("modele", 300, sha(&changed)),
+        ]);
+        let place = Place::among_others(root.join("nouvelle"), files, PREVIOUS);
+        std::fs::create_dir_all(root.join("ancienne")).unwrap();
+        std::fs::write(root.join("ancienne/commun"), &common).unwrap();
+        std::fs::write(root.join("ancienne/modele"), b"abc").unwrap();
+        let server = serve(
+            vec![("commun", common.clone()), ("modele", changed)],
+            Serve::Ranges,
+        );
+        install(
+            place.dir(),
+            files,
+            |name| format!("{}/{name}", server.base),
+            || place.dirs(),
+            |_| {},
+            &AtomicBool::new(false),
+            TEST_LIMITS,
+        )
+        .unwrap();
+        place.drop_old();
+        let asked = server.requests.lock().unwrap();
+        assert_eq!(*asked, [("modele".to_owned(), "bytes=0-299".to_owned())]);
+        assert_eq!(std::fs::read(place.dir().join("commun")).unwrap(), common);
+        assert!(!root.join("ancienne").exists());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
