@@ -27,6 +27,7 @@ use voxbridge_core::sync::LockExt as _;
 use voxbridge_fetch::network_cause;
 
 use crate::gpu;
+use crate::guarded::crash_of;
 use crate::i18n::{self, tr};
 use crate::llama::{self, Loading, OwnGguf};
 use crate::shared::{Held, OnDemand};
@@ -182,13 +183,18 @@ impl Translations {
 }
 
 impl LocalTranslator {
+    /// Nom de `target` pour le modèle, et son fichier ; `Err` : ce qui
+    /// empêche de traduire, su sans rien lancer.
+    pub fn ready(target: &Lang) -> Result<(&'static str, PathBuf), String> {
+        let name = mt::target_name(target).ok_or_else(|| no_target(target))?;
+        let missing = || i18n::to_download(i18n::hy_mt3_model());
+        Ok((name, GGUF.path().ok_or_else(missing)?))
+    }
+
     /// Lance le serveur et le fil de traduction vers `target`. Le serveur
     /// meurt avec ce fil.
     pub fn start(target: &voxbridge_core::config::Lang) -> Result<Self, String> {
-        let name = mt::target_name(target).ok_or_else(|| no_target(target))?;
-        let gguf = GGUF
-            .path()
-            .ok_or_else(|| i18n::to_download(i18n::hy_mt3_model()))?;
+        let (name, gguf) = Self::ready(target)?;
         let (input, rx) = mpsc::channel();
         let (tx, output) = mpsc::channel();
         let failure = Arc::new(OnceLock::new());
@@ -197,7 +203,7 @@ impl LocalTranslator {
         let abandoned = worker.abandoned.clone();
         let join = std::thread::Builder::new()
             .name("traduction-locale".into())
-            .spawn(move || worker.run(|w| w.serve(gguf.clone())))
+            .spawn(move || worker.run_guarded(|w| w.serve(gguf.clone())))
             .map_err(|e| e.to_string())?;
         Ok(Self {
             input: Some(input),
@@ -327,10 +333,20 @@ impl LocalTranslator {
         self.failure.clone()
     }
 
-    /// Français et avis reçus depuis le dernier appel.
+    /// Français et avis reçus depuis le dernier appel. Fil de traduction
+    /// fini : ce qu'il devait, tel qu'entendu.
     pub fn poll(&self) -> Vec<SttEvent> {
-        let out: Vec<SttEvent> = self.output.try_iter().collect();
+        let mut out = Vec::new();
+        let over = loop {
+            match self.output.try_recv() {
+                Ok(event) => out.push(event),
+                Err(e) => break e == mpsc::TryRecvError::Disconnected,
+            }
+        };
         self.settle(&out);
+        if over {
+            out.extend(self.give_back());
+        }
         out
     }
 
@@ -679,6 +695,19 @@ impl Worker {
         }
     }
 
+    /// Comme [`Self::run`] ; un plantage se dit, puis ferme la sortie.
+    fn run_guarded(self, serve: impl FnMut(&mut Self) -> Option<Lost>) {
+        let (output, failure, gone) =
+            (self.output.clone(), self.failure.clone(), self.gone.clone());
+        if let Some(why) = crash_of(|| self.run(serve)) {
+            gone.store(true, Ordering::Relaxed);
+            let _ = output.send(SttEvent::Notice(tr!(
+                "subtitles_local_translation.local_translation_stopped_subtitles_without"
+            )));
+            let _ = failure.set(why);
+        }
+    }
+
     /// Traduit jusqu'à la fin de la voie. Un serveur perdu après avoir bien
     /// servi est relancé (`serve`) ; sinon le reste passe sans traduction.
     fn run(mut self, mut serve: impl FnMut(&mut Self) -> Option<Lost>) {
@@ -1001,6 +1030,30 @@ mod tests {
             || None,
         );
         assert!(asked == 1 && lost.is_none());
+    }
+
+    /// Un traducteur qui plante le dit, et rend ce qu'il devait tel
+    /// qu'entendu, comme ce qui vient après.
+    #[test]
+    fn a_crashed_translator_gives_the_sentences_back() {
+        let (mut translator, _given, _answer) = LocalTranslator::detached();
+        let (input, worker, output) = worker();
+        translator.input = Some(input);
+        translator.output = output;
+        translator.failure = worker.failure.clone();
+        translator.gone = worker.gone.clone();
+        translator.feed(vec![fin(1, "Hello.")]);
+        std::thread::spawn(|| worker.run_guarded(|_| panic!("essai")))
+            .join()
+            .unwrap();
+        assert!(translator.gone());
+        let told = translator.poll();
+        assert!(matches!(&told[0], SttEvent::Notice(_)), "{told:?}");
+        assert_eq!(told[1..], fin(1, "Hello.").untranslated()[..]);
+        let why = translator.failure().get().cloned();
+        assert_eq!(why.as_deref(), Some(i18n::stopped_unexpectedly()));
+        translator.feed(vec![fin(2, "Goodbye.")]);
+        assert_eq!(translator.poll(), fin(2, "Goodbye.").untranslated());
     }
 
     fn worker() -> (Sender<SttEvent>, Worker, Receiver<SttEvent>) {

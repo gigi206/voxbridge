@@ -10,6 +10,7 @@
 //! traduit ce qu'elle entend et le donne à la voix, qui parle dans son
 //! propre fil (plusieurs secondes par phrase : l'écoute ne l'attend jamais).
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -327,9 +328,10 @@ fn follow(
     written: &mut Written,
 ) -> Result<(), String> {
     // Une phrase restée dans sa langue s'écrit, elle ne se dit pas.
+    let voice_gone = Cell::new(false);
     let voiced = |id: u64, text: String| {
-        if !translator.left_as_is(id) {
-            let _ = say.send(text);
+        if !translator.left_as_is(id) && say.send(text).is_err() {
+            voice_gone.set(true);
         }
     };
     while !stop.load(Ordering::Relaxed) {
@@ -356,6 +358,10 @@ fn follow(
             return Err(tr!("incoming_local.local_translation_failed_translation_stopped").into());
         }
         relay(translated, side, events, Some(&voiced), written)?;
+        // Le fil de la voix a planté : le reste serait muet.
+        if voice_gone.get() {
+            return Err(i18n::stopped_unexpectedly().into());
+        }
     }
     Ok(())
 }
@@ -728,6 +734,18 @@ mod tests {
         let f = following();
         drop(f.heard);
         assert!(f.running.join().unwrap().is_err());
+    }
+
+    /// Une voix qui a planté arrête la traduction, après avoir laissé
+    /// s'écrire la phrase qu'elle n'a pas dite.
+    #[test]
+    fn a_crashed_voice_stops_the_translation() {
+        let f = following();
+        drop(f.said);
+        f.answer.send(sentence(0, "Bonjour.")).unwrap();
+        let why = i18n::stopped_unexpectedly().to_owned();
+        assert_eq!(f.running.join().unwrap(), Err(why));
+        assert!(matches!(next(&f.events), EngineEvent::Segment { .. }));
     }
 
     #[test]
