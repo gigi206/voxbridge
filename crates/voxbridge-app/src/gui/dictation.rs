@@ -3,7 +3,8 @@
 //! ([`super::dictation_page`]). Le service tourne dans son propre fil (la
 //! fenêtre peut être réduite).
 
-use std::sync::{Arc, mpsc};
+use std::sync::Arc;
+use std::sync::mpsc::{self, TryRecvError};
 use std::time::{Duration, Instant};
 
 use eframe::egui;
@@ -14,7 +15,7 @@ use super::shell::Page;
 use crate::dictation::portal::PortalEvent;
 use crate::dictation::service::{DictationService, ServiceEvent, ShortcutSink};
 use crate::dictation::{DictationEvent, DictationSettings, Outcome, Update};
-use crate::i18n::tr;
+use crate::i18n::{stopped_unexpectedly, tr};
 use crate::secrets::KeyId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -159,7 +160,10 @@ impl DictationUi {
 
     /// Demande à GNOME l'autorisation de frappe, sans rien taper.
     pub(super) fn authorize(&mut self) {
-        if let Some(service) = &self.service {
+        if self.running() && self.rx.is_none() {
+            // Planté : personne ne la demanderait.
+            self.authorization = Some(Err(stopped_unexpectedly().to_owned()));
+        } else if let Some(service) = &self.service {
             self.authorizing = true;
             self.authorization = None;
             service.authorize();
@@ -180,6 +184,22 @@ impl DictationUi {
     pub(super) fn models_changed(&self) {
         if let Some(service) = &self.service {
             service.models_changed();
+        }
+    }
+
+    /// Lit ce que le service a dit. Planté, il ne dira plus rien : ni appui ni
+    /// autorisation n'aboutirait.
+    fn read_events(&mut self) {
+        while let Some(rx) = &self.rx {
+            match rx.try_recv() {
+                Ok(event) => self.on_event(event),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.rx = None;
+                    self.phase = Phase::Unavailable;
+                    self.authorizing = false;
+                }
+            }
         }
     }
 
@@ -359,12 +379,7 @@ impl VoxApp {
             }
             (None, false) => {}
         }
-        if let Some(rx) = &d.rx {
-            let events: Vec<ServiceEvent> = rx.try_iter().collect();
-            for event in events {
-                d.on_event(event);
-            }
-        }
+        d.read_events();
         // Développement : un essai maintenu, sans souris.
         if let Some((from, to)) = d.dev_trial {
             let now = Instant::now();
@@ -376,5 +391,31 @@ impl VoxApp {
             }
             ctx.request_repaint_after(Duration::from_millis(100));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Service planté : la page ne dit plus « Prêt », et la demande
+    /// d'autorisation en cours prend fin. Ce qu'il a dit avant est lu.
+    #[test]
+    fn a_dead_service_is_not_ready() {
+        let (events, rx) = mpsc::channel();
+        let mut d = DictationUi {
+            phase: Phase::Ready,
+            authorizing: true,
+            rx: Some(rx),
+            ..Default::default()
+        };
+        d.read_events();
+        assert!(d.phase == Phase::Ready && d.authorizing);
+        let stopped = DictationEvent::Stopped("plantée".into());
+        events.send(ServiceEvent::Dictation(stopped)).unwrap();
+        drop(events);
+        d.read_events();
+        assert!(d.phase == Phase::Unavailable && !d.authorizing);
+        assert_eq!(d.error.as_deref(), Some("plantée"));
     }
 }

@@ -28,8 +28,8 @@ use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut};
 use ashpd::desktop::remote_desktop::{DeviceType, KeyState, RemoteDesktop, SelectDevicesOptions};
 use ashpd::desktop::{PersistMode, Session};
 use ashpd::enumflags2::BitFlags;
-use futures_util::StreamExt as _;
 use futures_util::stream::{self, LocalBoxStream, SelectAll, select_all};
+use futures_util::{Stream, StreamExt as _};
 use tokio::sync::mpsc as tmpsc;
 use voxbridge_core::sync::LockExt as _;
 use zbus::proxy::{MethodFlags, OwnerChangedStream};
@@ -37,7 +37,8 @@ use zbus::zvariant::{self, OwnedObjectPath, serialized::Context};
 
 use super::keymap::{Keymap, mostly_missing};
 use super::{Said, key_names, launcher};
-use crate::i18n::tr;
+use crate::guarded::crash_of;
+use crate::i18n::{stopped_unexpectedly, tr};
 use crate::process::output_within;
 
 /// Identifiant de l'appli déclaré par ce processus au portail en marche.
@@ -305,6 +306,7 @@ enum Cmd {
 pub struct Portal {
     tx: tmpsc::UnboundedSender<Cmd>,
     join: Option<JoinHandle<()>>,
+    send: Arc<dyn Fn(PortalEvent) + Send + Sync>,
 }
 
 impl Portal {
@@ -317,41 +319,63 @@ impl Portal {
         notify: Arc<dyn Fn() + Send + Sync>,
     ) -> Self {
         let (tx, rx) = tmpsc::unbounded_channel();
+        let send: Arc<dyn Fn(PortalEvent) + Send + Sync> = Arc::new(move |event| {
+            let _ = events.send(event);
+            notify();
+        });
+        let told = send.clone();
         let join = std::thread::Builder::new()
             .name("portails".into())
             .spawn(move || {
-                let send = move |event| {
-                    let _ = events.send(event);
-                    notify();
-                };
-                let runtime = match tokio::runtime::Builder::new_current_thread()
-                    .enable_time()
-                    .build()
-                {
-                    Ok(runtime) => runtime,
-                    Err(e) => {
-                        send(PortalEvent::ShortcutUnavailable(e.to_string()));
-                        return;
+                let send = |event| told(event);
+                let work = || {
+                    let runtime = tokio::runtime::Builder::new_current_thread()
+                        .enable_time()
+                        .build();
+                    match runtime {
+                        Ok(runtime) => runtime.block_on(run(shortcut, rx, &send)),
+                        Err(e) => send(PortalEvent::ShortcutUnavailable(e.to_string())),
                     }
                 };
-                runtime.block_on(run(shortcut, rx, &send));
+                match crash_of(work) {
+                    Some(why) if shortcut => send(PortalEvent::ShortcutUnavailable(why)),
+                    // Une demande d'autorisation peut attendre sa réponse.
+                    Some(why) => send(PortalEvent::Authorization(Err(why))),
+                    None => {}
+                }
             })
             .expect("création du thread des portails");
         Self {
             tx,
             join: Some(join),
+            send,
         }
     }
 
     /// Tape `text`, dit à `said`, dans la fenêtre active.
     pub fn type_text(&self, text: &str, said: Said) {
-        let _ = self.tx.send(Cmd::Type(text.to_owned(), said));
+        self.order(Cmd::Type(text.to_owned(), said));
     }
 
     /// Demande l'autorisation de frappe (fenêtre de GNOME la première fois)
     /// sans rien taper.
     pub fn authorize(&self) {
-        let _ = self.tx.send(Cmd::Authorize);
+        self.order(Cmd::Authorize);
+    }
+
+    /// Passe `cmd` au fil des portails ; planté, il ne la fera pas, et c'est
+    /// dit : un texte à taper n'est pas perdu.
+    fn order(&self, cmd: Cmd) {
+        let why = || stopped_unexpectedly().to_owned();
+        match self.tx.send(cmd).err().map(|lost| lost.0) {
+            Some(Cmd::Type(text, _)) => (self.send)(PortalEvent::TypeFailed {
+                why: why(),
+                text,
+                untouched: true,
+            }),
+            Some(Cmd::Authorize) => (self.send)(PortalEvent::Authorization(Err(why()))),
+            Some(Cmd::Quit) | None => {}
+        }
     }
 }
 
@@ -823,6 +847,33 @@ async fn open_keyboard(send: &impl Fn(PortalEvent)) -> Result<KeyboardSession, S
     let e = |e: ashpd::Error| typing_error(&e);
     let opened = Instant::now();
     let proxy = RemoteDesktop::new().await.map_err(e)?;
+    // Ouvrir l'accès a parlé au portail : il est déjà lancé, et un changement
+    // est un redémarrage.
+    let restarts = proxy.receive_owner_changed().await;
+    let restarts = restarts.map_err(|err| e(err.into()))?;
+    let session = answered(ask_keyboard(&proxy, send), restarts).await?;
+    Ok((proxy, session, opened.elapsed()))
+}
+
+/// Ce que rend `asked`, sauf si le portail redémarre (`restarts`) : la réponse
+/// ne viendrait jamais.
+async fn answered<T>(
+    asked: impl Future<Output = Result<T, String>>,
+    mut restarts: impl Stream + Unpin,
+) -> Result<T, String> {
+    tokio::select! {
+        biased;
+        done = asked => done,
+        _ = restarts.next() => Err(tr!("dictation_portal.portal_restarted").into()),
+    }
+}
+
+/// Les demandes au portail, dont celle qui montre la fenêtre de GNOME.
+async fn ask_keyboard(
+    proxy: &RemoteDesktop,
+    send: &impl Fn(PortalEvent),
+) -> Result<Session<RemoteDesktop>, String> {
+    let e = |e: ashpd::Error| typing_error(&e);
     let token_file = token_path();
     let token = token_file
         .as_ref()
@@ -864,7 +915,7 @@ async fn open_keyboard(send: &impl Fn(PortalEvent)) -> Result<KeyboardSession, S
         let _ = session.close().await;
         return Err(tr!("dictation_portal.keyboard_not_allowed_for_typing").into());
     }
-    Ok((proxy, session, opened.elapsed()))
+    Ok(session)
 }
 
 /// Autorisation donnée à l'avance (bouton de la page Dictée) : rien n'est tapé.
@@ -1056,6 +1107,40 @@ mod tests {
         assert!(matches!(later.pop_front(), Some(Cmd::Type(t, _)) if t == "bonjour"));
         // Réponse arrivée : rendue, rien n'est perdu.
         assert_eq!(unless_quit(async { 7 }, &mut rx, &mut later).await, Some(7));
+    }
+
+    /// Portail redémarré pendant la demande : elle échoue au lieu d'attendre
+    /// sans fin ; une réponse déjà là compte.
+    #[tokio::test]
+    async fn a_restarted_portal_ends_the_request() {
+        let restarted = || stream::once(std::future::ready(()));
+        let never = std::future::pending::<Result<u8, String>>();
+        let ended = tokio::time::timeout(ms(1000), answered(never, restarted())).await;
+        assert!(matches!(ended, Ok(Err(_))));
+        let ready = std::future::ready(Ok(7));
+        assert_eq!(answered(ready, restarted()).await, Ok(7));
+    }
+
+    /// Fil des portails planté : le texte à taper et la demande d'autorisation
+    /// reviennent, ils ne partent pas dans le vide.
+    #[test]
+    fn nothing_is_lost_in_a_dead_thread() {
+        let (events, told) = mpsc::channel();
+        let portal = Portal {
+            tx: tmpsc::unbounded_channel().0,
+            join: None,
+            send: Arc::new(move |event| events.send(event).unwrap()),
+        };
+        portal.type_text("bonjour", said(Instant::now(), 0));
+        portal.authorize();
+        assert!(matches!(
+            told.recv(),
+            Ok(PortalEvent::TypeFailed { text, untouched: true, .. }) if text == "bonjour"
+        ));
+        assert!(matches!(
+            told.recv(),
+            Ok(PortalEvent::Authorization(Err(_)))
+        ));
     }
 
     /// Texte entendu à partir de `opened`, pendant `for_ms`.

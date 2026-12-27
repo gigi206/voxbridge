@@ -215,6 +215,7 @@ keyboard_not_allowed_for_typing = "文字入力のためのキーボード使用
 opened_outside_the_menu = "voxbridgeがアプリメニューから開かれていないため、ショートカットが届きません"
 typing_allowed_but_nothing_typed = "入力は許可されましたが、何も入力されませんでした。許可の画面がキーボードを使っていたためです。"
 shortcuts_closed = "GNOMEがvoxbridgeのショートカットを閉じたため、反応しなくなりました。元に戻すにはvoxbridgeを再起動してください。"
+portal_restarted = "GNOME は要求に応答しませんでした。許可サービスが再起動しました。"
 key_ctrl = "Ctrl"
 key_shift = "Shift"
 key_space = "Space"
