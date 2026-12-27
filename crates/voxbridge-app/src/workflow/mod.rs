@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use voxbridge_core::catalog::{EngineId, Pick};
 use voxbridge_core::config::{AppConfig, Lang, ServiceConfig, text_endpoint};
 use voxbridge_core::local_translation::{append, pieces};
-use voxbridge_core::transcript::{Voice, clock, srt_time};
+use voxbridge_core::transcript::{Voice, clock, cut_cues, srt_time};
 use voxbridge_core::words::Word;
 use voxbridge_core::workflow::{Kind, Output, Step, Workflow};
 use voxbridge_media::{Format, RECORD_RATE, Resampler, Writer};
@@ -288,6 +288,7 @@ fn listen(
         translate: translate.and_then(|s| s.to.clone()),
     };
     *next = 1 + usize::from(translate.is_some());
+    job.ready()?;
     report(Progress::Step { step: 0 });
     let transcript = SharedTranscript::default();
     // Qui parle : dit seulement quand on distingue des voix, ou les vôtres
@@ -522,24 +523,23 @@ fn subtitles(phrases: &[Phrase]) -> Option<String> {
         return None;
     }
     let separator = colon();
+    let cues = spoken.iter().flat_map(|p| {
+        let start = p.start.unwrap_or_default();
+        let end = p.end.unwrap_or_default().max(start + 0.5);
+        let who = p
+            .who
+            .as_ref()
+            .map_or_else(String::new, |w| format!("{w}{separator}"));
+        let text = p.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        cut_cues((start, end), [text.as_str()])
+            .into_iter()
+            .map(move |(start, end, line)| (start, end, format!("{who}{line}")))
+    });
     Some(
-        spoken
-            .iter()
-            .enumerate()
-            .map(|(n, p)| {
-                let start = p.start.unwrap_or_default();
-                let end = p.end.unwrap_or_default().max(start + 0.5);
-                let who = p
-                    .who
-                    .as_ref()
-                    .map_or_else(String::new, |w| format!("{w}{separator}"));
-                let text = p.text.split_whitespace().collect::<Vec<_>>().join(" ");
-                format!(
-                    "{}\n{} --> {}\n{who}{text}\n\n",
-                    n + 1,
-                    srt_time(start),
-                    srt_time(end)
-                )
+        cues.enumerate()
+            .map(|(n, (start, end, line))| {
+                let (n, start, end) = (n + 1, srt_time(start), srt_time(end));
+                format!("{n}\n{start} --> {end}\n{line}\n\n")
             })
             .collect(),
     )
@@ -845,6 +845,17 @@ mod tests {
             subtitles(&timed).unwrap(),
             "1\n00:00:01,000 --> 00:00:03,000\nMoi : bonjour\n\n\
              2\n00:01:04,500 --> 00:01:06,500\nsalut toi\n\n"
+        );
+        // Longue, une phrase s'affiche au fur et à mesure, sous le même nom.
+        let long = Phrase {
+            end: Some(12.0),
+            ..phrase(Some(0.0), Some("Moi"), "Je suis là. Il est tard. On y va. ")
+        };
+        assert_eq!(
+            subtitles(&[long]).unwrap(),
+            "1\n00:00:00,000 --> 00:00:04,000\nMoi : Je suis là.\n\n\
+             2\n00:00:04,000 --> 00:00:08,727\nMoi : Il est tard.\n\n\
+             3\n00:00:08,727 --> 00:00:12,000\nMoi : On y va.\n\n"
         );
         assert!(subtitles(&[phrase(None, None, "x")]).is_none());
         assert!(subtitles(&[]).is_none());

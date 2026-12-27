@@ -172,52 +172,64 @@ impl Said<'_> {
         (start, e.end.unwrap_or(e.arrived).max(start + 0.5))
     }
 
-    /// Ses sous-titres : un seul, sauf si elle est longue ; coupée entre ses
-    /// phrases, l'heure au prorata du texte. « Les deux » : seulement si les
-    /// deux textes vont phrase à phrase, sinon ils se décaleraient.
+    /// Ses sous-titres.
     fn cues(&self) -> Vec<Cue> {
-        let (start, end) = self.span();
-        let texts: Vec<(&str, Vec<usize>)> = [Some(self.text.as_str()), self.below.as_deref()]
+        let texts = [Some(self.text.as_str()), self.below.as_deref()];
+        cut_cues(self.span(), texts.into_iter().flatten())
             .into_iter()
-            .flatten()
-            .filter(|t| !t.is_empty())
-            .map(|t| (t, sentence_bounds(t)))
-            .collect();
-        let Some((timed, bounds)) = texts.first() else {
-            return Vec::new();
-        };
-        let sentences = bounds.len() - 1;
-        // Heure du début de la phrase `n` (ou de la fin de la dernière).
-        let chars = |text: &str| text.chars().count() as f64;
-        let at = |n: usize| start + (end - start) * chars(&timed[..bounds[n]]) / chars(timed);
-        let side_by_side = texts.iter().all(|(_, b)| b.len() == bounds.len());
-        let cuts = if end - start > CUE_MAX && side_by_side {
-            let times: Vec<f64> = (0..=sentences).map(at).collect();
-            cue_cuts(&times)
-        } else {
-            vec![0, sentences]
-        };
-        cuts.windows(2)
-            .map(|cut| {
-                let line = |(text, b): &(&str, Vec<usize>)| {
-                    // Tout le texte, même si ses phrases ne vont pas avec
-                    // celles de l'autre.
-                    let to = if cut[1] == sentences {
-                        text.len()
-                    } else {
-                        b[cut[1]]
-                    };
-                    text[b[cut[0]]..to].trim().to_owned()
-                };
-                Cue {
-                    start: at(cut[0]),
-                    end: at(cut[1]),
-                    who: self.who.clone(),
-                    lines: texts.iter().map(line).collect::<Vec<_>>().join("\n"),
-                }
+            .map(|(start, end, lines)| Cue {
+                start,
+                end,
+                who: self.who.clone(),
+                lines,
             })
             .collect()
     }
+}
+
+/// Les sous-titres (début, fin, lignes) de ce qui est dit de `start` à `end` :
+/// un seul, sauf si c'est long ; coupé alors entre ses phrases, l'heure au
+/// prorata du texte. Deux textes (« Les deux ») : seulement s'ils vont phrase à
+/// phrase, sinon ils se décaleraient.
+pub fn cut_cues<'a>(
+    (start, end): (f64, f64),
+    texts: impl IntoIterator<Item = &'a str>,
+) -> Vec<(f64, f64, String)> {
+    let texts: Vec<(&str, Vec<usize>)> = texts
+        .into_iter()
+        .filter(|t| !t.is_empty())
+        .map(|t| (t, sentence_bounds(t)))
+        .collect();
+    let Some((timed, bounds)) = texts.first() else {
+        return Vec::new();
+    };
+    let sentences = bounds.len() - 1;
+    // Heure du début de la phrase `n` (ou de la fin de la dernière).
+    let chars = |text: &str| text.chars().count() as f64;
+    let at = |n: usize| start + (end - start) * chars(&timed[..bounds[n]]) / chars(timed);
+    let side_by_side = texts.iter().all(|(_, b)| b.len() == bounds.len());
+    let cuts = if end - start > CUE_MAX && side_by_side {
+        let times: Vec<f64> = (0..=sentences).map(at).collect();
+        cue_cuts(&times)
+    } else {
+        vec![0, sentences]
+    };
+    cuts.windows(2)
+        .map(|cut| {
+            let line = |(text, b): &(&str, Vec<usize>)| {
+                // Tout le texte, même si ses phrases ne vont pas avec
+                // celles de l'autre.
+                let to = if cut[1] == sentences {
+                    text.len()
+                } else {
+                    b[cut[1]]
+                };
+                text[b[cut[0]]..to].trim().to_owned()
+            };
+            let lines: Vec<String> = texts.iter().map(line).collect();
+            (at(cut[0]), at(cut[1]), lines.join("\n"))
+        })
+        .collect()
 }
 
 /// Où commence chaque phrase du texte (octets), et sa longueur à la fin.

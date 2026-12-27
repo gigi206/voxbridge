@@ -1051,6 +1051,8 @@ impl VoxApp {
                         world.with(|cx| w.set_source(source, &mut aside, written, cx));
                         let aside = aside.map(|heard| (w.id.clone(), heard));
                         self.workflows.heard.extend(aside);
+                        // L'écoute partie ou revenue a décalé les étapes.
+                        self.workflows.reshaped += 1;
                     }
                 },
             );

@@ -29,7 +29,7 @@ mod phrases;
 
 pub(crate) use export::markdown_escaped;
 use export::one_line;
-pub use export::{clock, srt_time};
+pub use export::{clock, cut_cues, srt_time};
 
 /// Qui parle : l'interlocuteur (le son d'une appli) ou moi (le micro).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
