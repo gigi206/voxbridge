@@ -333,6 +333,10 @@ fn half_day(c: &Captures, after: &str) -> String {
     format!("{} {half}.m{dot}", &c[1])
 }
 
+/// « 9 a.m.-5 p.m. », « 20%-30% » : un signe sépare le nombre du tiret.
+static BETWEEN: LazyLock<Regex> =
+    LazyLock::new(|| rules::pattern(r"(\d~(?:%|[ap]\.m\.?))~[-–]~(\d)", ""));
+
 /// « 2:45:30 », une durée : les règles communes en perdraient les secondes.
 static DURATION: LazyLock<Regex> =
     LazyLock::new(|| rules::pattern(r"\b(\d{1,2}):([0-5]\d):([0-5]\d)\b", ""));
@@ -572,7 +576,9 @@ fn amounts(text: &str) -> String {
         let single = (article.is_some() || next) && carried(after);
         let said = money(&c[5], scale(c, 6).as_deref(), &c[3], single);
         let article = article.map_or_else(String::new, |a| format!("{a} "));
-        format!("{digit}{article}{said}")
+        // Un signe muet : « 5 100 dollar bills » serait un millier.
+        let apart = if next { "\u{2060}" } else { "" };
+        format!("{digit}{apart}{article}{said}")
     });
     replace(behind, &s, |c, _| {
         money(&c[1], scale(c, 2).as_deref(), &c[4], false) + &apart(c.get(5))
@@ -660,6 +666,7 @@ pub(super) fn prepared(text: &str) -> String {
     s = replace(&DAYS, &s, day_of_a_month);
     s = replace(&CLOCK, &s, clock);
     s = replace(&HALF_DAY, &s, half_day);
+    s = BETWEEN.replace_all(&s, "${1} to ${2}").into_owned();
     s = replace(&DURATION, &s, |c, _| {
         format!("{} {} {}", &c[1], &c[2], &c[3])
     });
@@ -748,7 +755,7 @@ mod tests {
             // Le montant porté par un nom reste au singulier.
             (
                 "a $5 bill, this $20 million deal, 5 $10 bills",
-                "a five dollar bill, this twenty million dollar deal, five ten dollar bills",
+                "a five dollar bill, this twenty million dollar deal, five \u{2060}ten dollar bills",
             ),
             ("a price of $5 to pay", "a price of five dollars to pay"),
             (
@@ -783,6 +790,14 @@ mod tests {
             ),
             ("at 7AM.", "at seven a.m."),
             ("in 2:45:30", "in two forty-five thirty"),
+            (
+                "7:30-9 pm, 5:30-7:30 pm",
+                "seven thirty to nine p.m., five thirty to seven thirty p.m.",
+            ),
+            (
+                "9am-5pm, 9:30–5:30",
+                "nine a.m. to five p.m., nine thirty to five thirty",
+            ),
             ("won 3:1, John 3:5", "won three to one, John three five"),
         ]);
     }
@@ -830,6 +845,11 @@ mod tests {
                 "ten thousand files, five million bytes, zero point zero zero two",
             ),
             ("7.125%", "seven point one two five percent"),
+            ("20%-30%", "twenty percent to thirty percent"),
+            (
+                "1,500-2,000 calories",
+                "one thousand five hundred to two thousand calories",
+            ),
             ("2.0.1", "two point zero point one"),
             ("3.100.200", "three point one hundred point two hundred"),
         ]);

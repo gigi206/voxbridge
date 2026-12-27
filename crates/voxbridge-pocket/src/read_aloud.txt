@@ -522,3 +522,6 @@ it|Capitoli I e IV. Fase I e IV. Tomo I, II e IV. Parte III e IV. Tipo I o IV. �
 pt|Capítulos I a IV. Fase I e IV. Tomo I, II e IV. Parte III e IV. Tipo I ou IV. → Capítulos um a quatro. Fase um e quatro. Tomo um, dois e quatro. Parte três e quatro. Tipo um ou quatro.
 nl|Hoofdstukken I tot IV. Fase I en IV. Deel I, II en IV. Band III en IV. Type I of IV. → Hoofdstukken een tot vier. Fase een en vier. Deel een, twee en vier. Band drie en vier. Type een of vier.
 fr|Chapitres I à IV. Phase I à IV. Tome I, II et IV. Partie III et IV. Type I ou IV. Phase I-IV. → Chapitres un à quatre. Phase un à quatre. Tome un, deux et quatre. Partie trois et quatre. Type un ou quatre. Phase un-quatre.
+en|He paid with 5 $100 bills and won 10 $500 prizes. → He paid with five one hundred dollar bills and won ten five hundred dollar prizes.
+en|The concert is 7:30-9 pm, not 9am–5pm. → The concert is seven thirty to nine p.m., not nine a.m. to five p.m.
+de|Geöffnet 15:30-17:00 Uhr, 1.500-2.000 Menschen, 1.000-2.000 €. → Geöffnet fünfzehn Uhr dreißig bis siebzehn Uhr, eintausendfünfhundert bis zweitausend Menschen, eintausend bis zweitausend Euro.

@@ -383,14 +383,6 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         rule(r"\b(\d{4})-(\d\d)-(\d\d)\b", |t, c| {
             date(t, &c[3], &c[2], &c[1]).unwrap_or_else(|| c[0].into())
         }),
-        // Heures « 15:30 », « 15.30 Uhr », « 15:30 uur ».
-        rule(
-            r"\b(\d{1,2}):(\d\d)(?::\d\d)?(?:~(?:Uhr|uur|h)\b)?",
-            |t, c| time(t, &c[1], &c[2]),
-        ),
-        rule(r"\b(\d{1,2})\.(\d\d)~(?:Uhr|uur)\b", |t, c| {
-            time(t, &c[1], &c[2])
-        }),
         // Versions et adresses : « v2.0.1 », « 192.168.1.1 ».
         rule(r"\b([vV]?)(\d+(?:\.\d+){2,})", |t, c| {
             if rules::dotted_thousands(&c[2]) {
@@ -400,11 +392,31 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             let number = parts.join(&format!(" {} ", t.address.0));
             format!("{} {number}", &c[1]).trim_start().to_owned()
         }),
+        // Signes : perdus, ils changeraient le nombre.
+        rule(r"(\d)~\+~", |t, c| format!("{} {} ", &c[1], t.plus)),
+        rule(r"(\d~| )=~", |t, c| format!("{} {} ", &c[1], t.equals)),
+        // Négatifs : avant que la monnaie ne passe derrière.
+        rule(r"(^|[\s(])[-−–]([€$£¥]?\d)", |t, c| {
+            format!("{}{} {}", &c[1], t.minus, &c[2])
+        }),
+        // Intervalles, avant que les heures et les milliers n'écrivent un des
+        // nombres en mots (« 7:30-9:30 », « 1.500-2.000 »).
+        rule(r"(\d)~[-–]~(\d)", |t, c| {
+            format!("{} {} {}", &c[1], t.range, &c[2])
+        }),
+        // Heures « 15:30 », « 15.30 Uhr », « 15:30 uur ».
+        rule(
+            r"\b(\d{1,2}):(\d\d)(?::\d\d)?(?:~(?:Uhr|uur|h)\b)?",
+            |t, c| time(t, &c[1], &c[2]),
+        ),
+        rule(r"\b(\d{1,2})\.(\d\d)~(?:Uhr|uur)\b", |t, c| {
+            time(t, &c[1], &c[2])
+        }),
         between_digits(),
         // Un chiffre seul entre deux lettres (« A1B2C3 ») a servi à la
         // première : la seconde fois, il sert à celles qui le suivent.
         between_digits(),
-        // Fractions et signes : perdus, ils changeraient le nombre.
+        // Fractions.
         rule(r"(^|[^\d/\p{L}])([1-3])/([234])($|[^\d/])", |_, c| {
             rules::fraction(&c[2], &c[3])
                 .map_or_else(|| c[0].into(), |sign| format!("{}{sign}{}", &c[1], &c[4]))
@@ -434,14 +446,8 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             let space = c.get(4).map_or("", |m| m.as_str());
             format!("{whole}{before}{part}{space}{noun}")
         }),
-        rule(r"(\d)~\+~", |t, c| format!("{} {} ", &c[1], t.plus)),
-        rule(r"(\d~| )=~", |t, c| format!("{} {} ", &c[1], t.equals)),
         rule(r"((?:<S>)~\d[\d.,]*|\d~(?:<S>))/(\p{L}{2,})", |t, c| {
             format!("{} {} {}", &c[1], t.per, &c[2])
-        }),
-        // Négatifs : avant que la monnaie ne passe derrière.
-        rule(r"(^|[\s(])[-−–]([€$£¥]?\d)", |t, c| {
-            format!("{}{} {}", &c[1], t.minus, &c[2])
         }),
         // Milliers : « 1.248 », « 1 248 ». Monnaie devant : le mot qui suit
         // reste à sa place.
@@ -466,10 +472,6 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
                 thousands(t, None, &c[1], part(2), None, part(3))
             },
         ),
-        // Intervalles.
-        rule(r"(\d)~[-–]~(\d)", |t, c| {
-            format!("{} {} {}", &c[1], t.range, &c[2])
-        }),
         // « 100%ig », « 5%ige » : un seul mot, en allemand.
         rule(r"<N>~%(ig\p{L}*)", |t, c| {
             let percent = t.percent.to_lowercase();
