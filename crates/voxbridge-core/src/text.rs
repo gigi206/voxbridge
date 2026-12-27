@@ -98,9 +98,12 @@ pub fn without_last_unit(text: &str) -> &str {
 }
 
 /// Ponctuation qui finit une phrase : latine, chinoise et japonaise, arabe,
-/// hindi.
+/// hindi, ourdoue, arménienne, birmane, khmère, amharique.
 pub fn terminal(c: char) -> bool {
-    matches!(c, '.' | '?' | '!' | '…' | '。' | '？' | '！' | '؟' | '।')
+    matches!(
+        c,
+        '.' | '?' | '!' | '…' | '。' | '？' | '！' | '؟' | '।' | '۔' | '։' | '။' | '។' | '።'
+    )
 }
 
 /// Guillemets et parenthèses qui se ferment après elle.
@@ -305,6 +308,18 @@ mod tests {
 
     /// Mots entre deux espaces ; un caractère à la fois sinon, jamais séparé
     /// de ses signes.
+    /// Le point de l'ourdou, de l'arménien, du birman, du khmer et de
+    /// l'amharique.
+    #[test]
+    fn a_full_stop_of_another_script_ends_a_sentence() {
+        for stop in ['۔', '։', '။', '។', '።'] {
+            let first = format!("ab{stop}");
+            let both = format!("{first} cd{stop}");
+            assert_eq!(sentence_ends(&both), [first.len(), both.len()], "{stop}");
+            assert!(ends_sentence(&both), "{stop}");
+        }
+    }
+
     #[test]
     fn a_text_is_cut_between_words_or_signs() {
         let parts = |text| units(text).into_iter().map(|(_, u)| u).collect::<Vec<_>>();
