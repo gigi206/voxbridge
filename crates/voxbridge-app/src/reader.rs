@@ -773,6 +773,12 @@ fn synthesize(
         // reprend au morceau refusé, avec tout ce qui le suit.
         let mut rest = chunk.as_str();
         let mut announced = false;
+        let announce = || {
+            send(ReaderEvent::Chunk {
+                index: i + 1,
+                total: chunks.len(),
+            });
+        };
         while !rest.is_empty() {
             // Avant chaque demande : ce qui est demandé d'avance est perdu si
             // l'on arrête.
@@ -783,10 +789,7 @@ fn synthesize(
             }
             if !announced {
                 announced = true;
-                send(ReaderEvent::Chunk {
-                    index: i + 1,
-                    total: chunks.len(),
-                });
+                announce();
             }
             let (part, after) = split_head(rest, voices[at].max_chars());
             let before = shared.voiced.load(Ordering::Relaxed);
@@ -794,7 +797,7 @@ fn synthesize(
                 ReadVoice::Gemini { model, voice } => {
                     let key = api_key.unwrap_or_default();
                     let gemini = GeminiVoice { key, model, voice };
-                    match gemini.chunk(&part, &mut exhausted, shared, blocks, send) {
+                    match gemini.chunk(&part, &mut exhausted, shared, blocks, send, &announce) {
                         Gemini::Done => None,
                         Gemini::Cancelled => return Ok(()),
                         Gemini::Unavailable(reason) => Some(reason),
@@ -852,6 +855,7 @@ fn synthesize(
                 });
             };
             at = next;
+            announced = false;
             let name = voices[at].name();
             send(ReaderEvent::Notice(tr!("reader.takes_over")));
         }
@@ -937,6 +941,7 @@ struct GeminiVoice<'a> {
 
 impl GeminiVoice<'_> {
     /// Lit `chunk` (quotas gérés) ; sinon, pourquoi ce modèle ne peut pas.
+    /// `announce` : redit le passage après une attente.
     fn chunk(
         &self,
         chunk: &str,
@@ -944,6 +949,7 @@ impl GeminiVoice<'_> {
         shared: &Shared,
         blocks: &mpsc::Sender<Block>,
         send: &impl Fn(ReaderEvent),
+        announce: &impl Fn(),
     ) -> Gemini {
         let model = self.model;
         let daily = |until: Duration| {
@@ -955,18 +961,15 @@ impl GeminiVoice<'_> {
             return daily(back);
         }
         let mut attempt = 1;
+        // À attendre d'abord, après un refus.
+        let mut imposed = Duration::ZERO;
         loop {
-            loop {
-                let delay = with_pacer(model, |p| p.take(Instant::now()));
-                if delay.is_zero() {
-                    break;
-                }
-                send(ReaderEvent::Waiting {
-                    seconds: delay.as_secs_f64().ceil() as u64,
-                });
-                if !wait(delay, &shared.cancel) {
-                    return Gemini::Cancelled;
-                }
+            let delay = || match std::mem::take(&mut imposed) {
+                Duration::ZERO => with_pacer(model, |p| p.take(Instant::now())),
+                imposed => imposed,
+            };
+            if !wait_turn(delay, &shared.cancel, send, announce) {
+                return Gemini::Cancelled;
             }
             let result = tts::speak(
                 self.key,
@@ -1001,13 +1004,7 @@ impl GeminiVoice<'_> {
                 }) if attempt < QUOTA_ATTEMPTS => {
                     with_pacer(model, |p| p.learn(quota));
                     let floor = retry_after.unwrap_or_default().max(QUOTA_MIN_WAIT);
-                    let delay = with_pacer(model, |p| p.delay(Instant::now())).max(floor);
-                    send(ReaderEvent::Waiting {
-                        seconds: delay.as_secs_f64().ceil() as u64,
-                    });
-                    if !wait(delay, &shared.cancel) {
-                        return Gemini::Cancelled;
-                    }
+                    imposed = with_pacer(model, |p| p.delay(Instant::now())).max(floor);
                     attempt += 1;
                 }
                 // Réseau : le passage est repris par le relais (son début peut
@@ -1017,6 +1014,33 @@ impl GeminiVoice<'_> {
                 }
                 Err(e) => return Gemini::Unavailable(e.to_string()),
             }
+        }
+    }
+}
+
+/// Attend, en le disant, tant que `delay` demande d'attendre, puis `announce`
+/// s'il l'a fallu ; `false` : arrêté.
+fn wait_turn(
+    mut delay: impl FnMut() -> Duration,
+    cancel: &AtomicBool,
+    send: &impl Fn(ReaderEvent),
+    announce: &impl Fn(),
+) -> bool {
+    let mut waited = false;
+    loop {
+        let delay = delay();
+        if delay.is_zero() {
+            if waited {
+                announce();
+            }
+            return true;
+        }
+        waited = true;
+        send(ReaderEvent::Waiting {
+            seconds: delay.as_secs_f64().ceil() as u64,
+        });
+        if !wait(delay, cancel) {
+            return false;
         }
     }
 }
@@ -1764,6 +1788,29 @@ mod tests {
             hours_minutes(Duration::from_secs(10 * 3600 + 39 * 60 + 49)),
             "10 h 39 min"
         );
+    }
+
+    /// L'attente finie, la page redit ce qui se lit.
+    #[test]
+    fn the_wait_for_the_quota_is_no_longer_shown_once_over() {
+        let told = |delays: &[u64], stop: bool| {
+            let mut delays = delays.iter().map(|&ms| Duration::from_millis(ms));
+            let events = std::cell::RefCell::new(Vec::new());
+            let go = wait_turn(
+                || delays.next().unwrap_or_default(),
+                &AtomicBool::new(stop),
+                &|e| {
+                    events
+                        .borrow_mut()
+                        .push(matches!(e, ReaderEvent::Waiting { .. }))
+                },
+                &|| events.borrow_mut().push(false),
+            );
+            (go, events.into_inner())
+        };
+        assert_eq!(told(&[20, 20], false), (true, vec![true, true, false]));
+        assert_eq!(told(&[], false), (true, vec![]));
+        assert_eq!(told(&[20], true), (false, vec![true]));
     }
 
     /// Un rendu (workflow) dit qu'il attend le quota par minute.

@@ -1,7 +1,8 @@
 //! Icône dans la barre du haut (StatusNotifierItem, affichée par l'extension
 //! AppIndicator de GNOME) : clic → réafficher la fenêtre ; clic droit →
-//! « Afficher voxbridge » ou « Quitter ». La croix de la fenêtre la cache
-//! seulement (voir `gui.rs`) : on ne quitte que par ce menu.
+//! « Afficher voxbridge » ou « Quitter ». Tant que l'icône est affichée, la
+//! croix de la fenêtre la cache seulement (voir `gui/closing.rs`) : on quitte
+//! alors par ce menu.
 //!
 //! Essai isolé du 2026-10-16 (ksni 0.3.6, fenêtre X11) : icône enregistrée en
 //! 0,03 s, fenêtre cachée puis réaffichée et active après un clic. L'extension
