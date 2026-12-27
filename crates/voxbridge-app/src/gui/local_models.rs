@@ -14,15 +14,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 
 use eframe::egui;
-use voxbridge_core::catalog::{Chains, EngineId};
-use voxbridge_core::config::{AppConfig, EngineKind, HibikiWeights, Lang, LocalVoice, Side};
+use voxbridge_core::catalog::{Chains, EngineId, Pick};
+use voxbridge_core::config::{
+    AppConfig, EngineKind, HibikiWeights, Lang, LocalVoice, ServiceConfig, Side,
+};
 use voxbridge_core::usages::{self, LocalPart};
+use voxbridge_core::workflow::{Kind, Workflow};
 use voxbridge_fetch::{DownloadProgress, EXTRACTING, Old, Place};
 use voxbridge_pocket::Language;
 use voxbridge_sherpa::asr::AsrModel;
 
 use super::VoxApp;
 use super::chain::card_trouble;
+use super::profiles::Other;
 use crate::assistant::local_server;
 use crate::i18n::{self, tr};
 use crate::kit::{self, Button};
@@ -777,7 +781,8 @@ impl VoxApp {
     /// une voix de Pocket, seulement là où elle est choisie (sa langue sert
     /// aussi aux autres voix).
     pub(super) fn model_pages(&self, model: LocalModel, list: &[usages::Usage]) -> Option<String> {
-        model_pages(&self.cfg, &self.chains, model, list)
+        let workflows = self.workflows.list();
+        model_pages(&self.cfg, &self.chains, workflows, model, list)
     }
 
     /// Raison pour laquelle le modèle ne peut pas être supprimé maintenant.
@@ -1062,7 +1067,7 @@ impl VoxApp {
             .then(|| self.model_pages(model, &uses.list))
             .flatten();
         let also = present
-            .then(|| uses.also(|o| model_pages(&o.cfg, &o.chains, model, &o.list).is_some()))
+            .then(|| uses.also(|o| other_model_pages(o, model).is_some()))
             .flatten();
         let again = model.sizes().map(|(d, _)| crate::i18n::size(d));
         let answer = crate::kit::confirm(
@@ -1158,16 +1163,26 @@ pub(super) fn home_relative(path: &std::path::Path) -> String {
     }
 }
 
-/// [`VoxApp::model_pages`] pour d'autres réglages (`list` : leurs usages).
-pub(super) fn model_pages(
+/// [`VoxApp::model_pages`] pour les réglages d'un autre profil, qui n'a pas de
+/// workflows à lui.
+pub(super) fn other_model_pages(other: &Other, model: LocalModel) -> Option<String> {
+    model_pages(&other.cfg, &other.chains, &[], model, &other.list)
+}
+
+/// [`VoxApp::model_pages`] pour ces réglages (`list` : leurs usages).
+fn model_pages(
     cfg: &AppConfig,
     chains: &Chains,
+    workflows: &[Workflow],
     model: LocalModel,
     list: &[usages::Usage],
 ) -> Option<String> {
     let list: Vec<usages::Usage> = list
         .iter()
         .filter(|u| match model {
+            LocalModel::PocketVoice(..) if u.name == usages::WORKFLOWS => {
+                workflows.iter().any(|w| says(w, model, &cfg.services))
+            }
             LocalModel::PocketVoice(l, v) => pocket_voice_serves(cfg, chains, u.name, l, v),
             _ => true,
         })
@@ -1177,10 +1192,36 @@ pub(super) fn model_pages(
     super::models_page::used_pages(&list, |e| own.iter().any(|part| e.parts.contains(part)))
 }
 
+/// La voix Pocket dont ce choix de l'étape `i` se sert : aucune s'il ne dit
+/// rien, ou par un autre moteur.
+pub(super) fn pocket_voice_of(
+    w: &Workflow,
+    i: usize,
+    pick: &Pick,
+    services: &[ServiceConfig],
+) -> Option<LocalModel> {
+    let step = &w.steps[i];
+    if step.kind != Kind::Speak || pick.engine != EngineId::Pocket {
+        return None;
+    }
+    let voice = step.voiced().voice_or_default(pick, services)?;
+    LocalModel::pocket_voice(&w.language_at(i), &voice)
+}
+
+/// Une étape de `w`, ou un de ses secours, dit le texte avec cette voix.
+fn says(w: &Workflow, voice: LocalModel, services: &[ServiceConfig]) -> bool {
+    let mut steps = w.steps.iter().enumerate();
+    steps.any(|(i, step)| {
+        let mut picks = step.picks();
+        picks.any(|pick| pocket_voice_of(w, i, pick, services) == Some(voice))
+    })
+}
+
 /// La voix `voice` de Pocket en `language` est celle de l'usage `usage`
 /// (son nom dans [`usages`]) de ces réglages : la traduction d'une appli (sa
-/// langue d'arrivée et sa voix) ou la lecture (sa langue et sa voix). Les
-/// autres voix téléchargées attendent qu'on les choisisse.
+/// langue d'arrivée et sa voix) ou la lecture (sa langue et sa voix) ; pour
+/// les workflows, voir [`says`]. Les autres voix téléchargées attendent
+/// qu'on les choisisse.
 fn pocket_voice_serves(
     cfg: &AppConfig,
     chains: &Chains,
@@ -1204,6 +1245,9 @@ fn pocket_voice_serves(
 
 #[cfg(test)]
 mod tests {
+    use voxbridge_core::catalog::VoiceKey;
+    use voxbridge_core::workflow::{Source, Step};
+
     use super::*;
 
     /// Un téléchargement dont il reste `left` octets à écrire.
@@ -1386,6 +1430,32 @@ mod tests {
                 assert_eq!(asks, engine.needs_gpu(), "{engine}");
             }
         }
+    }
+
+    /// Une voix téléchargée pour un workflow lui sert ; une autre, ou la même
+    /// dans une autre langue, non.
+    #[test]
+    fn a_workflow_holds_the_voice_it_speaks_with() {
+        let [voice, other] = [0, 1].map(|i| voxbridge_pocket::VOICES[i]);
+        let mut speak = Step::new(Kind::Speak, Pick::engine(EngineId::Pocket));
+        speak.voices = [(VoiceKey::of(&speak.pick), voice.into())].into();
+        let w = Workflow {
+            id: "w1".into(),
+            name: "essai".into(),
+            source: Source::Text,
+            language: Lang::new("fr"),
+            outputs: Vec::new(),
+            steps: vec![speak],
+        };
+        let (cfg, chains) = (AppConfig::default(), Chains::default());
+        let list = usages::of_workflows(std::slice::from_ref(&w), &[]);
+        let pages = |language, voice| {
+            let model = LocalModel::PocketVoice(language, voice);
+            model_pages(&cfg, &chains, std::slice::from_ref(&w), model, &list)
+        };
+        assert!(pages(Language::French, voice).is_some());
+        assert_eq!(pages(Language::French, other), None);
+        assert_eq!(pages(Language::German, voice), None);
     }
 
     /// Le suivi des voix sur le processeur se passe des bibliothèques de

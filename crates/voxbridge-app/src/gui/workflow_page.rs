@@ -21,7 +21,7 @@ use voxbridge_pocket::Language;
 
 use super::chain::{Need, RowView, World, engine_detail, opened_now, selectable};
 use super::file_list::FileList;
-use super::local_models::{self, LocalModel};
+use super::local_models::{self, LocalModel, pocket_voice_of};
 use super::reading_page::pocket_voice_list;
 use super::{SAVE_DELAY, SAVE_RETRY, VoxApp, analysis, languages, wake};
 use crate::analyze;
@@ -67,6 +67,8 @@ pub(super) struct WorkflowUi {
     deleted: usize,
     /// Étapes ajoutées ou retirées : le rang d'une consigne ressert aussi.
     reshaped: usize,
+    /// L'écoute des workflows passés à « Texte », pour un retour au son.
+    listening: BTreeMap<String, Step>,
 }
 
 /// Une prise au micro en cours.
@@ -1041,7 +1043,10 @@ impl VoxApp {
                         (Source::Text, tr!("workflow_page.text")),
                     ];
                     if kit::segmented(ui, &mut source, &options) {
-                        world.with(|cx| w.set_source(source, cx));
+                        let mut aside = self.workflows.listening.remove(&w.id);
+                        world.with(|cx| w.set_source(source, &mut aside, cx));
+                        let aside = aside.map(|step| (w.id.clone(), step));
+                        self.workflows.listening.extend(aside);
                         if w.source == Source::Text && w.language.is_auto() {
                             w.language = self.cfg.reader.language.clone();
                         }
@@ -1500,13 +1505,7 @@ impl VoxApp {
     /// La voix Pocket que ce choix de l'étape « Dire » emploierait, si elle
     /// n'est pas téléchargée.
     fn missing_voice(&mut self, w: &Workflow, i: usize, pick: &Pick) -> Option<LocalModel> {
-        let step = &w.steps[i];
-        if step.kind != Kind::Speak || pick.engine != EngineId::Pocket {
-            return None;
-        }
-        let voice = step.voiced().voice_or_default(pick, &self.cfg.services)?;
-        LocalModel::pocket_voice(&w.language_at(i), &voice)
-            .filter(|&m| !self.local_model_present(m))
+        pocket_voice_of(w, i, pick, &self.cfg.services).filter(|&m| !self.local_model_present(m))
     }
 
     fn delete_workflow_confirm(&mut self, ctx: &egui::Context) {
@@ -1537,6 +1536,7 @@ impl VoxApp {
                 // Son identifiant resservira : rien de lui ne reste.
                 self.workflows.results.take_if(|r| r.id == id);
                 self.workflows.last_take.take_if(|t| t.workflow == id);
+                self.workflows.listening.remove(&id);
                 self.workflows.deleted += 1;
                 self.workflows.take_error = None;
                 self.workflows.selected = None;

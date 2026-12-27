@@ -719,7 +719,7 @@ impl VoxApp {
                     LocalModel::NvidiaLibraries => tr!("nvidia.speed_up"),
                     _ => serves(&pages),
                 }),
-            |o| super::local_models::model_pages(&o.cfg, &o.chains, model, &o.list).is_some(),
+            |o| super::local_models::other_model_pages(o, model).is_some(),
         );
         let size = match model {
             LocalModel::PocketLanguage(_) | LocalModel::Voice(LocalVoice::Pocket)

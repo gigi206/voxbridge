@@ -254,17 +254,33 @@ impl Workflow {
         }
     }
 
-    /// Ce qu'on peut ajouter à la suite. La voix termine : rien ne se
-    /// réécoute.
+    /// Ce qu'on peut ajouter à la suite, ou l'écoute qui manque en tête. La
+    /// voix termine : rien ne se réécoute.
     pub fn next_kinds(&self) -> Vec<Kind> {
-        if self.speaks() {
-            return Vec::new();
-        }
         let data = self.data_at(self.steps.len());
-        Kind::ALL
-            .into_iter()
-            .filter(|k| k.takes() == data)
-            .collect()
+        let next = |k: &Kind| match k {
+            Kind::Listen => self.lacks_listening(),
+            _ => k.takes() == data && !self.speaks(),
+        };
+        Kind::ALL.into_iter().filter(next).collect()
+    }
+
+    /// Une écoute commence.
+    fn listens(&self) -> bool {
+        self.steps.first().is_some_and(|s| s.kind == Kind::Listen)
+    }
+
+    /// Le son de départ n'est pas écouté.
+    fn lacks_listening(&self) -> bool {
+        self.source.gives() == Data::Audio && !self.listens()
+    }
+
+    /// Place d'une étape ajoutée : l'écoute en tête, le reste à la suite.
+    fn place_of(&self, kind: Kind) -> usize {
+        match kind {
+            Kind::Listen => 0,
+            _ => self.steps.len(),
+        }
     }
 
     /// Une étape dit le texte.
@@ -282,37 +298,33 @@ impl Workflow {
         }
     }
 
-    /// Change de départ : devant des étapes de texte qui partent désormais
-    /// d'un son, une écoute s'ajoute ; partant d'un texte, elle s'en va.
-    pub fn set_source(&mut self, source: Source, ctx: &Context) {
+    /// Change de départ : partant d'un texte, l'écoute s'en va, gardée dans
+    /// `aside` ; partant d'un son, elle en revient, ou une autre s'ajoute devant
+    /// des étapes de texte.
+    pub fn set_source(&mut self, source: Source, aside: &mut Option<Step>, ctx: &Context) {
         if self.source == source {
             return;
         }
         self.source = source;
-        let listens = self.steps.first().is_some_and(|s| s.kind == Kind::Listen);
-        match source.gives() {
-            Data::Text if listens => {
-                self.steps.remove(0);
+        if source.gives() == Data::Text && self.listens() {
+            *aside = Some(self.steps.remove(0));
+        } else if self.lacks_listening() {
+            let suggested = || {
+                let pick = self.suggest(Kind::Listen, ctx)?;
+                (!self.steps.is_empty()).then(|| Step::new(Kind::Listen, pick))
+            };
+            if let Some(step) = aside.take().or_else(suggested) {
+                self.steps.insert(0, step);
             }
-            Data::Audio if !listens && !self.steps.is_empty() => {
-                let bare = Workflow {
-                    steps: Vec::new(),
-                    ..self.clone()
-                };
-                if let Some(pick) = bare.suggest(Kind::Listen, ctx) {
-                    self.steps.insert(0, Step::new(Kind::Listen, pick));
-                }
-            }
-            _ => {}
         }
         self.prune_outputs();
     }
 
-    /// Ajoute une étape à la suite. Une voix sans sortie ne ferait rien
-    /// entendre : elle se joue d'office.
+    /// Ajoute une étape à la suite, une écoute en tête. Une voix sans sortie ne
+    /// ferait rien entendre : elle se joue d'office.
     pub fn add_step(&mut self, step: Step) {
         let speaks = step.kind == Kind::Speak;
-        self.steps.push(step);
+        self.steps.insert(self.place_of(step.kind), step);
         if speaks && !self.voice_goes_out() {
             self.add_output(Output::Play);
         }
@@ -439,13 +451,13 @@ impl Workflow {
         catalog::readiness(step.kind.role(), pick, &parts, ctx)
     }
 
-    /// Choix proposé pour une nouvelle étape à la suite : le premier qui
-    /// peut servir (cet ordinateur d'abord), sinon le premier essayé.
+    /// Choix proposé pour une étape à ajouter : le premier qui peut servir
+    /// (cet ordinateur d'abord), sinon le premier essayé.
     pub fn suggest(&self, kind: Kind, ctx: &Context) -> Option<Pick> {
         let mut with = self.clone();
+        let index = self.place_of(kind);
         with.steps
-            .push(Step::new(kind, Pick::engine(EngineId::Server)));
-        let index = with.steps.len() - 1;
+            .insert(index, Step::new(kind, Pick::engine(EngineId::Server)));
         let choices = choices(kind, ctx);
         let speaks = with.langs_at(index);
         let fitting = || {
@@ -812,21 +824,59 @@ mod tests {
     #[test]
     fn a_new_source_keeps_the_steps_fitting() {
         with_context(true, |ctx| {
+            let mut aside = None;
             let mut w = workflow(Source::Text, vec![translate("en")]);
-            w.set_source(Source::Files, ctx);
+            w.set_source(Source::Files, &mut aside, ctx);
             assert_eq!(w.steps[0].kind, Kind::Listen);
             assert!(w.check().is_empty(), "{:?}", w.check());
             // Entre deux sources de son, rien ne change.
-            w.set_source(Source::Microphone, ctx);
+            w.set_source(Source::Microphone, &mut aside, ctx);
             assert_eq!(w.steps.len(), 2);
             w.outputs = vec![Output::Copy];
-            w.set_source(Source::Text, ctx);
+            w.set_source(Source::Text, &mut aside, ctx);
             assert_eq!(w.steps, [translate("en")]);
             assert_eq!(w.outputs, [Output::Copy]);
             // Sans étape, rien ne s'ajoute.
             let mut w = workflow(Source::Text, Vec::new());
-            w.set_source(Source::Files, ctx);
+            w.set_source(Source::Files, &mut None, ctx);
             assert!(w.steps.is_empty());
+        });
+    }
+
+    /// « Texte » puis retour au micro : l'écoute revient telle qu'elle était
+    /// réglée, seule étape ou non, et les sorties avec elle.
+    #[test]
+    fn a_source_changed_and_back_loses_nothing() {
+        with_context(true, |ctx| {
+            let mut listen = step(Kind::Listen, EngineId::Nemotron);
+            listen.backups = vec![Pick::engine(EngineId::Cohere)];
+            for more in [Vec::new(), vec![translate("en")]] {
+                let steps = [vec![listen.clone()], more].concat();
+                let mut w = workflow(Source::Microphone, steps);
+                w.outputs = vec![Output::Copy];
+                let (before, mut aside) = (w.clone(), None);
+                w.set_source(Source::Text, &mut aside, ctx);
+                assert_eq!(aside.as_ref(), Some(&listen));
+                w.set_source(Source::Microphone, &mut aside, ctx);
+                assert_eq!((&w, aside), (&before, None));
+            }
+        });
+    }
+
+    /// L'écoute retirée se remet en tête, même devant une voix qui termine.
+    #[test]
+    fn a_removed_listening_step_can_be_put_back() {
+        with_context(true, |ctx| {
+            for last in [translate("en"), step(Kind::Speak, EngineId::Pocket)] {
+                let mut w = workflow(Source::Microphone, vec![last.clone()]);
+                assert_eq!(w.next_kinds()[0], Kind::Listen);
+                let pick = w.suggest(Kind::Listen, ctx).unwrap();
+                w.add_step(Step::new(Kind::Listen, pick));
+                assert_eq!(w.steps[0].kind, Kind::Listen);
+                assert_eq!(w.steps[1..], [last]);
+                assert!(!w.next_kinds().contains(&Kind::Listen));
+                assert!(w.check().is_empty(), "{:?}", w.check());
+            }
         });
     }
 
