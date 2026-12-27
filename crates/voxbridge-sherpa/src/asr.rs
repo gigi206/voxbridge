@@ -661,6 +661,7 @@ pub enum VadEvent {
 
 /// Détecteur de parole Silero (fenêtres de 512 échantillons).
 pub struct Vad {
+    model: PathBuf,
     vad: Gated<VoiceActivityDetector>,
     pending: Vec<f32>,
     /// Échantillons donnés au détecteur.
@@ -670,16 +671,31 @@ pub struct Vad {
 
 const VAD_WINDOW: usize = 512;
 
+/// Durée à partir de laquelle un son est de la parole (s) : plus court, un
+/// bruit passerait pour un mot.
+const MIN_SPEECH: f32 = 0.25;
+/// De même, pour un mot seul ([`Vad::hears_a_word`]).
+const MIN_WORD: f32 = 0.1;
+
 impl Vad {
     /// `min_silence` : pause qui termine un segment (s) ; `max_speech` :
     /// durée maximale d'un segment (s).
     pub fn load(model: &Path, min_silence: f32, max_speech: f32) -> Result<Self, String> {
+        Self::create(model, MIN_SPEECH, min_silence, max_speech)
+    }
+
+    fn create(
+        model: &Path,
+        min_speech: f32,
+        min_silence: f32,
+        max_speech: f32,
+    ) -> Result<Self, String> {
         let config = VadModelConfig {
             silero_vad: SileroVadModelConfig {
                 model: Some(model.to_string_lossy().into_owned()),
                 threshold: 0.5,
                 min_silence_duration: min_silence,
-                min_speech_duration: 0.25,
+                min_speech_duration: min_speech,
                 window_size: VAD_WINDOW as i32,
                 max_speech_duration: max_speech,
             },
@@ -693,6 +709,7 @@ impl Vad {
             tr!("sherpa_asr.unreadable_speech_detector")
         })?;
         Ok(Self {
+            model: model.to_owned(),
             vad: Gated::new(vad),
             pending: Vec::new(),
             fed: 0,
@@ -754,6 +771,19 @@ impl Vad {
 
     pub fn speaking(&self) -> bool {
         self.speaking
+    }
+
+    /// `samples`, où ce détecteur n'a rien entendu, tient pourtant un mot très
+    /// court (« non », « ok »). Une touche, un ronflement n'en sont pas ; un
+    /// souffle peut l'être, mais il ne donne aucun texte. Dans le doute, oui.
+    pub fn hears_a_word(&self, samples: &[f32]) -> bool {
+        let longest = samples.len() as f32 / STT_RATE as f32;
+        let Ok(mut vad) = Self::create(&self.model, MIN_WORD, MIN_SPEECH, longest.max(1.0)) else {
+            return true;
+        };
+        let mut heard = false;
+        vad.accept(samples, |_, events| heard |= !events.is_empty());
+        heard || !vad.flush().is_empty()
     }
 }
 

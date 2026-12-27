@@ -956,11 +956,11 @@ impl CohereDictation {
     /// Relâchement : dernier morceau, puis texte complet (attend Cohere).
     pub fn finish(mut self) -> Result<String, String> {
         let end = self.audio.end();
-        // Énoncé très court (« oui ») : sous le seuil du détecteur, mais
-        // transcrit quand même s'il n'y a pas eu d'autre morceau.
-        if !self.vad.flush().is_empty() || self.jobs.is_empty() {
-            self.speech = true;
-        }
+        // Un mot très court (« oui ») est sous le seuil du détecteur : seul, il
+        // est transcrit d'office ; après d'autres, s'il s'entend.
+        self.speech |= !self.vad.flush().is_empty()
+            || self.jobs.is_empty()
+            || self.vad.hears_a_word(&self.audio.range(self.boundary..end));
         self.cut(end);
         let mut texts = Vec::new();
         for job in self.jobs {
@@ -1215,8 +1215,12 @@ mod tests {
 
     /// Ces phrases, dites par la voix siwis.
     fn spoken() -> [Vec<f32>; 2] {
+        said(SENTENCES)
+    }
+
+    fn said<const N: usize>(texts: [&str; N]) -> [Vec<f32>; N] {
         let voice = PiperVoice::load(&piper::local_dir().expect("voix absente")).unwrap();
-        SENTENCES.map(|text| {
+        texts.map(|text| {
             let sound = Arc::new(Mutex::new(Vec::new()));
             let heard = sound.clone();
             let keep = move |samples: &[f32]| {
@@ -1353,6 +1357,18 @@ mod tests {
         let text = dictation.finish().unwrap();
         let sentences: Vec<String> = text.split('.').map(plain).collect();
         assert_eq!(sentences, [SENTENCES[0], SENTENCES[1], ""], "{text}");
+
+        // Un mot trop court pour le détecteur, dit après une pause.
+        let [sentence, word] = said(["Je viendrai demain matin", "Stop"]);
+        let mut dictation = CohereDictation::new(worker.clone(), vad(), "fr");
+        for block in [sentence, vec![0.0; RATE], word].concat().chunks(RATE / 10) {
+            dictation.push(block);
+        }
+        assert!(!dictation.speech, "le détecteur suffit");
+        let text = dictation.finish().unwrap();
+        let said = plain(&text);
+        assert!(said.starts_with("je viendrai demain matin"), "{text}");
+        assert!(said.ends_with("stop"), "{text}");
 
         // Une pièce calme : −46 dBFS, plus que ce que la dictée écarte.
         let mut seed = 1_u32;
