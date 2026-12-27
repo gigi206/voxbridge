@@ -361,6 +361,11 @@ const ENGLISH_OPENERS: [&str; 54] = [
     "What", "When", "While", "You",
 ];
 
+/// Mots qui saluent celui qu'ils nomment : « Bonjour M. », pas « Julie M. ».
+pub(crate) const GREETINGS: [&str; 8] = [
+    "Bonjour", "Bonsoir", "Cher", "Merci", "Non", "Oui", "Salut", "revoir",
+];
+
 /// Mots devant lesquels une longue phrase se coupe sans se défaire. Ni « de »
 /// ni « à », qu'un nombre précède ou suit (« deux millions de », « dix à »).
 const FRENCH_LINKS: [&str; 25] = [
@@ -455,11 +460,6 @@ pub(crate) fn a_sentence_opens(text: &str, language: Language) -> bool {
     language == Language::French && capital && elided
         || opens_a_sentence(first_word(first), language)
             && second.is_none_or(|word| !word.starts_with(char::is_uppercase))
-}
-
-/// `word` salue celui qu'il nomme : « Bonjour M. », pas « Julie M. ».
-pub(crate) fn greets(word: &str) -> bool {
-    ["Bonjour", "Bonsoir", "Cher", "Merci", "Non", "Oui", "Salut"].contains(&word)
 }
 
 /// `word`, une majuscule en tête, commence souvent une phrase : ce n'est pas

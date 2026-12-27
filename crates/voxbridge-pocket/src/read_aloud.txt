@@ -614,11 +614,15 @@ fr|On soupçonne Karim M. le premier jour. → On soupçonne Karim emme le premi
 fr|La C.G.T. M. Roy l'a reçu. Le plan B. M. Roy prévient. → La C.G.T. Monsieur Roy l'a reçu. Le plan B. Monsieur Roy prévient.
 fr|Une aide aux P.M.E. Elles embauchent. → Une aide aux PME. Elles embauchent.
 fr|Merci Mme. Bonne journée. Merci Mr. À bientôt. → Merci Madame. Bonne journée. Merci Monsieur. À bientôt.
+fr|Le coureur 1 part vite, la fusée Ariane 1 part de Kourou. Le soir 1 part de pizza. → Le coureur un part vite, la fusée Ariane un part de Kourou. Le soir une part de pizza.
+fr|Bonjour M. Votre dossier est prêt. Merci M. Le Goff. → Bonjour Monsieur. Votre dossier est prêt. Merci Monsieur Le Goff.
+fr|Bien avant J.-C. Les Grecs naviguaient. → Bien avant Jésus-Christ. Les Grecs naviguaient.
 fr|Il est arrivé avant J.-C. Dupont. → Il est arrivé avant J.-C. Dupont.
 fr|argv[1] contient le nom du fichier [2]. → Argv, un, contient le nom du fichier, deux.
 fr|Le réseau 10.0.0.0/20. → Le réseau dix point zéro point zéro point zéro vingt.
 en|Your order number #4521 has shipped. → Your order number four thousand five hundred twenty-one has shipped.
 en|Do three 45s rounds. The HTTP 15s timeout. → Do three forty-five seconds rounds. The HTTP fifteen seconds timeout.
+en|She scored three 10s in gymnastics. → She scored three tens in gymnastics.
 en|Raised $5m - 10 investors joined. → Raised five million dollars - ten investors joined.
 en|From 10:00 – 12 noon. See paragraph(e). → From ten o'clock to twelve noon. See paragraph, e.
 de|Geöffnet 8:30 – 12 Uhr. → Geöffnet acht Uhr dreißig bis zwölf Uhr.

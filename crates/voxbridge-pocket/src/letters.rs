@@ -161,6 +161,15 @@ const NOT_A_TITLE: &str = r"\b\p{Lu}\.[ \u{a0}-]?|&|\d~";
 /// Un prénom au milieu d'une phrase (« on soupçonne Karim M. la veille ») ; au
 /// début, la majuscule n'en dit rien (« Cher M. le maire »).
 const FIRST_NAME: &str = r"[\p{L}\d][^\S\r\n]+\p{Lu}[\p{L}'’-]*\p{L}[^\S\r\n]+";
+/// « M. » après `before` : « Merci M. », « Julie M. ».
+fn after_a_name(before: &str) -> &'static str {
+    let word = before.split_whitespace().last().unwrap_or_default();
+    if rules::GREETINGS.contains(&word) {
+        "Monsieur"
+    } else {
+        "emme"
+    }
+}
 /// « M. » devant ce qu'il annonce, sauf après `unless`.
 fn monsieur(unless: &str, announced: &str) -> Rule {
     rule(
@@ -452,6 +461,7 @@ fn between_digits() -> Rule {
 static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
     let units: Vec<&str> = ABBREVIATED.iter().map(|(p, ..)| *p).collect();
     let units = units.join("|");
+    let greetings = rules::GREETINGS.join("|");
     let mut r = vec![
         // Adresses.
         rule(r"https?://(?:www\.)?", |_| String::new()),
@@ -968,8 +978,12 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             r"((?:siècles?|millénaires?|ans|\d)~)?\b(?:(av|apr)\.~(?:J\.~-~C\.|JC\b|ji-cé\b|Jésus-Christ\b)|([aA]vant|[aA]près)~J\.~-~C\.)",
             |c, after| {
                 let capital = rules::then_a_capital(after);
+                let next = rules::first_word(after);
+                let name = capital
+                    && !next.is_empty()
+                    && !rules::opens_a_sentence(next, Language::French);
                 let when = match (c.get(3), c.get(2)) {
-                    (Some(_), _) if c.get(1).is_none() && capital && stop(after).is_empty() => {
+                    (Some(_), _) if c.get(1).is_none() && name => {
                         return c[0].into();
                     }
                     (Some(when), _) => when.as_str(),
@@ -980,12 +994,12 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
                 format!("{era}{when} Jésus-Christ{}", if capital { "." } else { "" })
             },
         ),
-        // « Karim M. Il est jugé » : une phrase finie par une initiale.
-        rule_before(&format!(r"({FIRST_NAME})M\."), |c, after| {
+        // « Karim M. Il est jugé », « Merci M. Bonne journée » : une phrase finie.
+        rule_before(&format!(r"({FIRST_NAME}|\b(?:{greetings})~)M\."), |c, after| {
             if after.is_empty() || stop(after).is_empty() {
                 c[0].into()
             } else {
-                format!("{}emme.", &c[1])
+                format!("{}{}.", &c[1], after_a_name(&c[1]))
             }
         }),
         // « la C.G.T. M. Martinez », « le plan B. M. le maire » : la phrase d'avant
@@ -1021,7 +1035,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             r"(\b\p{Lu}(?:\.[ \u{a0}-]?|[\p{L}'’-]*\p{L}[^\S\r\n]+)|&)M\.",
             |c, after| {
                 let ends = &c[1] == "&" || after.is_empty();
-                let said = if rules::greets(rules::first_word(&c[1])) { "Monsieur" } else { "emme" };
+                let said = after_a_name(&c[1]);
                 format!("{}{said}{}", &c[1], if ends { "." } else { "" })
             },
         ),
@@ -1078,11 +1092,20 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
                 None if &c[2] == "1" || c[3].ends_with(['s', 'x']) => format!("{} {}", gender(&c[2], true), &c[3]),
                 _ => c[0].into(),
             }),
-        // « 1 part de tarte » ; « le bus 1 part » est un verbe, « 2,1 part » une
-        // décimale.
+        // « 1 part de tarte », « le soir 1 part » ; « le bus 1 part », « la fusée
+        // Ariane 1 part » est un verbe, « 2,1 part » une décimale.
         rule(
-            r"(\d,|\b(?:[lL]e|bus|car|train|tram|tramway|métro|navette|ligne|vol|groupe|équipe|numéro)~)?\b1 part\b",
-            |c| c.get(1).map_or("une part", |_| &c[0]).to_owned(),
+            r"(\d,|\b(?:[lL]e|[bB]us|[tT]rain|[gG]roupe|[éÉ]quipe|numéro)~|\b[lL](?:['’]|[ea]~)([\p{L}-]+)~(?:\p{Lu}[\p{L}-]+~)?)?\b1 part\b",
+            |c| {
+                let time = c
+                    .get(2)
+                    .is_some_and(|m| ["jour", "matin", "midi", "soir"].contains(&m.as_str()));
+                match c.get(1) {
+                    Some(before) if time => format!("{}une part", before.as_str()),
+                    Some(_) => c[0].into(),
+                    None => "une part".into(),
+                }
+            },
         ),
         // Ce qui reste : nombres, même collés à des lettres (« MP3 », « GPT-5 »).
         rule(r"(\p{L}-?)?(\d+(?:,\d+)?)(\p{L})?", |c| {

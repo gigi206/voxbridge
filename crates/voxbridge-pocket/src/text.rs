@@ -320,7 +320,7 @@ fn signed(line: &str) -> bool {
         && last.ends_with('.')
         && name.starts_with(char::is_uppercase)
         && name.ends_with(char::is_lowercase)
-        && !rules::greets(name)
+        && !rules::GREETINGS.contains(&name)
 }
 
 /// Phrases et éléments du texte, sans puce ni marque de titre, chacun sur une

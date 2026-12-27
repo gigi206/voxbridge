@@ -444,8 +444,13 @@ fn lasts(before: &str, n: u16, after: &str) -> bool {
     let inside = !previous.is_empty() && !previous.ends_with(['.', '!', '?', ':']);
     let age = ["under", "over"].contains(&&*lower)
         && (capital || ["all", "for", "the"].contains(&&*previous.to_lowercase()));
+    let next = first_word(after);
+    // Rien n'y est compté ensuite.
+    let alone = !after.starts_with(' ')
+        || BEFORE_A_DURATION.contains(&next)
+        || ["and", "before", "if", "on", "or", "when", "which", "with"].contains(&next);
     // « I bought three 15s. », pas « three 45s rounds ».
-    let several = n >= 10 && counts(&lower) && !lower.is_empty() && !after.starts_with(' ');
+    let several = n >= 10 && counts(&lower) && !lower.is_empty() && alone;
     if last == "iPhone" || capital && inside || age || several {
         return false;
     }
@@ -456,10 +461,6 @@ fn lasts(before: &str, n: u16, after: &str) -> bool {
         .flatten()
         .and_then(|n| n.parse::<u16>().ok());
     let round = |n: u16| n.is_multiple_of(10) && n >= 20;
-    let next = first_word(after);
-    let alone = !after.starts_with(' ')
-        || BEFORE_A_DURATION.contains(&next)
-        || ["and", "before", "if", "on", "or", "when", "which", "with"].contains(&next);
     let proven = AFTER_A_DURATION.contains(&next)
         || alone && BEFORE_A_DURATION.contains(&&*lower)
         // « 5min 20s ».
