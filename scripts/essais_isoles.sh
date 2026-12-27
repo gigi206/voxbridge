@@ -23,6 +23,7 @@ voxbridge-app dictation::tests::a_crash_gives_the_microphone_back
 voxbridge-app dictation::tests::a_sentence_ends_when_the_shortcut_says_so
 voxbridge-app flows::tests::a_crashed_flow_gives_the_sound_back
 voxbridge-app subtitles::listening::tests::pages_that_hear_the_same_app_share_one_listening
+voxbridge-app subtitles::listening::run::tests::a_failure_does_not_lose_the_voices
 voxbridge-app gui::drawing::every_screen_is_drawn_in_every_language
 voxbridge-app reader::tests::rate_change_reopens_the_stream
 voxbridge-app reader::tests::stop_before_the_first_sound_opens_no_stream

@@ -530,7 +530,8 @@ impl Core {
             .lane
             .as_deref()
             .map_or_else(|| Arc::new(|| {}) as Notify, Lane::notify);
-        let first = self.hearing.first_engine(&mut notices, notify);
+        let marks = self.lane.as_deref().is_some_and(Lane::hears_speech);
+        let first = self.hearing.first_engine(&mut notices, notify, marks);
         for message in notices {
             self.notice(message);
         }
@@ -616,8 +617,14 @@ impl Core {
                 Some(error) => Some(Trouble::Stopped(error)),
                 None => (engine.mute() && !self.relay_failed).then_some(Trouble::Silent),
             };
-            if let Some(trouble) = trouble {
-                self.replace(&mut engine, trouble, sound.fed, origin)?;
+            if let Some(trouble) = trouble
+                && let Err(error) = self.replace(&mut engine, trouble, sound.fed, origin)
+            {
+                // La séance apprend les voix : relancée, elle les reconnaît.
+                if let Some(lane) = &mut self.lane {
+                    lane.close_voices(Some(origin));
+                }
+                return Err(error);
             }
         }
         self.finish(engine, sound.origin, sound.position());
@@ -943,6 +950,77 @@ mod tests {
         );
         assert!(!outside.registered());
         assert!(!outside.seance.listenings().conversation_hears(SOUND));
+    }
+
+    /// Le moteur s'arrête pour de bon après une parole : la séance a appris la
+    /// voix, et la reconnaîtra au prochain « Démarrer ».
+    #[test]
+    #[ignore = "modèles Silero, Sortformer et TitaNet, voix siwis"]
+    fn a_failure_does_not_lose_the_voices() {
+        use voxbridge_core::config::SpeakerEngine;
+        use voxbridge_core::sync::LockExt as _;
+        use voxbridge_media::Resampler;
+        use voxbridge_sherpa::asr::AsrModel;
+        use voxbridge_sherpa::piper::{self, PiperVoice};
+        use voxbridge_sherpa::speakers::VoicePrint;
+
+        use crate::listen_setup::installed;
+        use crate::subtitles::lane::LaneSetup;
+
+        let mut spoken = Vec::new();
+        let (say, said) = mpsc::channel();
+        let voice = PiperVoice::load(&piper::local_dir().expect("voix absente")).unwrap();
+        let text = "Bonjour à toutes et à tous, nous allons commencer la réunion de ce matin. \
+                    Le premier point concerne le calendrier des travaux de la gare, \
+                    et le second les horaires d'ouverture de la bibliothèque.";
+        let keep = move |samples: &[f32]| say.send(samples.to_vec()).is_ok();
+        voice.speak(text, keep).unwrap();
+        let mut resampler = Resampler::new(piper::SAMPLE_RATE, RATE as u32).unwrap();
+        for samples in said.try_iter() {
+            resampler.push(&samples, &mut spoken).unwrap();
+        }
+
+        let (mut core, heard, mut outside) = tapped();
+        let (events, _said) = mpsc::channel();
+        let lane = Lane::new(LaneSetup {
+            voice: Voice::Them,
+            lang: Lang::new("fr"),
+            writer: outside.seance.writer(Voice::Them, false),
+            events,
+            notify: Arc::new(|| {}),
+            levels: crate::subtitles::Levels::default(),
+            speakers: Some(SpeakerEngine::Precise),
+            speakers_gpu: false,
+            translate: None,
+        });
+        let conversation = Subscriber {
+            hearing: outside.hearing.clone(),
+            kind: Kind::Lane(Box::new(lane)),
+        };
+        core.add(Who::Lane, conversation);
+        let (says, rx) = mpsc::channel();
+        let running = std::thread::spawn(move || {
+            core.or_failed(|core| core.follow(engine(rx)));
+        });
+        for &sample in &spoken {
+            while outside.capture.push(sample).is_err() {
+                std::thread::sleep(TICK);
+            }
+        }
+        while outside.capture.slots() < RATE {
+            std::thread::sleep(TICK);
+        }
+        says.send(SttEvent::Failed("plus là".into())).unwrap();
+        while !matches!(next(&heard), TapEvent::Failed(_)) {}
+        running.join().unwrap();
+        let prints = VoicePrint::load(&installed(AsrModel::Speakers).unwrap()).unwrap();
+        let print = prints.embed(&spoken).unwrap();
+        let transcript = outside.seance.transcript();
+        let known = transcript
+            .locked()
+            .voices_mut(Voice::Them)
+            .recognize(&print, &[]);
+        assert_eq!(known, Some(0));
     }
 
     /// Qui arrivait ou partait au moment de l'erreur a sa réponse aussi.

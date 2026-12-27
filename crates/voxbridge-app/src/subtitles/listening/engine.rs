@@ -64,8 +64,14 @@ impl Hearing {
         }
     }
 
-    /// `notify` : appelé à chaque texte de Gemini.
-    fn gemini(&self, notices: &mut Vec<String>, notify: Notify) -> Result<Engine, String> {
+    /// `notify` : appelé à chaque texte de Gemini ; `marks` : les prises de
+    /// parole sont marquées, sinon Gemini découpe lui-même.
+    fn gemini(
+        &self,
+        notices: &mut Vec<String>,
+        notify: Notify,
+        marks: bool,
+    ) -> Result<Engine, String> {
         let key = self.key.clone().ok_or(i18n::no_gemini_key())?;
         if let Some(target) = &self.translate {
             return Translation::start(key, &self.translate_model, target)
@@ -78,11 +84,14 @@ impl Hearing {
             vocabulary: Vec::new(),
         };
         let (tx, rx) = mpsc::channel();
-        if installed(AsrModel::Silero).is_ok() {
+        if marks {
             let turns = GeminiTurns::spawn(key, config, tx, notify).map_err(|e| e.to_string())?;
             return Ok(Engine::Turns { turns, rx, sent: 0 });
         }
-        notices.push(tr!("subtitles_listening.no_silero_detector").into());
+        // Illisible, la voie l'a déjà dit.
+        if installed(AsrModel::Silero).is_err() {
+            notices.push(tr!("subtitles_listening.no_silero_detector").into());
+        }
         GeminiStt::spawn(key, config, Mode::Subtitles, tx, notify)
             .map(|stt| Engine::Gemini(stt, rx))
             .map_err(|e| e.to_string())
@@ -140,9 +149,10 @@ impl Hearing {
         &self,
         notices: &mut Vec<String>,
         notify: Notify,
+        marks: bool,
     ) -> Result<(Engine, Option<String>), String> {
         let primary = match self.engine {
-            SubtitleEngine::Gemini => self.gemini(notices, notify),
+            SubtitleEngine::Gemini => self.gemini(notices, notify, marks),
             SubtitleEngine::Nemotron => self.nemotron(),
             SubtitleEngine::Cohere => self.cohere(),
         };

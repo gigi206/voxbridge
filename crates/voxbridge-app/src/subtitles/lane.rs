@@ -7,6 +7,7 @@
 
 use std::collections::VecDeque;
 use std::ops::Range;
+use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -122,10 +123,23 @@ impl Lane {
         } else {
             SPEECH_SILENCE
         };
-        lane.speech = installed(AsrModel::Silero)
-            .and_then(|dir| Vad::load(&dir.join(asr::SILERO.0), silence, SPEECH_MAX))
-            .ok();
+        // Absent : l'écoute le dit.
+        if let Ok(dir) = installed(AsrModel::Silero) {
+            lane.speech = lane.detector(&dir, silence);
+        }
         lane
+    }
+
+    /// Le détecteur de parole de `dir` ; illisible, la voie le dit.
+    fn detector(&self, dir: &Path, silence: f32) -> Option<Vad> {
+        Vad::load(&dir.join(asr::SILERO.0), silence, SPEECH_MAX)
+            .map_err(|why| self.notice(why))
+            .ok()
+    }
+
+    /// La voie marque les prises de parole.
+    pub(super) fn hears_speech(&self) -> bool {
+        self.speech.is_some()
     }
 
     /// Voie sans aucun modèle : ni prises de parole, ni voix distinguées.
@@ -731,6 +745,21 @@ pub(super) mod tests {
             id,
             text: text.into(),
         }
+    }
+
+    /// Détecteur de parole abîmé : la voie le dit, et ne promet aucune marque
+    /// (Gemini, qui les attendrait, n'écrirait jamais rien).
+    #[test]
+    fn a_damaged_speech_detector_is_said() {
+        let access = Seance::default().access();
+        let (mut lane, said, _) = plain_lane(&access, None);
+        let dir = std::env::temp_dir().join(format!("voxbridge-vad-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(asr::SILERO.0), "pas un modèle\n".repeat(100)).unwrap();
+        lane.speech = lane.detector(&dir, SPEECH_SILENCE);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(!lane.hears_speech());
+        assert!(matches!(said.try_recv(), Ok(SubtitleEvent::Notice { .. })));
     }
 
     /// Une voie arrivée en cours d'écoute : tout est ramené à l'horloge de la
