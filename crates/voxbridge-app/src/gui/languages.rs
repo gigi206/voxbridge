@@ -50,16 +50,27 @@ fn label_in(list: List, value: &Lang) -> String {
 }
 
 /// Langues dont un nom (dans n'importe quelle langue de l'interface) ou le
-/// code contient chaque mot de `query`.
+/// code contient chaque mot de `query` ; d'abord celles dont c'est le code
+/// (« fr » : le français, pas l'afrikaans).
 fn matching(list: &[Entry], query: &str) -> Vec<Entry> {
     let words = search::words(query);
-    list.iter()
+    let code = query.trim();
+    let mut found: Vec<Entry> = list
+        .iter()
         .filter(|entry| {
             let names = Ui::ALL.map(|lang| entry.name_in(lang)).join(" ");
             search::found(&words, &format!("{} {names}", entry.code))
         })
         .copied()
-        .collect()
+        .collect();
+    found.sort_by_key(|entry| {
+        let primary = entry.code.split('-').next().unwrap_or_default();
+        (
+            !entry.code.eq_ignore_ascii_case(code),
+            !primary.eq_ignore_ascii_case(code),
+        )
+    });
+    found
 }
 
 /// Code tapé dans la recherche et absent de la liste, avec la casse d'usage
@@ -487,6 +498,8 @@ mod tests {
         assert_eq!(pick("fr-FR", "ukrainien", &[]), "uk-UA");
         assert_eq!(pick("auto", "", &[]), "auto");
         assert_eq!(pick("auto", "francais", &[]), "fr-FR");
+        assert_eq!(pick("auto", "fr", &[]), "fr-FR");
+        assert_eq!(pick("auto", "IT", &[]), "it-IT");
         // Inconnue de Cohere ; code hors liste refusé : rien ne change.
         assert_eq!(pick("fr-FR", "ukrainien", &[LocalAsr::Cohere]), "fr-FR");
         assert_eq!(pick("fr-FR", "cy", &[]), "fr-FR");
@@ -513,6 +526,11 @@ mod tests {
         };
         assert_eq!(pick("suédois", 0, true).as_deref(), Some("sv"));
         assert_eq!(pick("chinois", 1, true).as_deref(), Some("zh-Hant"));
+        // Un code passe devant les noms qui en contiennent les lettres
+        // (« albanese », « tradizionale »).
+        for code in ["es", "it", "ar", "ru", "en", "zh-Hant"] {
+            assert_eq!(pick(code, 0, true).as_deref(), Some(code));
+        }
         // Langue hors liste, par son code.
         assert_eq!(pick("cy", 0, true).as_deref(), Some("cy"));
         // Rien n'est appliqué avant le choix ; recherche sans résultat.
