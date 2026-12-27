@@ -24,7 +24,7 @@ use voxbridge_sherpa::speakers::VoicePrint;
 use voxbridge_sherpa::stt as local;
 
 use crate::dictation::listeners::{Batch, Listener, Relays};
-use crate::dictation::local::surroundings;
+use crate::dictation::local::{LocalEngine, surroundings};
 use crate::gpu;
 use crate::i18n::{colon, io_reason, tr};
 use crate::listen_setup::installed;
@@ -566,12 +566,20 @@ pub(crate) fn run(
     report: &dyn Fn(Progress),
 ) -> Result<Analyzed, String> {
     let cancelled = || cancel.load(Ordering::Relaxed);
-    // Un service sans sa clé se dit avant de tout lire ; un modèle d'ici, lui,
-    // attend que celui des voix ait rendu la mémoire.
+    // Un service sans sa clé, un modèle à télécharger se disent avant de tout
+    // lire ; un modèle d'ici ne se charge qu'une fois celui des voix parti.
     let ready = match job.listener.local() {
         None => Some(Ears::load(job)?),
-        Some(_) => None,
+        Some(kind) => {
+            if job.backups.is_empty() {
+                LocalEngine::dir(kind)?;
+            }
+            None
+        }
     };
+    if let Some(target) = &job.translate {
+        LocalTranslator::ready(target)?;
+    }
     // Lecture, découpe, voix : rien n'est encore transcrit.
     let mut sounds = Vec::new();
     let mut cut = Vec::new();
@@ -744,13 +752,13 @@ fn transcribe(
 }
 
 #[cfg(test)]
-mod tests {
-    use voxbridge_core::config::LocalAsr;
+pub(super) mod tests {
+    use crate::dictation::listeners::ServiceListener;
 
     use super::*;
 
     /// WAV muet de `seconds` secondes, à effacer.
-    fn silent_wav(name: &str, seconds: u32) -> PathBuf {
+    pub(super) fn silent_wav(name: &str, seconds: u32) -> PathBuf {
         let spec = hound::WavSpec {
             channels: 1,
             sample_rate: STT_RATE,
@@ -766,7 +774,18 @@ mod tests {
         path
     }
 
-    fn job_of(path: &Path, listener: Listener) -> Job {
+    /// Un service sans clé, à une adresse où rien ne répond.
+    pub(super) fn service() -> Listener {
+        Listener::Service(ServiceListener {
+            id: "essai".into(),
+            keyless: true,
+            address: "http://127.0.0.1:9".into(),
+            model: "whisper".into(),
+            name: "whisper · Essai".into(),
+        })
+    }
+
+    pub(super) fn job_of(path: &Path, listener: Listener) -> Job {
         Job {
             sounds: vec![(Sound::File(path.to_owned()), Voice::Them)],
             listener,
@@ -794,15 +813,30 @@ mod tests {
         assert_eq!(done.err().as_deref(), Some("pas de clé"));
     }
 
+    /// De même, une langue que rien ici ne traduit.
+    #[test]
+    fn a_translation_that_cannot_be_done_is_told_before_reading() {
+        let path = silent_wav("sans-traduction", 1);
+        let to = Lang::new("xx");
+        let job = Job {
+            translate: Some(to.clone()),
+            ..job_of(&path, service())
+        };
+        let (transcript, go) = (SharedTranscript::default(), AtomicBool::new(false));
+        let done = run(&job, &transcript, &go, &|p| panic!("déjà {p:?}"));
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(done.err(), LocalTranslator::ready(&to).err());
+    }
+
     /// Un fichier coupé est analysé jusqu'où il va, et la page le dit.
     #[test]
     fn a_cut_file_is_told_while_it_is_analyzed() {
         let path = silent_wav("coupé", 4);
         let bytes = std::fs::read(&path).unwrap();
         std::fs::write(&path, &bytes[..bytes.len() / 2]).unwrap();
-        let job = job_of(&path, Listener::Local(LocalAsr::Nemotron));
+        let job = job_of(&path, service());
         let notices = std::cell::RefCell::new(Vec::new());
-        // Rien n'y est dit : aucun modèle n'est chargé.
+        // Rien n'y est dit : rien n'est envoyé au service.
         let _ = run(
             &job,
             &SharedTranscript::default(),

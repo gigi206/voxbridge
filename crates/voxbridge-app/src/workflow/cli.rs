@@ -2,7 +2,7 @@
 //! terminal.
 
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
@@ -66,6 +66,8 @@ pub fn run(args: WorkflowArgs) -> Result<()> {
         .workflows
         .find(&wanted)
         .with_context(|| format!("workflow inconnu : {wanted}"))?;
+    // Arrêté par Ctrl+C : le texte des étapes déjà faites s'imprime.
+    let stop = crate::monitor::stop_flag()?;
     let input = match workflow.source {
         Source::Text => Input::Text(text.context("--text est nécessaire")?),
         Source::Files => {
@@ -77,7 +79,7 @@ pub fn run(args: WorkflowArgs) -> Result<()> {
             let mut samples = Vec::new();
             voxbridge_media::decode(file, STT_RATE, &mut |block, _| {
                 samples.extend_from_slice(block);
-                true
+                !stop.load(Ordering::Relaxed)
             })
             .map_err(anyhow::Error::msg)?;
             Input::Take(Arc::new(samples))
@@ -106,8 +108,7 @@ pub fn run(args: WorkflowArgs) -> Result<()> {
         }
         Progress::Listening(_) => {}
     };
-    let outcome = execute(workflow, input, &setup, &AtomicBool::new(false), &report)
-        .map_err(anyhow::Error::msg)?;
+    let outcome = execute(workflow, input, &setup, &stop, &report).map_err(anyhow::Error::msg)?;
     for (step, text) in last.into_inner().unwrap_or_else(PoisonError::into_inner) {
         println!("--- étape {}\n{text}", step + 1);
     }
@@ -120,6 +121,10 @@ pub fn run(args: WorkflowArgs) -> Result<()> {
     if let Some(why) = outcome.failure {
         anyhow::bail!(why);
     }
+    anyhow::ensure!(
+        !stop.load(Ordering::Relaxed),
+        "arrêt demandé : workflow incomplet"
+    );
     eprintln!("[{:6.1} s] terminé", at());
     Ok(())
 }

@@ -2,6 +2,7 @@
 //! Cohere (morceaux transcrits pendant l'appui, découpés par Silero).
 
 use std::ops::Range;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -19,22 +20,27 @@ pub(crate) enum LocalEngine {
 }
 
 impl LocalEngine {
+    /// Dossier de son modèle ; `Err` : ce qu'il faut télécharger, su sans
+    /// rien charger.
+    pub(crate) fn dir(kind: LocalAsr) -> Result<PathBuf, String> {
+        match kind {
+            LocalAsr::Nemotron => installed(AsrModel::Nemotron),
+            LocalAsr::Cohere => {
+                installed(AsrModel::Silero)?;
+                installed(AsrModel::Cohere)
+            }
+        }
+    }
+
     /// Charge le modèle installé ; Cohere est prêt au retour (fichier lu :
     /// 0,2 s, ≈ 1 s à froid).
     pub(crate) fn load(kind: LocalAsr) -> Result<(Self, Duration), String> {
         let t = Instant::now();
+        let dir = Self::dir(kind)?;
         let engine = match kind {
-            LocalAsr::Nemotron => {
-                let dir = installed(AsrModel::Nemotron)?;
-                LocalEngine::Nemotron(Nemotron::load(&dir)?)
-            }
+            LocalAsr::Nemotron => LocalEngine::Nemotron(Nemotron::load(&dir)?),
             LocalAsr::Cohere => {
-                // Dit tout de suite s'il manque.
-                installed(AsrModel::Silero)?;
-                let worker = CohereWorker::spawn(
-                    installed(AsrModel::Cohere)?.join(asr::COHERE.0),
-                    asr::cohere_threads(),
-                )?;
+                let worker = CohereWorker::spawn(dir.join(asr::COHERE.0), asr::cohere_threads())?;
                 // Le modèle se charge au premier travail : une seconde de silence.
                 worker
                     .submit(vec![0.0; STT_RATE as usize], "fr")

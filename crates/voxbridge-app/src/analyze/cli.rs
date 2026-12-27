@@ -1,7 +1,7 @@
 //! `voxbridge analyze` : la même analyse que la page, depuis le terminal.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use anyhow::Result;
@@ -12,6 +12,7 @@ use voxbridge_core::transcript::Voice;
 use super::{Job, Progress, Sound, Speakers, run as analyze};
 use crate::dictation::listeners::Listener;
 use crate::exports;
+use crate::monitor;
 use crate::seance::{SharedTranscript, lock_transcript};
 use voxbridge_sherpa::diarize::GPU_BUILD;
 
@@ -81,6 +82,12 @@ pub fn run(args: AnalyzeArgs) -> Result<()> {
         }),
         translate: args.translate.as_deref().map(Lang::new),
     };
+    // Arrêtée par Ctrl+C : ce qui est transcrit s'imprime et s'écrit.
+    let stop = monitor::stop_flag()?;
+    analyze_and_write(&job, args.out.as_deref(), &stop)
+}
+
+fn analyze_and_write(job: &Job, out: Option<&Path>, stop: &AtomicBool) -> Result<()> {
     let transcript = SharedTranscript::default();
     let t0 = Instant::now();
     let report = |progress: Progress| match progress {
@@ -88,17 +95,19 @@ pub fn run(args: AnalyzeArgs) -> Result<()> {
         Progress::Transcribing { done, total } if done % 10 != 0 && done + 1 != total => {}
         other => eprintln!("[{:6.1} s] {other:?}", t0.elapsed().as_secs_f64()),
     };
-    let done = analyze(&job, &transcript, &AtomicBool::new(false), &report);
+    let done = analyze(job, &transcript, stop, &report);
+    let stopped = stop.load(Ordering::Relaxed);
     let transcript = lock_transcript(&transcript);
-    // Échec en route : ce qui est transcrit s'imprime et s'écrit quand même.
+    // Échec ou arrêt en route : ce qui est transcrit s'imprime et s'écrit quand
+    // même ; rien encore, un fichier déjà là n'est pas vidé.
     let mut written = Ok(());
-    if done.is_ok() || !transcript.phrases().is_empty() {
+    if (done.is_ok() && !stopped) || !transcript.phrases().is_empty() {
         let view = TranslatedView::Both;
         print!("{}", transcript.to_text(view));
-        if let Some(out) = args.out {
+        if let Some(out) = out {
             written = exports::write([
-                (with_added_extension(&out, "srt"), transcript.to_srt(view)),
-                (with_added_extension(&out, "txt"), transcript.to_text(view)),
+                (with_added_extension(out, "srt"), transcript.to_srt(view)),
+                (with_added_extension(out, "txt"), transcript.to_text(view)),
             ]);
         }
     }
@@ -107,6 +116,7 @@ pub fn run(args: AnalyzeArgs) -> Result<()> {
     let elapsed = t0.elapsed().as_secs_f64();
     eprintln!("{} phrases en {elapsed:.1} s", done.segments);
     // Un texte incomplet n'est pas un succès pour qui lance la commande.
+    anyhow::ensure!(!stopped, "arrêt demandé : texte incomplet");
     let missing: Vec<String> = done.missing().collect();
     anyhow::ensure!(missing.is_empty(), "{}", missing.join("\n"));
     Ok(())
@@ -122,7 +132,26 @@ fn with_added_extension(out: &Path, ext: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+    use super::super::tests::{job_of, service, silent_wav};
     use super::*;
+
+    /// Arrêtée avant la première phrase, l'analyse le dit, et ne vide pas les
+    /// fichiers d'une autre.
+    #[test]
+    fn an_early_stop_leaves_the_files_alone() {
+        let path = silent_wav("arrêt", 1);
+        let text = with_added_extension(&path, "txt");
+        std::fs::write(&text, "déjà là").unwrap();
+        let job = job_of(&path, service());
+        let done = analyze_and_write(&job, Some(&path), &AtomicBool::new(true));
+        let kept = std::fs::read_to_string(&text).unwrap();
+        let written = with_added_extension(&path, "srt").exists();
+        for file in [path, text] {
+            std::fs::remove_file(file).unwrap();
+        }
+        assert!(done.unwrap_err().to_string().contains("arrêt demandé"));
+        assert!(kept == "déjà là" && !written);
+    }
 
     #[test]
     fn a_dot_in_the_output_name_is_kept() {
