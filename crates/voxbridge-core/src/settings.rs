@@ -29,7 +29,8 @@ use crate::config::AppConfig;
 /// 4 : langues d'interface autres que le français, l'anglais et le chinois.
 /// 5 : liste de mots, sortie et déclenchement de la dictée, barre latérale,
 /// applications des profils.
-pub const VERSION: u32 = 5;
+/// 6 : modèles de services déclarés d'écoute ou de voix à la main.
+pub const VERSION: u32 = 6;
 
 /// Champs de `config.toml` que les chaînes possèdent, absents de
 /// `settings.toml` (la section entière quand il n'en reste rien).
@@ -1215,6 +1216,7 @@ mod tests {
             for m in &mut s.models {
                 m.voices = vec!["a".into()];
                 m.error = "a".into();
+                m.declared = true;
             }
         };
         for mut cfg in configs() {
@@ -1283,7 +1285,7 @@ mod tests {
          [reader] language output\n\
          [recording] folder format mp3_kbps opus_kbps\n\
          [services] anthropic base_url id keyless models name protocol\n\
-         [services.models] aliases capability error id refused voices\n\
+         [services.models] aliases capability declared error id refused voices\n\
          [subtitles] app app_language export_assistant export_recap export_text mic mic_enabled mic_language overlay speakers_gpu translate_language translated_view\n\
          [words] dictation reading\n\
          [words.dictation] from to\n\
@@ -1296,7 +1298,7 @@ mod tests {
     /// puis mettre cette liste à jour.
     #[test]
     fn a_new_field_asks_for_a_new_version() {
-        assert_eq!((VERSION, written_fields().as_str()), (5, WRITTEN));
+        assert_eq!((VERSION, written_fields().as_str()), (6, WRITTEN));
     }
 
     #[test]

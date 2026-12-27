@@ -323,7 +323,7 @@ fn model_row(
             } else {
                 tr!("options.removes_it_from_this_list_and")
             };
-            if (m.declared || removable && m.tried())
+            if (declarable && m.declared || removable && m.tried())
                 && kit::button(ui, "", tr!("common.remove"), Button::Small, true)
                     .on_hover_text(forgets)
                     .clicked()

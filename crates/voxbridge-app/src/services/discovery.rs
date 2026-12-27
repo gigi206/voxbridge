@@ -141,6 +141,14 @@ impl Discovery {
             if keep_declared(m, known) {
                 continue;
             }
+            // Déclaré au départ de la découverte, plus maintenant.
+            if m.declared {
+                *m = ServiceModel {
+                    id: std::mem::take(&mut m.id),
+                    aliases: std::mem::take(&mut m.aliases),
+                    ..ServiceModel::default()
+                };
+            }
             let Some(old) = known.iter().find(|k| k.tried() && k.id == m.id) else {
                 continue;
             };
@@ -1067,7 +1075,7 @@ mod tests {
     fn a_model_declared_by_hand_is_neither_tried_nor_forgotten() {
         let listing = http("200 OK", "", r#"{"data":[{"id":"whisper"}]}"#);
         let routes = vec![("output_modalities", not_found())];
-        let (url, received) = testing::serve_routes(vec![listing], routes);
+        let (url, received) = testing::serve_routes(vec![listing.clone(), listing], routes);
         let whisper = ServiceModel {
             id: "whisper".into(),
             capability: Capability::Transcription,
@@ -1087,6 +1095,14 @@ mod tests {
         };
         found.keep_trials(&known, true);
         assert_eq!(found.models, known);
+        // Retiré pendant qu'elle courait.
+        let mut late = discover(TriageProtocol::Chat, &url, None, None, &known).unwrap();
+        let forgotten = ServiceModel {
+            id: "whisper".into(),
+            ..ServiceModel::default()
+        };
+        late.keep_trials(std::slice::from_ref(&forgotten), true);
+        assert_eq!(late.models, [forgotten]);
         // Annoncé depuis par le service : c'est lui qui le sait.
         found.models[0].capability = Capability::Speech;
         found.models[0].declared = false;
