@@ -102,6 +102,8 @@ pub struct Anticipation {
     text_pending: bool,
     failures: u32,
     retry_at: f64,
+    /// Fin de réplique de la dernière demande, refusée par le modèle.
+    declined_for: Option<(Track, f64)>,
 }
 
 impl Anticipation {
@@ -121,6 +123,7 @@ impl Anticipation {
             text_pending: false,
             failures: 0,
             retry_at: f64::NEG_INFINITY,
+            declined_for: None,
         }
     }
 
@@ -234,6 +237,7 @@ impl Anticipation {
         if self.latest.as_ref().is_some_and(|(l, _)| *l == id) {
             self.failures = 0;
             self.retry_at = f64::NEG_INFINITY;
+            self.declined_for = None;
         }
     }
 
@@ -250,6 +254,20 @@ impl Anticipation {
             self.failures += 1;
             let wait = RETRY_FIRST * 2f64.powi(self.failures as i32 - 1);
             self.retry_at = now + wait.min(RETRY_MAX);
+        }
+    }
+
+    /// Demande `id` refusée par le modèle, pour ce qu'elle dit : comme un
+    /// échec la première fois ; à la seconde, le calcul d'avance attend la
+    /// réplique suivante. Un appui redemande toujours.
+    pub fn declined(&mut self, id: u64, now: f64, wanted: bool) {
+        if self.latest.as_ref().is_some_and(|(l, _)| *l == id) {
+            let covered = self.done_for;
+            self.failed(id, now, wanted);
+            if covered.is_some() && self.declined_for == covered {
+                self.done_for = covered;
+            }
+            self.declined_for = covered;
         }
     }
 
@@ -788,6 +806,28 @@ mod tests {
         // L'interlocuteur reparle : sa phrase est attendue.
         t.speech(Voice::Them, true, 5.5);
         assert_eq!(a.press(&t, 6.0), Action::Wait);
+    }
+
+    /// Refusée deux fois, la même réponse n'est plus calculée d'avance ; un
+    /// appui et la réplique suivante la redemandent.
+    #[test]
+    fn a_declined_answer_waits_for_the_next_reply() {
+        let mut t = Transcript::default();
+        let mut a = Anticipation::new(EarlyPress::Wait);
+        them_speaks(&mut t, 0, "Tu viens demain ?", 0.0, 3.0);
+        for now in [4.0, 10.0] {
+            let req = asked(a.poll(&t, now));
+            a.declined(req.id, now, false);
+        }
+        for now in [30.0, 100.0, 1000.0] {
+            assert_eq!(a.poll(&t, now), None);
+        }
+        let req = asked(Some(a.press(&t, 1001.0)));
+        a.declined(req.id, 1002.0, true);
+        assert_eq!(a.poll(&t, 2000.0), None);
+        t.apply(Voice::Them, &fin(0, "Tu viens demain ?", 0.0, 3.0), 2000.5);
+        them_speaks(&mut t, 1, "Et Paul ?", 2001.0, 2002.0);
+        asked(a.poll(&t, 2100.0));
     }
 
     /// Le service répond de nouveau : la réplique suivante est préparée.

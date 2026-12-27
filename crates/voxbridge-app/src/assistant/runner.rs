@@ -19,7 +19,7 @@ use super::screen::{AnswerScreen, Given, MAX_GIVEN, named};
 use super::{Assistant, AssistantEvent, AssistantSettings, TextAccess, TriageAccess, triage};
 use crate::guarded::guarded;
 use crate::i18n::{stopped_unexpectedly, tr};
-use crate::overlay::{Answer, Order, OverlayError};
+use crate::overlay::{Answer, AnswerState, Order, OverlayError};
 use crate::seance::{Access, lock_transcript};
 use crate::secrets::{KeyId, KeyRead};
 
@@ -78,10 +78,16 @@ impl AssistantView {
         };
     }
 
-    /// L'assistant ne tourne plus ; rend la réponse qu'il montrait.
+    /// L'assistant ne tourne plus ; rend la réponse qu'il montrait. Celle qui
+    /// s'écrivait n'aura pas sa suite.
     fn stopped(&mut self) -> Option<Answer> {
         self.running = false;
         self.given_on_screen = None;
+        for given in &mut self.given {
+            if given.answer.state == AnswerState::Streaming {
+                given.answer.state = AnswerState::Incomplete;
+            }
+        }
         self.answer.take()
     }
 }
@@ -485,6 +491,47 @@ mod tests {
         let v = lock_view(&view);
         assert_eq!(v.error.as_deref(), Some(stopped_unexpectedly()));
         assert!(!v.running);
+    }
+
+    /// Arrêté pendant qu'une réponse s'écrit, l'assistant ne la laisse pas
+    /// passer pour entière.
+    #[test]
+    fn an_answer_cut_by_the_stop_is_incomplete() {
+        let mut screen = AnswerScreen::default();
+        let asked = |id| AssistantEvent::Asked {
+            id,
+            wanted: true,
+            update: false,
+            about: None,
+            at: 1.0,
+        };
+        let piece = |id| AssistantEvent::Piece {
+            id,
+            piece: "Elle mesure environ".into(),
+            at: 1.5,
+        };
+        for event in [
+            asked(0),
+            piece(0),
+            AssistantEvent::Answered {
+                id: 0,
+                text: "Elle mesure environ 330 mètres.".into(),
+                at: 2.0,
+            },
+            asked(1),
+            piece(1),
+        ] {
+            screen.on_event(&event);
+        }
+        let mut view = AssistantView {
+            given: screen.given().to_vec(),
+            ..AssistantView::default()
+        };
+        let states = |v: &AssistantView| v.given.iter().map(|g| g.answer.state).collect::<Vec<_>>();
+        assert_eq!(states(&view), [AnswerState::Done, AnswerState::Streaming]);
+        view.stopped();
+        assert_eq!(states(&view), [AnswerState::Done, AnswerState::Incomplete]);
+        assert_eq!(view.given[1].answer.text, "Elle mesure environ");
     }
 
     /// Sans sa clé, une passerelle ne reçoit rien et c'est dit ; un serveur

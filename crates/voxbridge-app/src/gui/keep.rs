@@ -269,6 +269,7 @@ impl VoxApp {
     /// n'en sont pas), puis ses fiches.
     fn kept_notes(&self, t: &Transcript) -> Vec<Note> {
         let name = |neutral: &str| recap::shown_name(t, neutral, false);
+        let launched = self.assistant.launched();
         self.assistant.read_view(|view| {
             let answers = view
                 .given
@@ -280,8 +281,11 @@ impl VoxApp {
                         |r| about_reply(&name(&r.name), &r.text),
                     );
                     let unfinished = match g.answer.state {
-                        AnswerState::Incomplete => Some(tr!("keep.incomplete")),
-                        AnswerState::Streaming => Some(tr!("keep.in_progress")),
+                        AnswerState::Streaming if launched => Some(tr!("keep.in_progress")),
+                        // Arrêté, il finit en arrière-plan : la suite ne viendra pas.
+                        AnswerState::Incomplete | AnswerState::Streaming => {
+                            Some(tr!("keep.incomplete"))
+                        }
                         _ => None,
                     };
                     Note {

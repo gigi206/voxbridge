@@ -647,7 +647,10 @@ impl Worker {
             // L'assistant s'arrête : rien à signaler.
             Err(TextError::Cancelled) => {}
             Err(e) => {
-                auto.failed(at);
+                match e.cause() {
+                    TextError::Declined => auto.declined(req, at),
+                    _ => auto.failed(at),
+                }
                 let message = e.to_string();
                 self.emit(AssistantEvent::CardsFailed { message, at });
             }
@@ -734,7 +737,10 @@ impl Worker {
                         // Annulée parce que dépassée : rien à signaler.
                         Err(TextError::Cancelled) => {}
                         Err(e) => {
-                            a.failed(id, at, wanted);
+                            match e.cause() {
+                                TextError::Declined => a.declined(id, at, wanted),
+                                _ => a.failed(id, at, wanted),
+                            }
                             let message = e.to_string();
                             let _ =
                                 self.events

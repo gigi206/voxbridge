@@ -114,6 +114,10 @@ pub struct Auto {
     in_flight: bool,
     failures: u32,
     retry_at: f64,
+    /// Segments de la dernière demande, refusée par le modèle.
+    declined: HashSet<SegmentKey>,
+    /// Segments refusés deux fois de suite : plus jamais envoyés.
+    left_out: HashSet<SegmentKey>,
     given: Vec<Card>,
     /// Tri actif : une réplique écartée ne déclenche jamais de demande, elle
     /// part avec la suivante gardée.
@@ -176,7 +180,7 @@ impl Auto {
     /// Répliques déjà écrites au démarrage (la séance continue d'un arrêt à
     /// l'autre) : vues, jamais réexaminées ; seules les suivantes comptent.
     pub fn seen(&mut self, t: &Transcript) {
-        for r in replies_with(t, false) {
+        for r in replies_with(t, false, &self.left_out) {
             self.analysed.extend(r.segments);
         }
     }
@@ -200,7 +204,7 @@ impl Auto {
             return written.clone();
         }
         let written = Arc::new(Written {
-            replies: replies_with(t, false),
+            replies: replies_with(t, false, &self.left_out),
             arrived: t
                 .entries()
                 .iter()
@@ -284,7 +288,7 @@ impl Auto {
         if !finished && now - oldest < AUTO_MAX_WAIT {
             return AutoStep::Wait;
         }
-        if self.triage.is_some() && !pending.iter().any(|r| verdict(r) == Some(true)) {
+        if self.triage.is_some() && !pending.iter().any(|r| new(r) && verdict(r) == Some(true)) {
             return AutoStep::Wait;
         }
         let open = &all[last];
@@ -313,6 +317,7 @@ impl Auto {
     pub fn succeeded(&mut self, req: &CardsRequest, cards: Vec<RawCard>) -> Vec<Card> {
         self.in_flight = false;
         self.failures = 0;
+        self.declined.clear();
         self.analysed.extend(req.segments.iter().copied());
         let mut kept = Vec::new();
         for raw in cards {
@@ -356,6 +361,20 @@ impl Auto {
         self.failures += 1;
         let wait = RETRY_FIRST * 2f64.powi(self.failures as i32 - 1);
         self.retry_at = now + wait.min(RETRY_MAX);
+    }
+
+    /// Demande refusée à `now` par le modèle, pour ce qu'elle dit : refaite
+    /// une fois comme un échec ; ce qu'il refuse encore ne part plus, même en
+    /// contexte (sinon, plus aucune fiche tant que la réplique est envoyée).
+    pub fn declined(&mut self, req: &CardsRequest, now: f64) {
+        self.failed(now);
+        let (again, first) = req
+            .segments
+            .iter()
+            .partition(|&k| self.declined.contains(k));
+        self.declined = first;
+        self.left_out.extend::<HashSet<_>>(again);
+        self.written = None;
     }
 }
 
@@ -718,6 +737,59 @@ mod tests {
         auto.failed(88.2);
         assert!(auto.next(&t, 93.15).is_none());
         assert_eq!(auto.next(&t, 93.25).map(|r| r.from), Some(req.from));
+    }
+
+    /// Le modèle refuse une réplique deux fois de suite : elle ne part plus,
+    /// les suivantes ont de nouveau leurs fiches, avec ce qui la précède.
+    #[test]
+    fn a_reply_the_model_declines_twice_is_left_out() {
+        let mut t = Transcript::default();
+        let mut auto = Auto::new();
+        t.apply(Voice::Me, &fin(0, "Bonjour.", 0.0, 1.0), 1.5);
+        let req = auto.next(&t, 2.0).expect("demande");
+        auto.succeeded(&req, Vec::new());
+        t.apply(Voice::Them, &fin(0, "Phrase refusée.", 2.0, 3.0), 3.5);
+        let req = auto.next(&t, 4.0).expect("demande");
+        auto.declined(&req, 4.5);
+        assert!(auto.next(&t, 5.0).is_none());
+        // Refaite une fois, avec ce qui a été dit depuis.
+        t.apply(Voice::Me, &fin(1, "Ah bon ?", 5.0, 6.0), 6.5);
+        let req = auto.next(&t, 10.0).expect("nouvel essai");
+        assert!(req.prompt.contains("Phrase refusée.") && req.prompt.contains("Ah bon ?"));
+        auto.declined(&req, 10.5);
+        // Refusée encore : la suite repart sans elle, avec le début.
+        let req = auto.next(&t, 90.0).expect("la suite");
+        assert!(!req.prompt.contains("Phrase refusée."), "{}", req.prompt);
+        assert!(req.prompt.contains("Bonjour.") && req.prompt.contains("Ah bon ?"));
+        auto.succeeded(&req, Vec::new());
+        assert!(auto.next(&t, 200.0).is_none());
+    }
+
+    /// Une réplique déjà analysée et gardée par le tri ne fait pas partir la
+    /// suivante avant son verdict.
+    #[test]
+    fn an_analysed_reply_does_not_send_the_next_one() {
+        let mut t = Transcript::default();
+        let mut auto = Auto::with_triage();
+        t.apply(
+            Voice::Them,
+            &fin(0, "La tour Eiffel mesure 500 mètres.", 6.0, 7.0),
+            7.5,
+        );
+        let items = judged(auto.step(&t, 8.0));
+        auto.verdict(&items[0].key, true);
+        let req = sent(auto.step(&t, 8.5));
+        auto.succeeded(&req, Vec::new());
+        // Dit en même temps, écrit après : rangé avant, écarté.
+        t.apply(Voice::Me, &fin(0, "Je parlais.", 5.0, 12.0), 12.5);
+        for item in judged(auto.step(&t, 12.6)) {
+            auto.verdict(&item.key, false);
+        }
+        t.apply(Voice::Them, &fin(1, "D'accord.", 13.5, 14.0), 14.5);
+        let items = judged(auto.step(&t, 14.6));
+        assert!(matches!(auto.step(&t, 14.7), AutoStep::Wait));
+        auto.verdict(&items[0].key, true);
+        assert_eq!(sent(auto.step(&t, 14.8)).upto, 3);
     }
 
     #[test]

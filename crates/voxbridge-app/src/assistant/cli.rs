@@ -184,13 +184,14 @@ pub fn run(args: AssistantArgs) -> Result<()> {
     if !cfg.auto && !cfg.solicited {
         bail!("ni mode auto, ni mode sollicité : rien à faire");
     }
-    if cfg.auto
-        && cfg.triage.enabled
-        && let Err(e) = cfg.triage.endpoint(&app.services)
-    {
-        eprintln!("Assistant : tri impossible ({e}) : les répliques partent sans tri");
-    }
     let settings = AssistantSettings::from_config(&cfg, &app.services);
+    // Le tri choisi ne se trouve plus : son secours sert, s'il en a un.
+    let unusable = (cfg.auto && cfg.triage.enabled)
+        .then(|| cfg.triage.endpoint(&app.services).err())
+        .flatten();
+    if let Some(why) = &unusable {
+        eprintln!("Assistant : {}", no_triage(why, settings.triage.is_empty()));
+    }
     let modes: Vec<&str> = [(settings.auto, "auto"), (settings.solicited, "sollicité")]
         .into_iter()
         .filter_map(|(on, name)| on.then_some(name))
@@ -226,7 +227,11 @@ pub fn run(args: AssistantArgs) -> Result<()> {
     for (i, t) in settings.triage.iter().enumerate() {
         eprintln!(
             "Assistant : {} par {} ({}), seuil {:.2}",
-            if i == 0 { "tri" } else { "secours du tri" },
+            if i == 0 && unusable.is_none() {
+                "tri"
+            } else {
+                "secours du tri"
+            },
             t.model,
             t.base_url,
             f64::from(t.threshold) / 100.0
@@ -275,6 +280,16 @@ struct Answer {
     pressed: Option<f64>,
     /// Remplace la réponse à l'écran (texte devenu définitif).
     update: bool,
+}
+
+/// Le tri choisi ne peut pas servir ; `alone` : il n'a pas de secours.
+fn no_triage(why: &EndpointError, alone: bool) -> String {
+    let instead = if alone {
+        "les répliques partent sans tri"
+    } else {
+        "son secours trie"
+    };
+    format!("tri impossible ({why}) : {instead}")
 }
 
 /// « modèle (service), secours modèle » ; un modèle qui ne peut pas servir
@@ -563,6 +578,8 @@ impl Companion for AssistantCli {
 
 #[cfg(test)]
 mod tests {
+    use voxbridge_core::config::{AssistantConfig, DecisionRef};
+
     use super::*;
     use clap::Parser as _;
 
@@ -616,5 +633,36 @@ mod tests {
             ])
             .is_err()
         );
+    }
+
+    /// Le service du tri retiré, son secours sert : le dire, et non « sans
+    /// tri ».
+    #[test]
+    fn a_removed_triage_service_says_who_sorts() {
+        let mut triage = TriageConfig {
+            enabled: true,
+            service: Some("retiré".into()),
+            model: "m".into(),
+            backup: Some(DecisionRef {
+                service: None,
+                base_url: "http://127.0.0.1:8899/v1".into(),
+                model: "d3-mini".into(),
+                threshold: 50,
+            }),
+            ..TriageConfig::default()
+        };
+        let said = |triage: &TriageConfig| {
+            let why = triage.endpoint(&[]).unwrap_err();
+            let cfg = AssistantConfig {
+                auto: true,
+                triage: triage.clone(),
+                ..AssistantConfig::default()
+            };
+            let settings = AssistantSettings::from_config(&cfg, &[]);
+            no_triage(&why, settings.triage.is_empty())
+        };
+        assert!(said(&triage).ends_with("son secours trie"));
+        triage.backup = None;
+        assert!(said(&triage).ends_with("les répliques partent sans tri"));
     }
 }

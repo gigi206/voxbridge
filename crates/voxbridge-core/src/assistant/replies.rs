@@ -1,5 +1,7 @@
 //! La transcription en répliques numérotées, et les textes envoyés au modèle.
 
+use std::collections::HashSet;
+
 use super::turns::tracks_of;
 use crate::transcript::{Track, Transcript, Voice};
 
@@ -48,12 +50,20 @@ pub struct Reply {
 /// Répliques de la transcription, avec la phrase en cours de l'interlocuteur
 /// (celle de Moi n'est jamais envoyée).
 pub fn replies(t: &Transcript) -> Vec<Reply> {
-    replies_with(t, true)
+    replies_with(t, true, &HashSet::new())
 }
 
-pub(super) fn replies_with(t: &Transcript, partial: bool) -> Vec<Reply> {
+/// `partial` : avec la phrase en cours ; `left_out` : segments à passer.
+pub(super) fn replies_with(
+    t: &Transcript,
+    partial: bool,
+    left_out: &HashSet<SegmentKey>,
+) -> Vec<Reply> {
     let mut out: Vec<Reply> = Vec::new();
     for e in t.entries() {
+        if left_out.contains(&(e.track, e.id)) {
+            continue;
+        }
         let Some(text) = e.mine().filter(|text| !text.trim().is_empty()) else {
             continue;
         };

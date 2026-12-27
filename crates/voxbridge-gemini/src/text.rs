@@ -85,6 +85,10 @@ pub enum TextError {
     Network(String),
     #[error("{}", wording::unexpected(.0))]
     Protocol(String),
+    /// Le modèle refuse de répondre, pour ce que dit la demande : la même
+    /// serait encore refusée.
+    #[error("{}", tr!("gemini_assist.the_model_refused_to_answer_this"))]
+    Declined,
     /// Erreur dite par le service dans sa réponse en flux (surcharge, panne).
     #[error("{}", wording::service_error(.0))]
     Server(String),

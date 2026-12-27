@@ -268,29 +268,59 @@ fn text_body(system: &str, max_tokens: u32, prompt: &str, minimal_thinking: bool
 pub fn parse_cards(body: &str) -> Result<Vec<RawCard>, TextError> {
     let value: Value =
         serde_json::from_str(body).map_err(|e| TextError::Protocol(e.to_string()))?;
-    cards_from_text(&answer_text(&value).unwrap_or_default())
+    cards_from_text(&said(&value, answer_text(&value).unwrap_or_default())?)
 }
 
 /// Fiches d'une réponse `chat/completions` (service compatible OpenAI).
 pub fn parse_chat_cards(body: &str) -> Result<Vec<RawCard>, TextError> {
     let value: Value =
         serde_json::from_str(body).map_err(|e| TextError::Protocol(e.to_string()))?;
-    cards_from_text(&chat_content(&value["choices"][0]["message"]["content"]))
+    let text = chat_content(&value["choices"][0]["message"]["content"]);
+    cards_from_text(&said(&value, text)?)
 }
 
 /// Fiches d'une réponse `messages` (service compatible Anthropic).
 pub fn parse_anthropic_cards(body: &str) -> Result<Vec<RawCard>, TextError> {
     let value: Value =
         serde_json::from_str(body).map_err(|e| TextError::Protocol(e.to_string()))?;
-    if value["stop_reason"] == "refusal" {
-        return Err(declined());
+    if declined(&value) {
+        return Err(TextError::Declined);
     }
     cards_from_text(&chat_content(&value["content"]))
 }
 
-/// Le modèle refuse de répondre à cette demande (`stop_reason: refusal`).
-fn declined() -> TextError {
-    TextError::Protocol(tr!("gemini_assist.the_model_refused_to_answer_this").into())
+/// Le modèle a refusé la demande pour ce qu'elle dit, ou le service l'a
+/// bloquée : une réponse ou un événement de son flux, sans texte.
+fn declined(v: &Value) -> bool {
+    /// Fins de Gemini qui tiennent au contenu ; les autres (`OTHER`…) peuvent
+    /// passer au nouvel essai.
+    const BLOCKED: [&str; 6] = [
+        "SAFETY",
+        "RECITATION",
+        "LANGUAGE",
+        "BLOCKLIST",
+        "PROHIBITED_CONTENT",
+        "SPII",
+    ];
+    let choice = &v["choices"][0];
+    v["promptFeedback"]["blockReason"].is_string()
+        || v["candidates"][0]["finishReason"]
+            .as_str()
+            .is_some_and(|why| BLOCKED.contains(&why))
+        || v["stop_reason"] == "refusal"
+        || v["delta"]["stop_reason"] == "refusal"
+        || choice["finish_reason"] == "content_filter"
+        || ["message", "delta"]
+            .iter()
+            .any(|part| choice[part]["refusal"].is_string())
+}
+
+/// `text`, lu dans `v` ; vide, il peut être un refus ([`declined`]).
+fn said(v: &Value, text: String) -> Result<String, TextError> {
+    if text.is_empty() && declined(v) {
+        return Err(TextError::Declined);
+    }
+    Ok(text)
 }
 
 fn cards_from_text(text: &str) -> Result<Vec<RawCard>, TextError> {
@@ -329,7 +359,7 @@ pub fn stream_text(data: &str) -> Result<String, TextError> {
     if value.get("error").is_some() {
         return Err(stream_error(&value["error"], data));
     }
-    Ok(answer_text(&value).unwrap_or_default())
+    said(&value, answer_text(&value).unwrap_or_default())
 }
 
 /// Texte d'un morceau du flux `chat/completions` ; un morceau sans choix
@@ -340,7 +370,10 @@ pub fn chat_stream_text(data: &str) -> Result<String, TextError> {
     if value.get("error").is_some() || value["object"] == "error" {
         return Err(stream_error(&value["error"], data));
     }
-    Ok(chat_content(&value["choices"][0]["delta"]["content"]))
+    said(
+        &value,
+        chat_content(&value["choices"][0]["delta"]["content"]),
+    )
 }
 
 /// Texte d'un événement du flux `messages` (Anthropic) ; la réflexion et les
@@ -351,7 +384,7 @@ pub fn anthropic_stream_text(data: &str) -> Result<String, TextError> {
     let delta = &value["delta"];
     match value["type"].as_str() {
         Some("error") => Err(stream_error(&value["error"], data)),
-        Some("message_delta") if delta["stop_reason"] == "refusal" => Err(declined()),
+        Some("message_delta") if declined(&value) => Err(TextError::Declined),
         Some("content_block_delta") if delta["type"] == "text_delta" => {
             Ok(delta["text"].as_str().unwrap_or_default().to_owned())
         }
@@ -404,7 +437,7 @@ fn relay(e: &TextError) -> bool {
         // Panne, clé refusée, modèle retiré : l'autre modèle peut répondre.
         // Une demande mal formée (400) le resterait.
         TextError::Http { status, .. } => *status >= 500 || matches!(status, 401 | 403 | 404),
-        TextError::Cancelled | TextError::Protocol(_) => false,
+        TextError::Cancelled | TextError::Protocol(_) | TextError::Declined => false,
         TextError::Named { error, .. } => relay(error),
     }
 }
@@ -2336,7 +2369,26 @@ pub(crate) mod tests {
         let (c, _) = client(&fake, None);
         assert_eq!(
             cause(c.ask("p", &AtomicBool::new(false), &mut |_| {})),
-            Err(TextError::Protocol("réponse vide".into()))
+            Err(TextError::Declined)
+        );
+        // Bloqué ou refusé, selon le service ; une fin ordinaire n'en est pas un.
+        for refused in [
+            stream_text(r#"{"promptFeedback":{"blockReason":"PROHIBITED_CONTENT"}}"#),
+            chat_stream_text(r#"{"choices":[{"delta":{},"finish_reason":"content_filter"}]}"#),
+            chat_stream_text(r#"{"choices":[{"delta":{"refusal":"Désolé."}}]}"#),
+        ] {
+            assert_eq!(refused, Err(TextError::Declined));
+        }
+        for ended in [
+            stream_text(r#"{"candidates":[{"finishReason":"STOP"}]}"#),
+            stream_text(r#"{"candidates":[{"finishReason":"OTHER"}]}"#),
+            chat_stream_text(r#"{"choices":[{"delta":{"refusal":null},"finish_reason":"stop"}]}"#),
+        ] {
+            assert_eq!(ended.as_deref(), Ok(""));
+        }
+        assert_eq!(
+            parse_cards(r#"{"candidates":[{"finishReason":"SAFETY"}]}"#),
+            Err(TextError::Declined)
         );
     }
 
