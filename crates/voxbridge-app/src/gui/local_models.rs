@@ -31,7 +31,7 @@ use crate::assistant::local_server;
 use crate::i18n::{self, tr};
 use crate::kit::{self, Button};
 use crate::language_names::pocket_language;
-use crate::nvidia::{self, Libraries};
+use crate::nvidia::{self, Copies, Libraries};
 use crate::subtitles::local_translation as hy_mt3;
 use crate::theme::{pal, regular};
 use crate::weights_dl::{self, DownloadMsg};
@@ -285,7 +285,7 @@ impl LocalModel {
 
     /// Ce qui empêche de s'en servir sur cette machine (rien à télécharger
     /// pour rien).
-    fn unusable(self) -> Option<String> {
+    pub(super) fn unusable(self) -> Option<String> {
         let weights = match self {
             LocalModel::Hibiki(w) => w,
             // Le suivi des voix tient sur une carte trop petite pour Hibiki.
@@ -358,7 +358,9 @@ impl LocalModel {
                     llama::Foreign::None => None,
                 }
             }
-            LocalModel::NvidiaLibraries => nvidia::foreign().map(|p| (p.to_owned(), true)),
+            LocalModel::NvidiaLibraries if !nvidia::installed() => {
+                nvidia::foreign().map(|p| (p.to_owned(), true))
+            }
             _ => None,
         }
     }
@@ -765,7 +767,9 @@ impl VoxApp {
 
     /// Modèle présent (celui de voxbridge, ou d'un autre programme réutilisé).
     pub(super) fn local_model_present(&mut self, model: LocalModel) -> bool {
-        model.foreign().is_some() || self.local_models.present(model)
+        model.foreign().is_some()
+            || self.local_models.present(model)
+            || model == LocalModel::NvidiaLibraries && nvidia::copies() == Copies::SystemNext
     }
 
     /// Modèles de ces pièces qui ne sont pas sur cet ordinateur, sans doublon.
@@ -804,8 +808,9 @@ impl VoxApp {
         {
             return None;
         }
-        // Pas encore chargées, ou refusées par le pilote : rien ne s'en sert.
-        if model == LocalModel::NvidiaLibraries && nvidia::libraries() != Libraries::InUse {
+        // Pas encore chargées, refusées par le pilote, ou celles du système à
+        // leur place : rien ne s'en sert.
+        if model == LocalModel::NvidiaLibraries && !nvidia::ours_in_use() {
             return None;
         }
         let own = model.parts(&self.cfg);
@@ -963,6 +968,9 @@ impl VoxApp {
                 let (download, disk) = nvidia::sizes().unwrap_or_default();
                 let (download, disk) = (i18n::size(download), i18n::size(disk));
                 kit::modal_text(ui, &tr!("nvidia.sizes_and_next_launch"), true);
+                if nvidia::system_chosen() {
+                    kit::modal_text(ui, tr!("nvidia.instead_of_the_system"), true);
+                }
                 if let Some(old) = &old {
                     kit::modal_text(ui, &tr!("nvidia.the_old_one_goes"), true);
                 }
@@ -1051,12 +1059,19 @@ impl VoxApp {
             && matches!(model, LocalModel::Hibiki(_))
             && model.sizes().is_some_and(|(_, disk)| current < disk);
         // Après suppression, la copie d'un autre programme sert à sa place.
-        let foreign = match model {
-            LocalModel::D3Mini => local_server::foreign_gguf(),
+        let reuses = |path: PathBuf| {
+            let path = home_relative(&path);
+            tr!("local_models.another_programs_copy_will_be_used")
+        };
+        let next = match model {
+            LocalModel::D3Mini => local_server::foreign_gguf().map(reuses),
             LocalModel::LlamaCpp => match llama::foreign_server_now() {
-                llama::Foreign::Usable(p) => Some(p),
+                llama::Foreign::Usable(p) => Some(reuses(p)),
                 _ => None,
             },
+            LocalModel::NvidiaLibraries => {
+                nvidia::system_takes_over().then(|| tr!("nvidia.system_takes_over").to_owned())
+            }
             _ => None,
         };
         let title = match &old {
@@ -1083,16 +1098,13 @@ impl VoxApp {
             tr!("common.delete"),
             |ui| {
                 crate::kit::modal_text(ui, &tr!("local_models.will_be_freed_on_disk"), false);
-                let after = match (&foreign, &again) {
+                let after = match (&next, &again) {
                     _ if current_stays => tr!("local_models.the_current_version_stays").to_owned(),
                     _ if old.is_some() => String::new(),
                     _ if !present => {
                         tr!("local_models.the_next_download_will_start_over").to_owned()
                     }
-                    (Some(path), _) => {
-                        let path = home_relative(path);
-                        tr!("local_models.another_programs_copy_will_be_used")
-                    }
+                    (Some(next), _) => next.clone(),
                     (None, Some(size)) => tr!("local_models.to_use_it_again_you_will"),
                     (None, None) => String::new(),
                 };
@@ -1100,19 +1112,16 @@ impl VoxApp {
                     crate::kit::modal_text(ui, &after, true);
                 }
                 if let Some(pages) = &pages
-                    && foreign.is_none()
+                    && next.is_none()
                 {
                     crate::kit::modal_warning(ui, &tr!("local_models.in_use_by_they_wont_be"));
                 }
                 if let Some(also) = &also
-                    && foreign.is_none()
+                    && next.is_none()
                 {
                     crate::kit::modal_warning(ui, also);
                 }
-                if present
-                    && model == LocalModel::NvidiaLibraries
-                    && nvidia::libraries() == Libraries::InUse
-                {
+                if present && model == LocalModel::NvidiaLibraries && nvidia::ours_in_use() {
                     crate::kit::modal_text(ui, tr!("nvidia.freed_when_it_closes"), true);
                 }
                 if shared {

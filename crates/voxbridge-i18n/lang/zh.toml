@@ -956,6 +956,10 @@ read_the_licence = "阅读许可协议"
 accept_and_download = "接受并下载"
 freed_when_it_closes = "voxbridge 仍在使用：空间将在其关闭后释放。"
 the_old_one_goes = "磁盘上的 {old} 随后会被删除。"
+system_in_use = "正在使用系统自带的：{short}"
+ours_in_use = "正在使用 voxbridge 的；删除后将改用系统自带的。"
+system_takes_over = "voxbridge 将使用系统自带的。"
+instead_of_the_system = "voxbridge 将使用自己的，而不是系统自带的。删除后会恢复使用系统自带的。"
 
 [options]
 edit_google_gemini = "编辑 Google Gemini"

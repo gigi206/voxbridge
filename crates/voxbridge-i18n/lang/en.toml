@@ -954,6 +954,10 @@ read_the_licence = "Read the license"
 accept_and_download = "Accept and download"
 freed_when_it_closes = "voxbridge is still using them: the space will be freed when it closes."
 the_old_one_goes = "{old}, still on disk, will then be deleted."
+system_in_use = "The system's are in use: {short}"
+ours_in_use = "voxbridge's are in use; without them, the system's would take over."
+system_takes_over = "voxbridge will use the system's."
+instead_of_the_system = "voxbridge will use its own instead of the system's. To go back to the system's, delete voxbridge's."
 
 [options]
 edit_google_gemini = "Edit Google Gemini"

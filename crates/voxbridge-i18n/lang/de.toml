@@ -954,6 +954,10 @@ read_the_licence = "Lizenz lesen"
 accept_and_download = "Annehmen und herunterladen"
 freed_when_it_closes = "voxbridge nutzt sie noch: Der Speicherplatz wird frei, wenn es beendet wird."
 the_old_one_goes = "{old} liegt noch auf der Festplatte und wird danach gelöscht."
+system_in_use = "Die des Systems werden verwendet: {short}"
+ours_in_use = "Die von voxbridge werden verwendet; ohne sie kämen die des Systems zum Einsatz."
+system_takes_over = "voxbridge verwendet dann die des Systems."
+instead_of_the_system = "voxbridge verwendet dann seine eigenen statt der des Systems. Nach dem Löschen gelten wieder die des Systems."
 
 [options]
 edit_google_gemini = "Google Gemini bearbeiten"

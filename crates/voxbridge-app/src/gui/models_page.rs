@@ -22,7 +22,7 @@ use crate::i18n::tr;
 use crate::icons;
 use crate::kit::{self, Badge, Button};
 use crate::language_names::pocket_title;
-use crate::nvidia::{self, Libraries};
+use crate::nvidia::{self, Copies, Libraries};
 use crate::theme::{pal, regular, semibold};
 
 /// Ce que fait un modèle de cet ordinateur.
@@ -693,20 +693,17 @@ impl VoxApp {
     /// encore : ce qu'il y a à faire.
     fn nvidia_note(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         let warn = pal().warn;
-        match nvidia::libraries() {
-            Libraries::NextLaunch => {
-                ui.add_space(6.0);
-                kit::callout_with(ui, warn, tr!("nvidia.quit_and_reopen"), |ui| {
-                    if kit::button(ui, "", tr!("tray.quit"), Button::Quiet, true).clicked() {
-                        self.ask_to_quit(ctx);
-                    }
-                });
-            }
-            Libraries::Unusable => {
-                ui.add_space(6.0);
-                kit::callout(ui, warn, tr!("nvidia.driver_missing"));
-            }
-            Libraries::Apart | Libraries::InUse | Libraries::Missing => {}
+        let libraries = nvidia::libraries();
+        if libraries == Libraries::NextLaunch || nvidia::copies() == Copies::OursNext {
+            ui.add_space(6.0);
+            kit::callout_with(ui, warn, tr!("nvidia.quit_and_reopen"), |ui| {
+                if kit::button(ui, "", tr!("tray.quit"), Button::Quiet, true).clicked() {
+                    self.ask_to_quit(ctx);
+                }
+            });
+        } else if libraries == Libraries::Unusable {
+            ui.add_space(6.0);
+            kit::callout(ui, warn, tr!("nvidia.driver_missing"));
         }
     }
 
@@ -758,17 +755,7 @@ impl VoxApp {
         let p = pal();
         let small = |text: &str| RichText::new(text).font(regular(12.8)).color(p.sub);
         match (&view.foreign, &view.state) {
-            (Some((path, checked)), _) => {
-                let text = if *checked {
-                    tr!("models_page.another_programs_copy_reused")
-                } else {
-                    tr!("models_page.checking")
-                };
-                ui.label(small(text))
-                    .on_hover_text(super::local_models::home_relative(path));
-                self.delete_leftover_button(ui, model, view.removable());
-            }
-            (None, Fetch::Running { fraction, done }) => {
+            (_, Fetch::Running { fraction, done }) => {
                 if kit::button(ui, "", tr!("common.cancel"), Button::Small, true).clicked() {
                     self.cancel_local_download(model);
                 }
@@ -779,6 +766,22 @@ impl VoxApp {
                     ui.label(RichText::new(text).font(regular(12.0)).color(p.sub));
                     kit::progress_bar(ui, *fraction, 150.0);
                 });
+            }
+            // Celles du système servent : celles de voxbridge restent un choix.
+            _ if model == LocalModel::NvidiaLibraries && nvidia::system_chosen() => {
+                let size = model.sizes().map(|(download, _)| download);
+                self.get_button(ui, ctx, model, view, size, model.unusable());
+                self.delete_leftover_button(ui, model, view.removable());
+            }
+            (Some((path, checked)), _) => {
+                let text = if *checked {
+                    tr!("models_page.another_programs_copy_reused")
+                } else {
+                    tr!("models_page.checking")
+                };
+                ui.label(small(text))
+                    .on_hover_text(super::local_models::home_relative(path));
+                self.delete_leftover_button(ui, model, view.removable());
             }
             (None, Fetch::Present) => {
                 if view.outdated() {
@@ -847,8 +850,13 @@ impl VoxApp {
             None => tr!("models_page.download_2").to_owned(),
         };
         let enabled = size.is_some() && why.is_none();
+        let hint = if model == LocalModel::NvidiaLibraries && nvidia::system_chosen() {
+            tr!("nvidia.instead_of_the_system")
+        } else {
+            tr!("models_page.checked_on_arrival_free_space_is")
+        };
         let get = kit::button(ui, icons::DOWNLOAD_SIMPLE, &label, Button::Small, enabled)
-            .on_hover_text(tr!("models_page.checked_on_arrival_free_space_is"))
+            .on_hover_text(hint)
             .on_disabled_hover_text(why.unwrap_or_else(|| {
                 tr!("models_page.not_downloadable_in_this_version_of").to_owned()
             }));
@@ -963,9 +971,8 @@ fn line_text(ui: &mut Ui, model: LocalModel, view: &LineView, depth: u8, width: 
         if !about(model).is_empty() {
             line(ui, about(model), p.sub);
         }
-        if let Some((path, true)) = &view.foreign {
-            let short = super::local_models::short_path(path);
-            line(ui, &tr!("models_page.reused_file"), p.faint);
+        if let Some(origin) = origin(model, view.foreign.as_ref()) {
+            line(ui, &origin, p.faint);
         }
         if view.leftover > 0 {
             let size = crate::i18n::size(view.leftover);
@@ -978,6 +985,29 @@ fn line_text(ui: &mut Ui, model: LocalModel, view: &LineView, depth: u8, width: 
             line(ui, used, color);
         }
     });
+}
+
+/// D'où vient ce qui sert, quand ce n'est pas d'ici ou qu'il y a le choix.
+fn origin(model: LocalModel, foreign: Option<&(PathBuf, bool)>) -> Option<String> {
+    let nvidia = model == LocalModel::NvidiaLibraries;
+    match foreign {
+        Some((path, true)) => {
+            // Elles sont plusieurs : leur dossier.
+            let shown = path.parent().filter(|_| nvidia).unwrap_or(path);
+            let short = super::local_models::short_path(shown);
+            Some(if nvidia {
+                tr!("nvidia.system_in_use")
+            } else {
+                tr!("models_page.reused_file")
+            })
+        }
+        None if nvidia => match nvidia::copies() {
+            Copies::OursThenSystem => Some(tr!("nvidia.ours_in_use").to_owned()),
+            Copies::SystemNext => Some(tr!("nvidia.system_takes_over").to_owned()),
+            Copies::One | Copies::System | Copies::OursNext => None,
+        },
+        _ => None,
+    }
 }
 
 /// Sous le nom, à sa profondeur : l'erreur, sinon l'avis.

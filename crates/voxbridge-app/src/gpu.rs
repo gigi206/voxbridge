@@ -198,7 +198,7 @@ pub fn voices_compute(wanted: bool) -> Compute {
 }
 
 /// Une question posée à `nvidia-smi` en arrière-plan.
-struct Asked<T> {
+pub(crate) struct Asked<T> {
     read: Option<(Instant, Result<T, String>)>,
     reading: bool,
 }
@@ -212,11 +212,11 @@ impl<T> Default for Asked<T> {
     }
 }
 
-/// Réponse gardée dans `cell`, sans attendre : rien tant que `nvidia-smi` (1 à
-/// 2 s au premier appel) n'a pas répondu, la question venant du fil de la
-/// fenêtre. Lue une fois ; un échec, peut-être passager, est redemandé plus
+/// Réponse gardée dans `cell`, sans attendre : rien tant que le programme
+/// interrogé (`nvidia-smi` : 1 à 2 s au premier appel) n'a pas répondu, la
+/// question venant du fil de la fenêtre. Lue une fois ; un échec, peut-être passager, est redemandé plus
 /// tard, la dernière réponse servant en attendant.
-fn asked<T: Clone + Send + 'static>(
+pub(crate) fn asked<T: Clone + Send + 'static>(
     cell: &'static OnceLock<Mutex<Asked<T>>>,
     ask: fn() -> Result<T, String>,
 ) -> Option<Result<T, String>> {

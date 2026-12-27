@@ -3,17 +3,20 @@
 //! licence) : elles se téléchargent comme un modèle, depuis PyPI où NVIDIA les
 //! diffuse, et servent au lancement suivant. L'AppImage porte deux programmes
 //! côte à côte ; son lanceur (`packaging/AppRun`) prend celui avec CUDA s'il
-//! démarre, sinon l'autre.
+//! démarre, sinon l'autre. Sans elles, celles du système servent s'il en a.
 //!
 //! Aucune version ici : celles auxquelles le programme CUDA est lié sont
 //! relevées à la construction de l'AppImage (`scripts/liste_nvidia.py`), qui en
 //! porte la liste et la licence.
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::process::{Command, Stdio};
 use std::sync::atomic::AtomicBool;
+use std::sync::{Mutex, OnceLock};
 
 use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedZip, Place};
+
+use crate::gpu::{Asked, asked};
 
 use crate::i18n::tr;
 
@@ -240,6 +243,82 @@ fn loaded_elsewhere(maps: &str, own: &Path) -> Option<PathBuf> {
     (!path.starts_with(own)).then(|| path.to_owned())
 }
 
+/// Les deux copies possibles quand le programme en cours se sert de CUDA :
+/// celle de voxbridge, prise d'abord, et celle du système.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Copies {
+    /// Pas de choix : l'une des deux manque et ne se propose pas.
+    One,
+    /// Celle du système sert ; celle de voxbridge peut se télécharger.
+    System,
+    /// Celle du système sert encore ; celle de voxbridge, téléchargée depuis,
+    /// au prochain lancement.
+    OursNext,
+    /// Celle de voxbridge sert ; supprimée, celle du système la remplace.
+    OursThenSystem,
+    /// Celle de voxbridge vient d'être supprimée : celle du système au
+    /// prochain lancement.
+    SystemNext,
+}
+
+pub fn copies() -> Copies {
+    if libraries() != Libraries::InUse {
+        return Copies::One;
+    }
+    let system = foreign().is_some();
+    present(system, installed(), at_launch(), system_is_enough)
+}
+
+/// `system` : celle du système est chargée ; `ours` et `at_launch` : celle de
+/// voxbridge est sur le disque, et y était au lancement ; `spare` : celle du
+/// système suffirait.
+fn present(system: bool, ours: bool, at_launch: bool, spare: impl Fn() -> bool) -> Copies {
+    match (system, ours) {
+        (true, false) => Copies::System,
+        (true, true) if !at_launch => Copies::OursNext,
+        (false, true) if spare() => Copies::OursThenSystem,
+        (false, false) if spare() => Copies::SystemNext,
+        _ => Copies::One,
+    }
+}
+
+/// Celle du système sert, ou servira au prochain lancement, faute de celle de
+/// voxbridge.
+pub fn system_chosen() -> bool {
+    matches!(copies(), Copies::System | Copies::SystemNext)
+}
+
+/// Le programme en cours a chargé celle de voxbridge.
+pub fn ours_in_use() -> bool {
+    libraries() == Libraries::InUse && foreign().is_none()
+}
+
+/// Supprimer celle de voxbridge laisse celle du système servir.
+pub fn system_takes_over() -> bool {
+    foreign().is_some() || copies() == Copies::OursThenSystem
+}
+
+/// Celle du système suffirait au programme en cours ; faux tant que ce n'est
+/// pas su.
+fn system_is_enough() -> bool {
+    static ENOUGH: OnceLock<Mutex<Asked<bool>>> = OnceLock::new();
+    asked(&ENOUGH, starts_without_ours) == Some(Ok(true))
+}
+
+/// L'essai à blanc de `packaging/AppRun`, sans le dossier de voxbridge.
+fn starts_without_ours() -> Result<bool, String> {
+    let own = std::env::current_exe().map_err(|e| crate::i18n::io_reason(&e))?;
+    Command::new("/bin/sh")
+        .args(["-c", r#"exec 9<&-; exec "$0" --help"#])
+        .arg(own)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .map_err(|e| crate::i18n::io_reason(&e))
+}
+
 /// Ce qui empêche encore, de leur fait, de calculer sur la carte graphique.
 pub fn trouble() -> Option<&'static str> {
     match libraries() {
@@ -261,6 +340,23 @@ mod tests {
         assert_eq!(awaited(true, true), Libraries::Unusable);
         // Supprimées depuis le lancement.
         assert_eq!(awaited(true, false), Libraries::Missing);
+    }
+
+    /// Celle de voxbridge passe devant au lancement ; celle du système reste
+    /// le recours.
+    #[test]
+    fn ours_and_the_system_copy_take_over_from_each_other() {
+        let never = || panic!("rien à demander au système");
+        assert_eq!(present(true, false, false, never), Copies::System);
+        // Supprimée depuis le lancement, sans avoir servi.
+        assert_eq!(present(true, false, true, never), Copies::System);
+        assert_eq!(present(true, true, false, never), Copies::OursNext);
+        // Là au lancement et pas prise : une relance n'y changera rien.
+        assert_eq!(present(true, true, true, never), Copies::One);
+        assert_eq!(present(false, true, true, || true), Copies::OursThenSystem);
+        assert_eq!(present(false, true, true, || false), Copies::One);
+        assert_eq!(present(false, false, true, || true), Copies::SystemNext);
+        assert_eq!(present(false, false, true, || false), Copies::One);
     }
 
     #[test]
