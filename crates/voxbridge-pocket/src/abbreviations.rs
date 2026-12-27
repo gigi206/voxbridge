@@ -69,19 +69,30 @@ fn table(language: Language) -> Table {
                 (r"\b[tT]él\.", "téléphone"),
                 (r"\bCie\b", "Compagnie"),
                 // Sans point, après une virgule : « /etc/hosts » est un dossier.
-                (r"\b[eE]tc\.", "et cetera"),
-                (r"\b[eE]tc…", "et cetera…"),
-                (r"(,~)etc\b", "${1}et cetera"),
+                // Avec ses accents, la voix ne s'y trompe pas (écouté le
+                // 2026-12-27).
+                (r"\b[eE]tc\.", "et cétéra"),
+                (r"\b[eE]tc…", "et cétéra…"),
+                (r"(,~)etc\b", "${1}et cétéra"),
                 (r"(\d~)(?:min|mn)\.", "${1}min"),
                 (r"(\d~)pers\.", "${1}personnes"),
+                // Entre un jour et une année, ou devant une année seule.
                 (r"(\d~)janv\.", "${1}janvier"),
+                (r"\b[jJ]anv\.~((?:19|20)\d\d)\b", "janvier ${1}"),
                 (r"(\d~)f[ée]vr?\.", "${1}février"),
+                (r"\b[fF][ée]vr?\.~((?:19|20)\d\d)\b", "février ${1}"),
                 (r"(\d~)avr\.", "${1}avril"),
+                (r"\b[aA]vr\.~((?:19|20)\d\d)\b", "avril ${1}"),
                 (r"(\d~)juil\.", "${1}juillet"),
+                (r"\b[jJ]uil\.~((?:19|20)\d\d)\b", "juillet ${1}"),
                 (r"(\d~)sept\.", "${1}septembre"),
+                (r"\b[sS]ept\.~((?:19|20)\d\d)\b", "septembre ${1}"),
                 (r"(\d~)oct\.", "${1}octobre"),
+                (r"\b[oO]ct\.~((?:19|20)\d\d)\b", "octobre ${1}"),
                 (r"(\d~)nov\.", "${1}novembre"),
+                (r"\b[nN]ov\.~((?:19|20)\d\d)\b", "novembre ${1}"),
                 (r"(\d~)déc\.", "${1}décembre"),
+                (r"\b[dD]éc\.~((?:19|20)\d\d)\b", "décembre ${1}"),
             ],
             either: &[(r"\b[eE]nv\.", "environ")],
         },
@@ -392,8 +403,8 @@ fn another_word(language: Language, found: &str, before: &str, after: &str) -> b
     if glued.contains('@') || found.ends_with('.') && glued.starts_with(char::is_alphabetic) {
         return true;
     }
-    // « die U.S. 10-Jahre-Rendite » : la fin d'un sigle.
-    if before.ends_with('.') && found.starts_with(char::is_alphabetic) {
+    // « die U.S. 10-Jahre-Rendite » : la fin d'un sigle ; pas « plier...etc. ».
+    if before.ends_with('.') && !before.ends_with("..") && found.starts_with(char::is_alphabetic) {
         return true;
     }
     // « P. I. Tchaïkovski » : des initiales.

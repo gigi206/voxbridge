@@ -452,7 +452,7 @@ fn lasts(before: &str, n: u16, after: &str) -> bool {
         .then(|| previous.trim_end_matches(',').strip_suffix('s'))
         .flatten()
         .and_then(|n| n.parse::<u16>().ok());
-    let round = |n: u16| n % 10 == 0 && n >= 20;
+    let round = |n: u16| n.is_multiple_of(10) && n >= 20;
     let next = first_word(after);
     let alone = !after.starts_with(' ')
         || BEFORE_A_DURATION.contains(&next)
@@ -468,8 +468,8 @@ fn lasts(before: &str, n: u16, after: &str) -> bool {
         10 | 100 if next == "of" => false,
         0 | 1 | 20..100 if n < 2 || round(n) => proven && n > 0,
         _ if n < 10 => !century,
-        _ if n % 100 == 0 => !century && twin.is_none_or(|n| n % 100 != 0),
-        _ => n < 100 || n % 10 == 0,
+        _ if n.is_multiple_of(100) => !century && twin.is_none_or(|n| !n.is_multiple_of(100)),
+        _ => n < 100 || n.is_multiple_of(10),
     }
 }
 

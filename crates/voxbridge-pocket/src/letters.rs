@@ -461,14 +461,29 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             format!("{}{}{power}", &c[1], &c[2])
         }),
         rule(r"(\d~)EUR\b", |c| format!("{}€", &c[1])),
-        // « 15 mn » ; « 5 mn € », « 5 mn d'euros » : des millions.
-        rule(r"(\d~)mn\b(?:(~€)|( d['’]euros\b))?", |c| {
-            match (c.get(2), c.get(3)) {
-                (Some(_), _) => c[0].into(),
-                (_, Some(euros)) => format!("{}millions{}", &c[1], euros.as_str()),
-                _ => format!("{}min", &c[1]),
-            }
+        // « 5 mn € », « 5 M. d'euros » : des millions ; « 15 mn » : des minutes.
+        rule(r"(\d~)(?:[mM]n\b|M\.)(~€|[^\S\r\n]d['’]euros\b)", |c| {
+            format!("{}millions{}", &c[1], &c[2])
         }),
+        rule(r"(\d~)mn\b", |c| format!("{}min", &c[1])),
+        // « 2 c. à soupe », « 1/2 c. à c. », « 3 càs ».
+        rule(
+            r"(/)?<N>~(?:c\.?~à~(soupe|café|thé|[sc]\b\.?)|cà([sc])\b)",
+            |c| {
+                let slash = c.get(1).map_or("", |m| m.as_str());
+                let what = match c.get(3).or(c.get(4)).map_or("", |m| m.as_str()) {
+                    "s" | "s." => "soupe",
+                    "c" | "c." => "café",
+                    written => written,
+                };
+                let plural = if slash.is_empty() && !is_one(&c[2]) {
+                    "s"
+                } else {
+                    ""
+                };
+                format!("{slash}{} cuillère{plural} à {what}", &c[2])
+            },
+        ),
         // Un prix, son nom écrit : « 12,50 euros » se lit comme « 12,50 € ».
         rule(
             r"(\d,\d\d~)(euro|dollar)s?\b(~(?:am[ée]ricain|australien|canadien|néo-zélandais)s?\b)?",
@@ -534,8 +549,15 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         ),
         // « jeudi 12/11 », « 03/2027 » ; « n° 03/2027 » est un numéro.
         rule(
-            r"\b((?:[lL]un|[mM]ar|[mM]ercre|[jJ]eu|[vV]endre|[sS]ame)di|[dD]imanche)[ \u{a0}](\d{1,2})/(\d{1,2})\b",
-            |c| day(&c[2], &c[3]).map_or_else(|| c[0].into(), |day| format!("{} {day}", &c[1])),
+            r"\b((?:[lL]un|[mM]ar|[mM]ercre|[jJ]eu|[vV]endre|[sS]ame)di|[dD]imanche)[ \u{a0}](\d{1,2})/(\d{1,2})\b(~(?:(?:de )?finales?|journée|tarif|d['’]heure|heures?|h|des)\b)?",
+            |c| {
+                // « Samedi 1/4 de finale », « fermé lundi 1/2 journée ».
+                let part = c.get(4).and_then(|_| rules::fraction(&c[2], &c[3]));
+                match day(&c[2], &c[3]).filter(|_| part.is_none()) {
+                    Some(day) => format!("{} {day}{}", &c[1], c.get(4).map_or("", |m| m.as_str())),
+                    None => c[0].into(),
+                }
+            },
         ),
         rule(
             r"([nN][°º]~|/)?\b(0[1-9]|1[0-2])/((?:19|20)\d\d)\b",
@@ -655,8 +677,18 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             // « d'1/3 » : rien entre les deux.
             None => format!("{}{}", &c[2], part_in_words(&c[3], false)),
         }),
-        // « un 1/2 litre ».
+        // « un 1/2 litre », « 1/2 journée ».
         rule(r"\b([uU]ne?)  ?une? demi\b", |c| format!("{} demi", &c[1])),
+        rule(
+            r"\b([uU]ne?) demi ((?:heure|journée|finale|tasse|cuillère|cuillerée|douzaine|bouteille|dose|page|part|pomme|gousse|baguette|livre)\b)",
+            |c| {
+                format!(
+                    "{} demi-{}",
+                    if c[1].starts_with('U') { "Une" } else { "une" },
+                    &c[2]
+                )
+            },
+        ),
         // Milliers : « 1 248 ».
         rule(r"\b[1-9]\d{0,2}(?:[ \u{a0}\u{202f}]\d{3})+\b", |c| {
             c[0].chars().filter(char::is_ascii_digit).collect()
@@ -973,13 +1005,16 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         }),
         rule(r"(\d)~/~(\d)", |c| format!("{} sur {}", &c[1], &c[2])),
         rule(r"~\+~", |_| " plus ".into()), rule(r"~=~", |_| " égale ".into()), rule(r"~&~", |_| " et ".into()),
-        // « 81 tables » : féminin des noms les plus courants.
-        // Pas celui d'une décimale (« 2,1 fois »).
-        rule(r"\b(\d+,)?(\d*1)~(années?|fois|pages?|personnes?|places?|semaines?|voix|femmes?|filles?|chaises?|tables?|lignes?|photos?|questions?|réponses?|chambres?|voitures?|villes?|langues?|phrases?|cuillères?|cuillerées?|pincées?|gousses?|gouttes?|tranches?|tasses?|boîtes?|bouteilles?|feuilles?|parts?|nuits?|étoiles?)\b",
+        // « 81 tables » : féminin des noms les plus courants. Pas celui d'une
+        // décimale (« 2,1 fois ») ; au singulier, « 21 place Bellecour » est une
+        // adresse.
+        rule(r"\b(\d+,)?(\d*1)~(années?|fois|pages?|personnes?|places?|semaines?|voix|femmes?|filles?|chaises?|tables?|lignes?|photos?|questions?|réponses?|chambres?|voitures?|villes?|langues?|phrases?|cuillères?|cuillerées?|pincées?|gousses?|gouttes?|tranches?|tasses?|boîtes?|bouteilles?|feuilles?|parts|nuits?|étoiles?)\b",
             |c| match c.get(1) {
-                Some(_) => c[0].into(),
-                None => format!("{} {}", gender(&c[2], true), &c[3]),
+                None if &c[2] == "1" || c[3].ends_with(['s', 'x']) => format!("{} {}", gender(&c[2], true), &c[3]),
+                _ => c[0].into(),
             }),
+        // « 1 part de tarte » ; « le bus 1 part » est un verbe.
+        rule(r"(^|[,;:(]~|\b(?:en|pour|de|avec) )1 part\b", |c| format!("{}une part", &c[1])),
         // Ce qui reste : nombres, même collés à des lettres (« MP3 », « GPT-5 »).
         rule(r"(\p{L}-?)?(\d+(?:,\d+)?)(\p{L})?", |c| {
             let before = c.get(1).map_or(String::new(), |m| format!("{} ", m.as_str().trim_end_matches('-')));

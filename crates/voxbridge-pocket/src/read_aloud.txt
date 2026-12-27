@@ -247,13 +247,13 @@ it|Il 1/3 dalle 10 alle 18. → Il primo marzo dalle dieci alle diciotto.
 es|Son 2 1/2 kg y 1/4 kg. → Son dos y medio kilos y un cuarto de kilo.
 pt|Dia 1/2 de 2024, em 1/2 hora, em 3/12. → Dia primeiro de fevereiro de dois mil e vinte e quatro, em meia hora, em três de dezembro.
 pt|1/3 l, 2 1/2 km, 14h30 e 2 h 30 minutos. → Um terço de litro, dois e meio quilômetros, catorze e trinta e duas horas trinta minutos.
-fr|2 1/2 kg, 1 1/2 h, 3/4 h, 1/2 h, 1/4 l, 2 1/4 t, 1/2 t, 1/2 l'eau. → Deux kilos et demi, une heure et demie, trois quarts d'heure, une demi heure, un quart de litre, deux tonnes et quart, une demi tonne, un demi l'eau.
+fr|2 1/2 kg, 1 1/2 h, 3/4 h, 1/2 h, 1/4 l, 2 1/4 t, 1/2 t, 1/2 l'eau. → Deux kilos et demi, une heure et demie, trois quarts d'heure, une demi-heure, un quart de litre, deux tonnes et quart, une demi tonne, un demi l'eau.
 fr|Un 1/2 verre, 2½ tasses, 3 1/2 heures, 3/4 d'heure. → Un demi verre, deux et demi tasses, trois heures et demie, trois quarts d'heure.
 es|1/2 hora, 2 1/2 horas, 1/2 h, 1/2 kg. → Media hora, dos y media horas, media hora, medio kilo.
 it|1/2 ora, 1/2 h, 3/4 d'ora. → Mezza ora, mezza ora, tre quarti d'ora.
 de|1/2 Stunde, 2 1/2 Stunden, 1/2 Liter. → Eine halbe Stunde, zwei einhalb Stunden, ein halb Liter.
 de|Weihnachten 24.12. bis 26.12. zu. → Weihnachten vierundzwanzigsten Dezember bis sechsundzwanzigsten Dezember zu.
-fr|Ajoutez un 1/2 litre, une 1/2 heure, un 1/2 kg, un ½ citron. → Ajoutez un demi litre, une demi heure, un demi kilo, un demi citron.
+fr|Ajoutez un 1/2 litre, une 1/2 heure, un 1/2 kg, un ½ citron. → Ajoutez un demi litre, une demi-heure, un demi kilo, un demi citron.
 en|On 2/3 office hours start, on 3/4 inches, on 1/3 miles. → On two three office hours start, on three quarters inches, on one third miles.
 fr|Il en reste 12.C'est peu, voir 12.C. → Il en reste douze. C'est peu, voir douze C.
 de|Es dauert 2 h 30 Minuten. → Es dauert zwei Stunden dreißig Minuten.
@@ -534,8 +534,8 @@ en|Sales rose 12% – 3 times the average, then 20% – 30%, from 9 a.m. – 5 p
 en|Rated 4.5/5 stars, open 24/7. → Rated four point five out of five stars, open twenty-four seven.
 fr|M. le maire est là, M. et Mme Dupont, M. DUPONT, M. d'Ormesson, J. M. Keynes. → Monsieur le maire est là, Monsieur et Madame Dupont, Monsieur Dupont, Monsieur d'Ormesson, J. emme Keynes.
 fr|Cher M. DUPONT, selon M. MARTIN, 5 mn d'euros en 15 mn. → Cher Monsieur Dupont, selon Monsieur Martin, cinq millions d'euros en quinze minutes.
-fr|Karim M. est jugé, Julien M. a fui, pour 5 M. d'euros. M. du Pont arrive avec M. et Mlle Roy. → Karim emme est jugé, Julien emme a fui, pour cinq M. d'euros. Monsieur du Pont arrive avec Monsieur et Mademoiselle Roy.
-fr|Du pain, du lait, etc., puis du beurre (sel, poivre, etc.) frais. Du sel, etc. Puis il part, etc. → Du pain, du lait, et cetera, puis du beurre, sel, poivre, et cetera, frais. Du sel, et cetera. Puis il part, et cetera.
+fr|Karim M. est jugé, Julien M. a fui, pour 5 M. d'euros. M. du Pont arrive avec M. et Mlle Roy. → Karim emme est jugé, Julien emme a fui, pour cinq millions d'euros. Monsieur du Pont arrive avec Monsieur et Mademoiselle Roy.
+fr|Du pain, du lait, etc., puis du beurre (sel, poivre, etc.) frais. Du sel, etc. Puis il part, etc. → Du pain, du lait, et cétéra, puis du beurre, sel, poivre, et cétéra, frais. Du sel, et cétéra. Puis il part, et cétéra.
 fr|Réunion jeudi 12/11 à 14h, lundi 3/4, samedi 1/2, jusqu'au 03/2027. → Réunion jeudi douze novembre à quatorze heures, lundi trois avril, samedi premier février, jusqu'au mars deux mille vingt-sept.
 fr|Ouvert 5/7 du lundi au vendredi, noté 12/20, dossier n° 03/2027. → Ouvert cinq sur sept du lundi au vendredi, noté douze sur vingt, dossier numéro zéro trois sur deux mille vingt-sept.
 fr|Le 0 800 123 456 ou le 0800 123 456, 1 000 000 de fois. → Le zéro huit cents, cent vingt-trois, quatre cent cinquante-six ou le zéro huit cents, cent vingt-trois, quatre cent cinquante-six, un million de fois.
@@ -543,8 +543,8 @@ fr|La 1ʳᵉ fois, au 2ᵉ étage, au XXIᵉ siècle, nᵒ 5, x² et 10⁶. → 
 fr|Ajoutez ⅛ de litre et 2⅜ tasses. → Ajoutez un huitième de litre et deux et trois huitièmes tasses.
 en|Add ⅛ teaspoon and 2⅜ cups. → Add one eighth teaspoon and two and three eighths cups.
 de|Etwa ⅛ Liter um 14:30:15. → Etwa ein Achtel Liter um vierzehn Uhr dreißig fünfzehn.
-fr|Il lit tout (sel, poivre, etc.) La suite est prête. → Il lit tout, sel, poivre, et cetera. La suite est prête.
-fr|Du pain, etc… Le fichier /etc/hosts, l'IP, etc, et 1:02:05. → Du pain, et cetera. Le fichier etc hosts, l'IP, et cetera, et une heure deux minutes cinq secondes.
+fr|Il lit tout (sel, poivre, etc.) La suite est prête. → Il lit tout, sel, poivre, et cétéra. La suite est prête.
+fr|Du pain, etc… Le fichier /etc/hosts, l'IP, etc, et 1:02:05. → Du pain, et cétéra. Le fichier etc hosts, l'IP, et cétéra, et une heure deux minutes cinq secondes.
 fr|En 2:45:30, à 14:30:00 puis à 14:30. → En deux heures quarante-cinq minutes trente secondes, à quatorze heures trente puis à quatorze heures trente.
 fr|Par rapport à N-1, à J-7, GPT-5. → Par rapport à N moins un, à J moins sept, gé-pé-té cinq.
 fr|Cuire 15 mn. Laisser 1h30 mn, puis 5 mn. de repos. → Cuire quinze minutes. Laisser une heure trente, puis cinq minutes de repos.
@@ -585,3 +585,12 @@ en|Tesla Model 3s are everywhere. They sold two iPhone 15s. → Tesla Model thre
 en|In the 800s and 900s, Vikings raided. Highs in the low 100s on Friday. → In the eight hundreds and nine hundreds, Vikings raided. Highs in the low one hundreds on Friday.
 en|The timeout is 30s. Wait 5min 20s, then 90s timeout, over the last 40s. → The timeout is thirty seconds. Wait five minutes twenty seconds, then ninety seconds timeout, over the last forty seconds.
 en|Toys for 90s kids, in the 80s and 90s; 2s, 10s and 40s. → Toys for nineties kids, in the eighties and nineties, two seconds, ten seconds and forty seconds.
+fr|Le bus 21 part à 8 heures, le groupe 1 part en premier. → Le bus vingt et un part à huit heures, le groupe un part en premier.
+fr|1 part de sucre, 21 parts, 1 place, au 21 place Bellecour. → Une part de sucre, vingt et une parts, une place, au vingt et un place Bellecour.
+fr|Couper en 1 part ou en 2 parts. → Couper en une part ou en deux parts.
+fr|Samedi 1/4 de finale à Lyon. Fermé lundi 1/2 journée. → Samedi un quart de finale à Lyon. Fermé lundi une demi-journée.
+fr|Lundi 3/4 et samedi 1/2 à midi. → Lundi trois avril et samedi premier février à midi.
+fr|Il faut ranger, laver, plier...etc. C'est long. → Il faut ranger, laver, plier... et cétéra. C'est long.
+fr|Il atteint 12 mn € en 15 mn. → Il atteint douze millions d'euros en quinze minutes.
+fr|Depuis sept. 2024, le 12 sept. 2023, en févr. 2022. → Depuis septembre deux mille vingt-quatre, le douze septembre deux mille vingt-trois, en février deux mille vingt-deux.
+fr|Ajoutez 2 c. à soupe d'huile et 1 c. à café de sel, 3 c. à s. de miel. → Ajoutez deux cuillères à soupe d'huile et une cuillère à café de sel, trois cuillères à soupe de miel.
