@@ -32,8 +32,9 @@ fn a_damaged_voice_print_model_is_refused() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// Listes de symboles et données d'espeak-ng : leur contenu est vérifié avant
-/// que sherpa-onnx, qui quitterait le programme, ne les lise.
+/// Un Nemotron et une voix aux listes de symboles abîmées : refusés avant que
+/// sherpa-onnx, qui quitterait le programme, ne les lise. Que chaque petit
+/// fichier ait son empreinte, les essais de `piper.rs` et d'`asr.rs` le voient.
 #[test]
 fn damaged_text_files_are_refused() {
     let dir = garbage(

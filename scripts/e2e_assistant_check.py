@@ -187,6 +187,8 @@ def main():
             print("  fiches hors grille (à relire) :")
             for c in extra:
                 print(f"    - réplique {c['replique']} ({c['voie']}) : [{c['type']}] {c['texte']}")
+    else:
+        print("\nfiches du mode auto : aucune")
     failed_cards = [e for e in events if e["evt"] == "echec_fiches"]
     if failed_cards or failures:
         print(f"\néchecs : {len(failed_cards)} demandes de fiches, {len(failures)} réponses")

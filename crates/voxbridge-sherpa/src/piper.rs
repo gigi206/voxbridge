@@ -301,6 +301,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Une empreinte oubliée laisserait lire à espeak-ng un fichier abîmé.
+    #[test]
+    fn every_small_file_of_the_voice_is_checked() {
+        let dir = std::env::temp_dir().join(format!("voxbridge-petits-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("lang/roa")).unwrap();
+        for file in &VOICE.check[1..] {
+            std::fs::write(dir.join(file.0), "abîmé").unwrap();
+            let intact = voxbridge_fetch::is_intact(&dir, std::slice::from_ref(file));
+            assert!(!intact, "{}", file.0);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn conversion_matches_the_expected_size() {
         assert!(METADATA.iter().all(|(k, v)| k.len() + v.len() + 4 < 128));

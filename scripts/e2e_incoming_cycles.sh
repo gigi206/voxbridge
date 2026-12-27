@@ -26,6 +26,9 @@ import json, subprocess, sys
 sinks = {s[\"index\"]: s[\"name\"] for s in json.loads(subprocess.check_output([\"pactl\", \"-f\", \"json\", \"list\", \"sinks\"], stderr=subprocess.DEVNULL))}
 print(\" \".join(sinks.get(i[\"sink\"], str(i[\"sink\"])) for i in json.load(sys.stdin) if i[\"properties\"].get(\"application.name\") == \"voxtest-en\") or \"appli absente\")"'
 BEFORE=$(defaults)
+# L'état (redirections à réparer) à part : la fenêtre ouverte garde le sien.
+TMP=$(mktemp -d)
+export XDG_STATE_HOME=$TMP/state
 MODULES=()
 APP_PID=""
 VB_PID=""
@@ -35,6 +38,7 @@ cleanup() {
     [[ -n $APP_PID ]] && kill "$APP_PID" 2>/dev/null || true
     sleep 0.3
     for m in "${MODULES[@]}"; do pactl unload-module "$m" 2>/dev/null || true; done
+    rm -rf "$TMP"
     sleep 0.5
     echo "métadonnées target.* restantes : $(pw-metadata -n default 2>/dev/null | grep -cE "target\.(object|node)" || true)"
     local after
@@ -54,8 +58,10 @@ echo "appli avant : $(sh -c "$APP_SINK")"
 VOXBRIDGE_CYCLE_CHECK="$APP_SINK" "${VB_BIN:-./target/release/voxbridge}" incoming --app voxtest-en --mode "$MODE" \
     --output voxtest_listen --cycles "$CYCLES" --duration 3 >"$LOG" 2>&1 &
 VB_PID=$!
-wait "$VB_PID" || true
+CODE=0
+wait "$VB_PID" || CODE=$?
 VB_PID=""
-grep -E "avant|cycle|rror" "$LOG"
+grep -E "avant|cycle|rror" "$LOG" || true
 echo "appli après : $(sh -c "$APP_SINK")"
 echo "journal : $LOG"
+exit "$CODE"

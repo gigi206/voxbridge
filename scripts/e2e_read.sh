@@ -44,9 +44,11 @@ START=$(date +%s.%N)
     tee "$LOG"
 END=$(date +%s.%N)
 sleep 0.5
+RESTE=0
 # Sans tube : sous pipefail, pw-cli coupé par grep ferait passer le flux resté.
 if grep -q voxbridge_speech < <(pw-cli ls Node 2>/dev/null); then
     echo "ERREUR : le flux voxbridge_speech est resté"
+    RESTE=1
 fi
 kill -INT "$REC_PID"
 wait "$REC_PID" 2>/dev/null || true
@@ -59,9 +61,11 @@ n, sr = w.getnframes(), w.getframerate()
 d = struct.unpack("<%dh" % n, w.readframes(n))
 win = sr // 10
 loud = [i for i in range(0, n - win, win) if math.sqrt(sum(x * x for x in d[i:i + win]) / win) > 300]
-voice = len(loud) / 10
-first = loud[0] / sr if loud else float("nan")
+if not loud:
+    sys.exit(f"ÉCHEC : aucun son dans {path}")
+voice, first = len(loud) / 10, loud[0] / sr
 print(f"enregistré {n / sr:.1f} s ; voix ≈ {voice:.1f} s ; premier son à {first:.2f} s de l'enregistrement ; "
       f"commande {end - start:.1f} s")
 EOF
 echo "enregistrement : $REC | journal : $LOG"
+exit "$RESTE"

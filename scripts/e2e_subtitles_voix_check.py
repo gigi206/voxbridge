@@ -34,8 +34,7 @@ def main():
             debut, fin, voix, _type = line.rstrip("\n").split("\t")
             truth.append((float(debut), float(fin), voix))
     if not segs:
-        print("ÉCHEC : aucun segment")
-        return
+        sys.exit("ÉCHEC : aucun segment")
 
     def covered(shift):
         return sum(overlap(a - shift, b - shift, c, d) for a, b, _, _ in segs for c, d, _ in truth)

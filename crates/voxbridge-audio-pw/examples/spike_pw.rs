@@ -8,6 +8,7 @@
 //! Exemple : `mise run spike-audio -- capture --app voxtest-A --method links --out samples/out/a.wav`
 
 use std::cell::RefCell;
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
@@ -355,14 +356,19 @@ struct PortInfo {
     channel: String,
 }
 
+type Target = (Option<String>, String);
+
 #[derive(Default)]
 struct Graph {
     app_nodes: BTreeMap<u32, NodeInfo>,
     ports: BTreeMap<u32, PortInfo>,
     our_node: Option<u32>,
     sink_serial: Option<String>,
-    metadata: Option<pw::metadata::Metadata>,
-    redirected: BTreeSet<u32>,
+    metadata: Option<(pw::metadata::Metadata, pw::metadata::MetadataListener)>,
+    /// Sortie choisie pour un flux (`target.object` : type, valeur).
+    targets: BTreeMap<u32, Target>,
+    /// Flux redirigés, et leur sortie d'avant.
+    redirected: BTreeMap<u32, Option<Target>>,
     links: Vec<pw::link::Link>,
     linked: BTreeSet<(u32, u32)>,
 }
@@ -416,27 +422,61 @@ impl Graph {
         }
     }
 
-    /// M1 : pointe chaque flux de l'appli vers le null sink (par son serial).
+    /// M1 : pointe chaque flux de l'appli vers le null sink (par son serial),
+    /// une fois notre capture prête : les sorties d'avant sont alors connues.
     fn redirect_all(&mut self) {
-        let (Some(metadata), Some(serial)) = (&self.metadata, &self.sink_serial) else {
+        let (Some(_), Some((metadata, _)), Some(serial)) =
+            (self.our_node, &self.metadata, &self.sink_serial)
+        else {
             return;
         };
         for id in self.app_nodes.keys() {
-            if self.redirected.insert(*id) {
+            if let Entry::Vacant(slot) = self.redirected.entry(*id) {
+                slot.insert(self.targets.get(id).cloned());
                 metadata.set_property(*id, "target.object", Some("Spa:Id"), Some(serial));
                 println!("flux {id} redirigé vers {REDIRECT_SINK} (serial {serial})");
             }
         }
     }
 
-    fn restore_all(&mut self) {
-        if let Some(metadata) = &self.metadata {
-            for id in std::mem::take(&mut self.redirected) {
-                metadata.set_property(id, "target.object", None, None);
+    /// Rend à chaque flux sa sortie d'avant ; combien étaient redirigés.
+    fn restore_all(&mut self) -> usize {
+        let redirected = std::mem::take(&mut self.redirected);
+        if let Some((metadata, _)) = &self.metadata {
+            for (id, before) in &redirected {
+                let (kind, value) = before.as_ref().map_or((None, None), |(kind, value)| {
+                    (kind.as_deref(), Some(value.as_str()))
+                });
+                metadata.set_property(*id, "target.object", kind, value);
                 println!("flux {id} : redirection retirée");
             }
         }
+        redirected.len()
     }
+}
+
+/// Suit les sorties choisies pour les flux.
+fn watch_targets(
+    graph: Rc<RefCell<Graph>>,
+    metadata: &pw::metadata::Metadata,
+) -> pw::metadata::MetadataListener {
+    metadata
+        .add_listener_local()
+        .property(move |subject, key, kind, value| {
+            let mut graph = graph.borrow_mut();
+            match (key, value) {
+                (Some("target.object"), Some(value)) => {
+                    let target = (kind.map(str::to_owned), value.to_owned());
+                    graph.targets.insert(subject, target);
+                }
+                (Some("target.object") | None, _) => {
+                    graph.targets.remove(&subject);
+                }
+                _ => {}
+            }
+            0
+        })
+        .register()
 }
 
 struct CaptureData {
@@ -507,7 +547,10 @@ fn capture(app: &str, method: Method, secs: u64, rate: u32, out: &Path) -> Resul
                 }
                 ObjectType::Metadata if props.get("metadata.name") == Some("default") => {
                     match reg.bind::<pw::metadata::Metadata, _>(global) {
-                        Ok(m) => graph.metadata = Some(m),
+                        Ok(m) => {
+                            let listener = watch_targets(g.clone(), &m);
+                            graph.metadata = Some((m, listener));
+                        }
                         Err(e) => println!("métadonnées « default » inaccessibles : {e}"),
                     }
                 }
@@ -646,7 +689,7 @@ fn capture(app: &str, method: Method, secs: u64, rate: u32, out: &Path) -> Resul
     println!("capture de « {app} » ({method:?}) pendant {secs} s à {rate} Hz…");
     run_for(&pw, secs);
     let elapsed = first_sample.get().map(|t| t.elapsed());
-    graph.borrow_mut().restore_all();
+    let redirected = graph.borrow_mut().restore_all();
     roundtrip(&pw)?;
 
     let samples = samples.borrow();
@@ -666,9 +709,8 @@ fn capture(app: &str, method: Method, secs: u64, rate: u32, out: &Path) -> Resul
         );
     }
     println!(
-        "liens créés : {} | flux redirigés : {}",
-        graph.borrow().links.len(),
-        graph.borrow().redirected.len()
+        "liens créés : {} | flux redirigés : {redirected}",
+        graph.borrow().links.len()
     );
     write_wav(out, &samples, rate)?;
     println!("capture écrite dans {}", out.display());

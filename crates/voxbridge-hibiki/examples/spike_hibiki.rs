@@ -32,7 +32,7 @@ struct Args {
     /// WAV mono 24 kHz en français.
     #[arg(long)]
     input: PathBuf,
-    /// Dossier des poids (défaut : ceux de l'application, version légère).
+    /// Dossier des poids (défaut : ceux de l'application, version q8).
     #[arg(long)]
     model_dir: Option<PathBuf>,
     #[arg(long, value_enum, default_value_t = DeviceArg::Cpu)]

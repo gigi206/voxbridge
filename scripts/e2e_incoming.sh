@@ -31,6 +31,9 @@ for i in json.load(sys.stdin):
         print(sinks.get(i["sink"], i["sink"]))'
 }
 BEFORE=$(defaults)
+# L'état (redirections à réparer) à part : la fenêtre ouverte garde le sien.
+TMP=$(mktemp -d)
+export XDG_STATE_HOME=$TMP/state
 MODULES=()
 VB_PID=""
 REC_PID=""
@@ -42,6 +45,7 @@ cleanup() {
     echo "appli après arrêt de voxbridge : $(app_sink)"
     [[ -n $APP_PID ]] && kill "$APP_PID" 2>/dev/null || true
     for m in "${MODULES[@]}"; do pactl unload-module "$m" 2>/dev/null || true; done
+    rm -rf "$TMP"
     sleep 0.5
     local stale
     stale=$(pw-metadata -n default 2>/dev/null | grep -cE "target\.(object|node)" || true)

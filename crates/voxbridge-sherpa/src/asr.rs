@@ -791,6 +791,17 @@ impl Vad {
 mod tests {
     use super::*;
 
+    /// Sans son empreinte, une liste de symboles abîmée quitterait le programme.
+    #[test]
+    fn the_symbols_of_nemotron_are_checked() {
+        let dir = std::env::temp_dir().join(format!("voxbridge-symboles-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("tokens.txt"), "abîmé").unwrap();
+        let tokens = NEMOTRON.check.iter().find(|f| f.0 == "tokens.txt").unwrap();
+        assert!(!voxbridge_fetch::is_intact(&dir, &[*tokens]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn words_start_where_a_space_precedes_them() {
         let tokens = [" ", " On", " ", "n", "'", "a", " ja", "mais", ","].map(str::to_owned);

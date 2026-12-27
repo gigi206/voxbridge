@@ -116,6 +116,6 @@ if segs:
     lags = [arr - fin for _, fin, arr, _ in segs]
     print(f"texte après la fin du segment : médiane {statistics.median(lags):.2f} s, max {max(lags):.2f} s")
 else:
-    print("ÉCHEC : aucun segment")
+    sys.exit("ÉCHEC : aucun segment")
 EOF
 echo "journal : $LOG | sous-titres : $OUT/sous-titres.txt"

@@ -266,7 +266,7 @@ pub fn run_cycles(
     println!("avant : {} nœuds, {} liens", before.0, before.1);
     let kept = usize::from(side == Side::Outgoing);
     let expected = (before.0 + kept, before.1);
-    let mut stable = 0;
+    let (mut stable, mut changed) = (0, 0);
     for i in 1..=n {
         if stop.load(Ordering::Relaxed) {
             break;
@@ -324,6 +324,7 @@ pub fn run_cycles(
             .unwrap_or_default();
         let clean = after == expected && targets == 0 && !state;
         stable += u32::from(clean);
+        changed += u32::from(!clean);
         println!(
             "cycle {i:>2} : prêt en {:.1} s, {during} nœuds en marche, arrêt en {:.2} s → {} nœuds, \
              {} liens, {targets} redirection(s), état {}{check}{}",
@@ -340,6 +341,9 @@ pub fn run_cycles(
         );
     }
     println!("{stable}/{n} cycles revenus à l'état de départ");
+    if changed > 0 {
+        bail!("{changed} cycle(s) sans retour à l'état de départ");
+    }
     Ok(())
 }
 

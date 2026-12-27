@@ -27,13 +27,16 @@ for i in json.load(sys.stdin):
         print(sinks.get(i["sink"], i["sink"]))'
 }
 stale_targets() { pw-metadata -n default 2>/dev/null | grep -cE "target\.(object|node)" || true; }
-state_file() { ls "${XDG_STATE_HOME:-$HOME/.local/state}/voxbridge/redirect.state" 2>/dev/null || echo "absent"; }
+state_file() { ls "$XDG_STATE_HOME/voxbridge/redirect.state" 2>/dev/null || echo "absent"; }
 wait_ready() {
     for _ in $(seq 60); do grep -q "état : Ready" "$1" && return 0; sleep 0.5; done
     echo "voxbridge pas prêt"; cat "$1"; return 1
 }
 
 BEFORE="$(pactl get-default-sink) | $(pactl get-default-source)"
+# L'état (redirections à réparer) à part : la fenêtre ouverte garde le sien.
+TMP=$(mktemp -d)
+export XDG_STATE_HOME=$TMP/state
 MODULES=()
 APP_PID=""
 VB=""
@@ -44,6 +47,7 @@ cleanup() {
     for m in "${MODULES[@]}"; do pactl unload-module "$m" 2>/dev/null || true; done
     sleep 0.5
     echo "fin : métadonnées target.* = $(stale_targets), fichier d'état = $(state_file)"
+    rm -rf "$TMP"
     local after="$(pactl get-default-sink) | $(pactl get-default-source)"
     [[ $after == "$BEFORE" ]] && echo "défauts inchangés : $after" || echo "ATTENTION : défauts modifiés [$BEFORE] → [$after]"
 }

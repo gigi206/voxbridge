@@ -78,6 +78,8 @@ fn model_default() -> &'static str {
 #[derive(Debug, Default)]
 struct Report {
     setup_ok: bool,
+    /// Tout le son est parti avant la fermeture.
+    all_sent: bool,
     close: Option<String>,
     first_audio_after_start: Option<Duration>,
     /// Arrivée du dernier bloc traduit contenant de la voix − envoi du dernier bloc source contenant de la voix.
@@ -127,12 +129,18 @@ async fn main() -> Result<()> {
             (id, r.map_err(|e| session::redact(&format!("{e:#}"), &key)))
         }));
     }
+    let mut cut = 0;
     for task in tasks {
         let (id, result) = task.await?;
+        cut += usize::from(!result.as_ref().is_ok_and(|report| report.all_sent));
         match result {
             Ok(report) => print_report(id, &report),
             Err(e) => println!("\n=== Session {id} : ÉCHEC — {e}"),
         }
+    }
+    // Un début de transcription ne doit pas passer pour l'extrait entier.
+    if cut > 0 {
+        bail!("{cut} session(s) coupée(s) avant la fin du son");
     }
     Ok(())
 }
@@ -338,7 +346,11 @@ async fn run_session(
             report.response_tokens += u.response_token_count.unwrap_or(0);
         }
     }
-    sender.abort();
+    // Finie juste avant la fermeture, ou jamais.
+    let stop = sender.abort_handle();
+    let sent = tokio::time::timeout(Duration::from_secs(1), sender).await;
+    stop.abort();
+    report.all_sent = matches!(sent, Ok(Ok(Ok(()))));
 
     report.translated_secs = output.len() as f32 / OUTPUT_RATE as f32;
     let path = args.out_dir.join(format!(
@@ -530,6 +542,10 @@ fn print_report(id: usize, r: &Report) {
     println!(
         "setup accepté            : {}",
         if r.setup_ok { "oui" } else { "NON" }
+    );
+    println!(
+        "son envoyé en entier     : {}",
+        if r.all_sent { "oui" } else { "NON" }
     );
     println!(
         "fermeture                : {}",
