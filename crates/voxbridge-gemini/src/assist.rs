@@ -22,7 +22,7 @@
 //! dans les appels du jour.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Value, json};
@@ -618,22 +618,26 @@ impl Client {
         self.run(
             &self.cards_chain,
             true,
-            Some(cancel),
+            cancel,
             |slot, minimal| match &slot.target.backend {
                 Backend::Gemini { .. } => {
-                    let mut body =
-                        self.post_gemini(slot, "generateContent", cards_body(prompt, minimal))?;
+                    let mut body = self.post_gemini(
+                        slot,
+                        "generateContent",
+                        cards_body(prompt, minimal),
+                        cancel,
+                    )?;
                     parse_cards(&body.read_to_string().map_err(|e| self.network(e))?)
                 }
                 Backend::OpenAi { .. } => {
                     let mut body = self
-                        .post_service(slot, chat_cards_body(slot.model(), prompt))
+                        .post_service(slot, chat_cards_body(slot.model(), prompt), cancel)
                         .map_err(schema_refusal)?;
                     parse_chat_cards(&body.read_to_string().map_err(|e| self.network(e))?)
                 }
                 Backend::Anthropic { .. } => {
                     let mut body = self
-                        .post_service(slot, anthropic_cards_body(slot.model(), prompt))
+                        .post_service(slot, anthropic_cards_body(slot.model(), prompt), cancel)
                         .map_err(schema_refusal)?;
                     parse_anthropic_cards(&body.read_to_string().map_err(|e| self.network(e))?)
                 }
@@ -677,7 +681,7 @@ impl Client {
         cancel: &AtomicBool,
         on_text: &mut dyn FnMut(&str),
     ) -> Result<(String, bool), TextError> {
-        self.run(&self.ask_chain, false, Some(cancel), |slot, minimal| {
+        self.run(&self.ask_chain, false, cancel, |slot, minimal| {
             // Anthropic compte toujours la réflexion dans la longueur.
             let roomy = matches!(slot.target.backend, Backend::Anthropic { .. })
                 || slot.thinks.load(Ordering::Relaxed);
@@ -698,7 +702,7 @@ impl Client {
             if !text.is_empty() {
                 return first;
             }
-            self.wait_turn(slot, Some(cancel))?;
+            self.wait_turn(slot, cancel)?;
             self.stream_once(slot, minimal, system, more, prompt, cancel, on_text)
                 .and_then(not_empty)
         })
@@ -722,6 +726,7 @@ impl Client {
                     slot,
                     "streamGenerateContent?alt=sse",
                     text_body(system, max_tokens, prompt, minimal),
+                    cancel,
                 )?,
                 stream_text,
             ),
@@ -733,6 +738,7 @@ impl Client {
                 self.post_service(
                     slot,
                     anthropic_text_body(slot.model(), system, max_tokens, prompt),
+                    cancel,
                 )?,
                 anthropic_stream_text,
             ),
@@ -762,7 +768,7 @@ impl Client {
     ) -> Result<ureq::Body, TextError> {
         let post = |name| {
             let body = chat_text_body(slot.model(), system, (name, max_tokens), prompt);
-            self.post_service(slot, body)
+            self.post_service(slot, body, cancel)
         };
         if slot.completion_tokens.load(Ordering::Relaxed) {
             return post(MAX_COMPLETION_TOKENS);
@@ -773,7 +779,7 @@ impl Client {
                 message,
             }) if wants_completion_tokens(&message) => {
                 slot.completion_tokens.store(true, Ordering::Relaxed);
-                self.wait_turn(slot, Some(cancel))?;
+                self.wait_turn(slot, cancel)?;
                 post(MAX_COMPLETION_TOKENS)
             }
             other => other,
@@ -841,7 +847,7 @@ impl Client {
         &self,
         chain: &[usize],
         cards: bool,
-        cancel: Option<&AtomicBool>,
+        cancel: &AtomicBool,
         call: impl FnMut(&Slot, bool) -> Result<T, TextError>,
     ) -> Result<T, TextError> {
         // L'échec rendu est celui du dernier modèle essayé.
@@ -862,7 +868,7 @@ impl Client {
         &self,
         chain: &[usize],
         cards: bool,
-        cancel: Option<&AtomicBool>,
+        cancel: &AtomicBool,
         mut call: impl FnMut(&Slot, bool) -> Result<T, TextError>,
         last: &mut Option<usize>,
     ) -> Result<T, TextError> {
@@ -952,9 +958,9 @@ impl Client {
     /// Attend que le régulateur du modèle permette un appel. Demande annulée,
     /// même sans attente : rien ne part, ce serait un appel de plus compté
     /// pour une réponse jetée.
-    fn wait_turn(&self, slot: &Slot, cancel: Option<&AtomicBool>) -> Result<(), TextError> {
+    fn wait_turn(&self, slot: &Slot, cancel: &AtomicBool) -> Result<(), TextError> {
         loop {
-            if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            if cancel.load(Ordering::Relaxed) {
                 return Err(TextError::Cancelled);
             }
             let wait = slot.pacer.locked().take(Instant::now());
@@ -974,27 +980,24 @@ impl Client {
         slot: &Slot,
         method: &str,
         body: String,
+        cancel: &AtomicBool,
     ) -> Result<ureq::Body, TextError> {
         self.record(slot.model());
         let url = format!("{}{}:{method}", self.base, slot.model());
-        let response = self
-            .patience
-            .set(direct_if_local(self.agent.post(&url), &url))
-            .header("x-goog-api-key", slot.target.key())
-            .header("content-type", "application/json")
-            .send(body)
-            .map_err(|e| self.network(e))?;
-        let status = response.status().as_u16();
-        let body = response.into_body();
-        if status != 200 {
-            return Err(http_error(status, &self.refusal(body)));
-        }
-        Ok(body)
+        let request = direct_if_local(self.agent.post(&url), &url)
+            .header("x-goog-api-key", slot.target.key());
+        let response = self.send(request, body, cancel)?;
+        self.accepted(response, cancel)
     }
 
     /// Demande à un service compatible OpenAI (`<adresse>/chat/completions`)
     /// ou Anthropic (`<adresse>/messages`).
-    fn post_service(&self, slot: &Slot, body: String) -> Result<ureq::Body, TextError> {
+    fn post_service(
+        &self,
+        slot: &Slot,
+        body: String,
+        cancel: &AtomicBool,
+    ) -> Result<ureq::Body, TextError> {
         let (base_url, path) = match &slot.target.backend {
             Backend::OpenAi { base_url, .. } => (base_url, "chat/completions"),
             Backend::Anthropic { base_url, .. } => (base_url, "messages"),
@@ -1007,9 +1010,7 @@ impl Client {
         let key = slot.target.key().trim();
         self.record(slot.model());
         let url = format!("{}/{path}", base_url.trim().trim_end_matches('/'));
-        let request = self
-            .patience
-            .set(direct_if_local(self.agent.post(&url), &url));
+        let request = direct_if_local(self.agent.post(&url), &url);
         let request = match &slot.target.backend {
             Backend::Anthropic { .. } => request.header("anthropic-version", ANTHROPIC_VERSION),
             _ => request,
@@ -1019,24 +1020,59 @@ impl Client {
             Backend::Anthropic { .. } => request.header("x-api-key", key),
             _ => request.header("authorization", format!("Bearer {key}")),
         };
-        let response = request
-            .header("content-type", "application/json")
-            .send(body)
-            .map_err(|e| self.network(e))?;
+        let response = self.send(request, body, cancel)?;
         let status = response.status().as_u16();
         if status == 429 && refused_for_key(response.headers()) {
             return Err(TextError::Refused(
                 tr!("gemini_assist.refused_for_this_key_0_requests").into(),
             ));
         }
-        let body = response.into_body();
         if status == 402 {
             let pay = needs_payment();
-            let why = reason(&body_error(&self.refusal(body)));
+            let why = reason(&body_error(&self.refusal(response.into_body(), cancel)?));
             return Err(TextError::Refused(tr!("gemini_assist.refused")));
         }
+        self.accepted(response, cancel)
+    }
+
+    /// Envoie la demande dans son propre fil et attend le début de la réponse :
+    /// une connexion muette ne retient pas l'arrêt. Les délais sont ceux de la
+    /// demande ([`Patience::set`]).
+    fn send(
+        &self,
+        request: ureq::RequestBuilder<ureq::typestate::WithBody>,
+        body: String,
+        cancel: &AtomicBool,
+    ) -> Result<ureq::http::Response<ureq::Body>, TextError> {
+        let request = self
+            .patience
+            .set(request)
+            .header("content-type", "application/json");
+        let (answer, received) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("demande".into())
+            .spawn(move || {
+                let _ = answer.send(request.send(body));
+            })
+            .map_err(|e| TextError::Network(e.to_string()))?;
+        match lines::next(&received, LONGEST, cancel) {
+            Next::Line(answer) => answer.map_err(|e| self.network(e)),
+            Next::Cancelled => Err(TextError::Cancelled),
+            Next::Silent => Err(self.timed_out()),
+            Next::End => Err(TextError::Network(tr!("job.stopped_unexpectedly").into())),
+        }
+    }
+
+    /// Le corps d'une réponse acceptée, sinon le refus qu'elle dit.
+    fn accepted(
+        &self,
+        response: ureq::http::Response<ureq::Body>,
+        cancel: &AtomicBool,
+    ) -> Result<ureq::Body, TextError> {
+        let status = response.status().as_u16();
+        let body = response.into_body();
         if status != 200 {
-            return Err(http_error(status, &self.refusal(body)));
+            return Err(http_error(status, &self.refusal(body, cancel)?));
         }
         Ok(body)
     }
@@ -1053,16 +1089,21 @@ impl Client {
     }
 
     /// Ce que dit un refus, sans les clés, lu avec la même patience.
-    fn refusal(&self, body: ureq::Body) -> String {
+    fn refusal(&self, body: ureq::Body, cancel: &AtomicBool) -> Result<String, TextError> {
         let mut text = String::new();
         if let Ok(lines) = lines::of(body) {
-            let go = AtomicBool::new(false);
-            while let Next::Line(Ok(line)) = lines::next(&lines, self.patience.limit(), &go) {
-                text.push_str(&line);
-                text.push('\n');
+            loop {
+                match lines::next(&lines, self.patience.limit(), cancel) {
+                    Next::Line(Ok(line)) => {
+                        text.push_str(&line);
+                        text.push('\n');
+                    }
+                    Next::Cancelled => return Err(TextError::Cancelled),
+                    Next::Line(Err(_)) | Next::Silent | Next::End => break,
+                }
             }
         }
-        self.redact(&text)
+        Ok(self.redact(&text))
     }
 
     /// `text` sans aucune des clés du client.
@@ -1205,8 +1246,8 @@ pub(crate) mod tests {
         Close,
         /// Flux annoncé plus long qu'envoyé, puis connexion fermée.
         Cut(String),
-        /// Flux annoncé, puis silence, connexion ouverte.
-        Stall,
+        /// En-têtes avec ce statut, puis silence, connexion ouverte.
+        Stall(u16),
         /// Flux dont chaque morceau vient après une pause.
         Drip(Duration, Vec<String>),
     }
@@ -1248,8 +1289,10 @@ pub(crate) mod tests {
                     }
                     Reply::Hang => hung.push(stream),
                     Reply::Close => drop(stream),
-                    Reply::Stall => {
-                        let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: 100\r\n\r\n";
+                    Reply::Stall(status) => {
+                        let head = format!(
+                            "HTTP/1.1 {status} X\r\ncontent-type: text/event-stream\r\ncontent-length: 100\r\n\r\n"
+                        );
                         stream.write_all(head.as_bytes()).unwrap();
                         hung.push(stream);
                     }
@@ -1483,7 +1526,7 @@ pub(crate) mod tests {
     #[test]
     fn a_stream_that_falls_silent_is_not_asked_again() {
         let fake = fake(vec![
-            Reply::Stall,
+            Reply::Stall(200),
             Reply::Http(200, "text/event-stream", sse(&["Oui."])),
         ]);
         let (c, _) = client(&fake, None);
@@ -1606,7 +1649,7 @@ pub(crate) mod tests {
         let asked = c.try_chain(
             &[0, 1],
             false,
-            Some(&cancel),
+            &cancel,
             |slot, _| {
                 cancel.store(true, Ordering::Relaxed);
                 c.record(slot.model());
@@ -2087,8 +2130,11 @@ pub(crate) mod tests {
         let pause = Duration::from_millis(150);
         let fake = fake(vec![
             Reply::Drip(pause, pieces.into()),
-            Reply::Stall,
-            Reply::Stall,
+            Reply::Stall(200),
+            // Muet dans la réponse, avant elle, ou dans un refus.
+            Reply::Stall(200),
+            Reply::Hang,
+            Reply::Stall(500),
         ]);
         let calls = Arc::new(Mutex::new(DailyCalls::default()));
         let mut c = Client::for_recap(vec![Target::gemini("m", "clé")], calls);
@@ -2103,17 +2149,19 @@ pub(crate) mod tests {
             Err(TextError::Timeout(0.4))
         );
         c.patience = Patience::Silence(Duration::from_secs(60));
-        let stop = AtomicBool::new(false);
-        let t = Instant::now();
-        std::thread::scope(|s| {
-            s.spawn(|| {
-                std::thread::sleep(Duration::from_millis(200));
-                stop.store(true, Ordering::Relaxed);
+        for silent in ["réponse", "connexion", "refus"] {
+            let stop = AtomicBool::new(false);
+            let t = Instant::now();
+            std::thread::scope(|s| {
+                s.spawn(|| {
+                    std::thread::sleep(Duration::from_millis(200));
+                    stop.store(true, Ordering::Relaxed);
+                });
+                let stopped = c.recap("s", "p", &stop, &mut |_| {});
+                assert_eq!(stopped, Err(TextError::Cancelled), "{silent}");
             });
-            let stopped = c.recap("s", "p", &stop, &mut |_| {});
-            assert_eq!(stopped, Err(TextError::Cancelled));
-        });
-        assert!(t.elapsed() < Duration::from_secs(5));
+            assert!(t.elapsed() < Duration::from_secs(2), "{silent}");
+        }
     }
 
     /// Un serveur bloqué qui n'envoie que de l'entretien finit par lasser,
