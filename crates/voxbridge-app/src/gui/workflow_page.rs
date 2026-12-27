@@ -16,7 +16,9 @@ use voxbridge_core::config::{Lang, LocalAsr, ServiceConfig, SpeakerEngine};
 use voxbridge_core::offers::State;
 use voxbridge_core::text::capitalized;
 use voxbridge_core::usages::{self, LocalPart, Online};
-use voxbridge_core::workflow::{Kind, Output, Problem, Source, Step, Template, Workflow, choices};
+use voxbridge_core::workflow::{
+    Heard, Kind, Output, Problem, Source, Step, Template, Workflow, choices,
+};
 use voxbridge_pocket::Language;
 
 use super::chain::{Need, RowView, World, engine_detail, opened_now, selectable};
@@ -67,8 +69,9 @@ pub(super) struct WorkflowUi {
     deleted: usize,
     /// Étapes ajoutées ou retirées : le rang d'une consigne ressert aussi.
     reshaped: usize,
-    /// L'écoute des workflows passés à « Texte », pour un retour au son.
-    listening: BTreeMap<String, Step>,
+    /// L'écoute et la langue parlée des workflows passés à « Texte », pour un
+    /// retour au son.
+    heard: BTreeMap<String, Heard>,
 }
 
 /// Une prise au micro en cours.
@@ -1043,13 +1046,11 @@ impl VoxApp {
                         (Source::Text, tr!("workflow_page.text")),
                     ];
                     if kit::segmented(ui, &mut source, &options) {
-                        let mut aside = self.workflows.listening.remove(&w.id);
-                        world.with(|cx| w.set_source(source, &mut aside, cx));
-                        let aside = aside.map(|step| (w.id.clone(), step));
-                        self.workflows.listening.extend(aside);
-                        if w.source == Source::Text && w.language.is_auto() {
-                            w.language = self.cfg.reader.language.clone();
-                        }
+                        let mut aside = self.workflows.heard.remove(&w.id);
+                        let written = &self.cfg.reader.language;
+                        world.with(|cx| w.set_source(source, &mut aside, written, cx));
+                        let aside = aside.map(|heard| (w.id.clone(), heard));
+                        self.workflows.heard.extend(aside);
                     }
                 },
             );
@@ -1536,7 +1537,7 @@ impl VoxApp {
                 // Son identifiant resservira : rien de lui ne reste.
                 self.workflows.results.take_if(|r| r.id == id);
                 self.workflows.last_take.take_if(|t| t.workflow == id);
-                self.workflows.listening.remove(&id);
+                self.workflows.heard.remove(&id);
                 self.workflows.deleted += 1;
                 self.workflows.take_error = None;
                 self.workflows.selected = None;

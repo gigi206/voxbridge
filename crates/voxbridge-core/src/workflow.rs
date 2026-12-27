@@ -227,6 +227,16 @@ pub enum Problem {
     Unfed { output: Output },
 }
 
+/// Ce qu'un workflow partant d'un son en faisait, gardé tant qu'il part d'un
+/// texte.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Heard {
+    /// Son écoute, si elle n'était pas retirée.
+    step: Option<Step>,
+    /// La langue parlée.
+    language: Lang,
+}
+
 impl Workflow {
     /// Ce qui arrive à l'étape `index` (ou ce qui sort, après la dernière).
     pub fn data_at(&self, index: usize) -> Data {
@@ -299,21 +309,39 @@ impl Workflow {
     }
 
     /// Change de départ : partant d'un texte, l'écoute s'en va, gardée dans
-    /// `aside` ; partant d'un son, elle en revient, ou une autre s'ajoute devant
-    /// des étapes de texte.
-    pub fn set_source(&mut self, source: Source, aside: &mut Option<Step>, ctx: &Context) {
+    /// `aside` avec la langue parlée ; partant d'un son, elles en reviennent, ou
+    /// une autre écoute s'ajoute devant des étapes de texte. `written` : la
+    /// langue d'un texte quand l'écoute devinait la sienne.
+    pub fn set_source(
+        &mut self,
+        source: Source,
+        aside: &mut Option<Heard>,
+        written: &Lang,
+        ctx: &Context,
+    ) {
         if self.source == source {
             return;
         }
         self.source = source;
-        if source.gives() == Data::Text && self.listens() {
-            *aside = Some(self.steps.remove(0));
-        } else if self.lacks_listening() {
+        if source.gives() == Data::Text {
+            let step = self.listens().then(|| self.steps.remove(0));
+            let language = self.language.clone();
+            if language.is_auto() {
+                self.language = written.clone();
+            }
+            *aside = Some(Heard { step, language });
+        } else {
+            let mut step = None;
+            if let Some(heard) = aside.take() {
+                (step, self.language) = (heard.step, heard.language);
+            }
             let suggested = || {
                 let pick = self.suggest(Kind::Listen, ctx)?;
                 (!self.steps.is_empty()).then(|| Step::new(Kind::Listen, pick))
             };
-            if let Some(step) = aside.take().or_else(suggested) {
+            if self.lacks_listening()
+                && let Some(step) = step.or_else(suggested)
+            {
                 self.steps.insert(0, step);
             }
         }
@@ -826,19 +854,19 @@ mod tests {
         with_context(true, |ctx| {
             let mut aside = None;
             let mut w = workflow(Source::Text, vec![translate("en")]);
-            w.set_source(Source::Files, &mut aside, ctx);
+            w.set_source(Source::Files, &mut aside, &lang("fr-FR"), ctx);
             assert_eq!(w.steps[0].kind, Kind::Listen);
             assert!(w.check().is_empty(), "{:?}", w.check());
             // Entre deux sources de son, rien ne change.
-            w.set_source(Source::Microphone, &mut aside, ctx);
+            w.set_source(Source::Microphone, &mut aside, &lang("fr-FR"), ctx);
             assert_eq!(w.steps.len(), 2);
             w.outputs = vec![Output::Copy];
-            w.set_source(Source::Text, &mut aside, ctx);
+            w.set_source(Source::Text, &mut aside, &lang("fr-FR"), ctx);
             assert_eq!(w.steps, [translate("en")]);
             assert_eq!(w.outputs, [Output::Copy]);
             // Sans étape, rien ne s'ajoute.
             let mut w = workflow(Source::Text, Vec::new());
-            w.set_source(Source::Files, &mut None, ctx);
+            w.set_source(Source::Files, &mut None, &lang("fr-FR"), ctx);
             assert!(w.steps.is_empty());
         });
     }
@@ -853,11 +881,15 @@ mod tests {
             for more in [Vec::new(), vec![translate("en")]] {
                 let steps = [vec![listen.clone()], more].concat();
                 let mut w = workflow(Source::Microphone, steps);
+                w.language = lang(Lang::AUTO);
                 w.outputs = vec![Output::Copy];
                 let (before, mut aside) = (w.clone(), None);
-                w.set_source(Source::Text, &mut aside, ctx);
-                assert_eq!(aside.as_ref(), Some(&listen));
-                w.set_source(Source::Microphone, &mut aside, ctx);
+                w.set_source(Source::Text, &mut aside, &lang("fr-FR"), ctx);
+                assert_eq!(aside.as_ref().unwrap().step.as_ref(), Some(&listen));
+                // Un texte se lit dans une langue connue ; la parole revient à
+                // la sienne, devinée.
+                assert_eq!(w.language, lang("fr-FR"));
+                w.set_source(Source::Microphone, &mut aside, &lang("fr-FR"), ctx);
                 assert_eq!((&w, aside), (&before, None));
             }
         });
