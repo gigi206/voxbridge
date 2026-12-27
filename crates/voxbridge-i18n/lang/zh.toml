@@ -1634,6 +1634,7 @@ question = "提问：{q}"
 [core_transcript]
 other_side = "对方"
 speaker = "说话人 {n}"
+translated_app = "翻译的应用"
 
 [core_usages]
 model_with_threshold = "{model}{name} · 阈值 {threshold}"

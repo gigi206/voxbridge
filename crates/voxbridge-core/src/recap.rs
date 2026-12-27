@@ -8,7 +8,7 @@ use std::borrow::Borrow;
 
 use crate::i18n::{self, Ui};
 use crate::text::runs_words_together;
-use crate::transcript::{Entry, Track, Transcript, Voice, display_label};
+use crate::transcript::{Entry, TRANSLATED_APP, Track, Transcript, Voice, display_label};
 
 /// Consigne commune au résumé et aux questions.
 pub const SYSTEM: &str = "Tu aides une personne à relire une conversation. Tu reçois sa transcription \
@@ -119,9 +119,16 @@ fn request(t: &Transcript, task: &str) -> Option<Request> {
     if said.is_empty() {
         return None;
     }
+    // À côté d'une Conversation, l'appli traduite n'est pas l'interlocuteur.
+    let apart = t.shared_voices()[Voice::Them.index()];
     let mut prompt = String::from("<conversation>\n");
     for (i, (e, text)) in said.iter().enumerate() {
-        prompt.push_str(&format!("{}. {} : {text}\n", i + 1, t.neutral_label(e)));
+        let name = if apart && e.track == Track::Flow(Voice::Them) {
+            TRANSLATED_APP.to_owned()
+        } else {
+            t.neutral_label(e)
+        };
+        prompt.push_str(&format!("{}. {name} : {text}\n", i + 1));
     }
     prompt.push_str("</conversation>\n\n");
     prompt.push_str(task);
@@ -328,9 +335,20 @@ fn without_names(t: &Transcript, text: &str) -> String {
     out
 }
 
+/// Le nom neutre `neutral`, écrit `written` dans une réponse, dans la langue
+/// de l'interface ; laissé tel qu'écrit si celle-ci le dit de même.
+fn shown(neutral: &str, written: &str) -> String {
+    let shown = display_label(neutral, false);
+    if shown == neutral {
+        written.to_owned()
+    } else {
+        shown
+    }
+}
+
 /// Réponse avec les noms donnés à la place de « Interlocuteur 2 » (et de
 /// « Interlocuteur » quand il n'y a qu'une voix), noms actuels ; une voix sans
-/// nom est dite dans la langue de l'interface.
+/// nom et l'appli traduite sont dites dans la langue de l'interface.
 pub fn with_names(t: &Transcript, text: &str) -> String {
     let label = Voice::Them.label();
     let voices = t.speakers(Voice::Them);
@@ -365,8 +383,7 @@ pub fn with_names(t: &Transcript, text: &str) -> String {
                 }
                 out.push_str(name);
             } else {
-                // Voix sans nom : dite dans la langue de l'interface, ou
-                // laissée telle qu'écrite si celle-ci la nomme de même.
+                // Voix sans nom.
                 let neutral = if digits > 0 {
                     format!("{label} {}", &after[sep..sep + digits])
                 } else if voices >= 2 && (after.starts_with(" ?") || after.starts_with("\u{a0}?")) {
@@ -375,15 +392,18 @@ pub fn with_names(t: &Transcript, text: &str) -> String {
                 } else {
                     label.to_owned()
                 };
-                let shown = display_label(&neutral, false);
-                out.push_str(if shown == neutral {
-                    &rest[..taken]
-                } else {
-                    &shown
-                });
+                out.push_str(&shown(&neutral, &rest[..taken]));
             }
             in_word = rest[..taken].chars().next_back().is_some_and(joins);
             rest = &rest[taken..];
+            continue;
+        }
+        if !(in_word && joins(c))
+            && let Some(len) = starts_with_name(rest, TRANSLATED_APP)
+        {
+            out.push_str(&shown(TRANSLATED_APP, &rest[..len]));
+            in_word = true;
+            rest = &rest[len..];
             continue;
         }
         out.push(c);
@@ -723,6 +743,46 @@ mod tests {
                 "L'interlocuteur 2 réserve pour Interlocuteur 1. Interlocuteur 2. Interlocuteur ?"
             ),
             "Zoé réserve pour Interlocuteur 1. Zoé. Interlocuteur ?"
+        );
+    }
+
+    /// « Traduire une appli » dans la même séance qu'une Conversation : ce
+    /// qu'elle dit n'est pas à la seule voix nommée. Seule, elle reste
+    /// l'interlocuteur.
+    #[test]
+    fn a_translated_app_is_never_taken_for_a_named_voice() {
+        let said = |id, text: &str, at| SttEvent::Final {
+            id,
+            text: text.into(),
+            start: Some(at),
+            end: Some(at + 2.0),
+            provisional: false,
+        };
+        let mut t = Transcript::default();
+        t.apply(
+            Track::Flow(Voice::Them),
+            &said(0, "Les prix montent.", 20.0),
+            23.0,
+        );
+        let alone = summary(&t).unwrap().prompt;
+        assert!(
+            alone.contains("1. Interlocuteur : Les prix montent."),
+            "{alone}"
+        );
+        t.speaker_span(Voice::Them, 0.0, 4.0, 0);
+        t.confirm_speaker(Voice::Them, 0);
+        t.name_speaker(Voice::Them, 1, "Paul");
+        t.apply(Voice::Them, &said(0, "On part lundi.", 1.0), 4.0);
+        let both = summary(&t).unwrap().prompt;
+        assert!(both.contains("1. Interlocuteur : On part lundi."), "{both}");
+        assert!(
+            both.contains("2. Appli traduite : Les prix montent."),
+            "{both}"
+        );
+        let answer = "Interlocuteur part lundi. L'appli traduite dit que les prix montent.";
+        assert_eq!(
+            with_names(&t, answer),
+            "Paul part lundi. L'appli traduite dit que les prix montent."
         );
     }
 

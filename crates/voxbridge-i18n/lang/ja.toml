@@ -1634,6 +1634,7 @@ question = "質問：{q}"
 [core_transcript]
 other_side = "相手"
 speaker = "話者{n}"
+translated_app = "翻訳中のアプリ"
 
 [core_usages]
 model_with_threshold = "{model}{name} · しきい値{threshold}"

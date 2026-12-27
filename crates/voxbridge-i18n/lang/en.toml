@@ -1632,6 +1632,7 @@ question = "Question: {q}"
 [core_transcript]
 other_side = "Other side"
 speaker = "Speaker {n}"
+translated_app = "Translated app"
 
 [core_usages]
 model_with_threshold = "{model}{name} · threshold {threshold}"

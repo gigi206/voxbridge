@@ -1632,6 +1632,7 @@ question = "Domanda: {q}"
 [core_transcript]
 other_side = "Interlocutore"
 speaker = "Interlocutore {n}"
+translated_app = "App tradotta"
 
 [core_usages]
 model_with_threshold = "{model}{name} · soglia {threshold}"

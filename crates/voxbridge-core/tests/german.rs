@@ -55,6 +55,10 @@ fn a_summary_is_asked_and_shown_in_german() {
     assert!(!system.contains("en français"));
     let t = two_voices();
     assert_eq!(
+        recap::with_names(&t, "Appli traduite meldet Regen."),
+        "Übersetzte App meldet Regen."
+    );
+    assert_eq!(
         recap::with_names(&t, "Interlocuteur 1 ruft an, Interlocuteur ? auch."),
         "Sprecher 1 ruft an, Sprecher ? auch."
     );

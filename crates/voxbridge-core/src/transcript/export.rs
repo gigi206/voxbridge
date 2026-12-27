@@ -25,7 +25,7 @@ impl Transcript {
     }
 
     /// Par voix : plusieurs pistes l'ont écrite.
-    pub(super) fn shared_voices(&self) -> [bool; 2] {
+    pub(crate) fn shared_voices(&self) -> [bool; 2] {
         Voice::ALL.map(|voice| {
             let mut tracks = self
                 .entries

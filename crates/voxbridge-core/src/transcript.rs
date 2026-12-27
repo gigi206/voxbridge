@@ -50,7 +50,7 @@ impl Voice {
         }
     }
 
-    fn index(self) -> usize {
+    pub(crate) fn index(self) -> usize {
         match self {
             Voice::Them => 0,
             Voice::Me => 1,
@@ -830,6 +830,10 @@ fn refine_end(start: Option<f64>, engine_end: f64, ends: &[f64]) -> f64 {
         .unwrap_or(engine_end)
 }
 
+/// Nom neutre de l'appli traduite dans une demande, quand une Conversation a
+/// déjà son interlocuteur.
+pub(crate) const TRANSLATED_APP: &str = "Appli traduite";
+
 /// Nom d'un segment dans la langue de l'interface. `label` vient de
 /// [`Transcript::label`] : « Moi », « Interlocuteur », « Interlocuteur 2 »,
 /// « Interlocuteur ? », ou le nom donné à une voix (gardé tel quel). Ces noms
@@ -844,6 +848,9 @@ pub fn display_label(label: &str, addressed: bool) -> String {
             tr!("common.me")
         }
         .to_owned();
+    }
+    if label == TRANSLATED_APP {
+        return tr!("core_transcript.translated_app").to_owned();
     }
     let them = Voice::Them.label();
     match label.strip_prefix(them) {
