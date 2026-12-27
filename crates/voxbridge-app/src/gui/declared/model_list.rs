@@ -52,7 +52,13 @@ pub(super) fn spawn_discovery(
     Job::spawn(ctx, move || {
         let same_key = !matches!(key, TrialKey::Typed(_));
         let key = key.read()?;
-        let mut result = discovery::discover(protocol, &base_url, key.as_deref(), model.as_deref());
+        let mut result = discovery::discover(
+            protocol,
+            &base_url,
+            key.as_deref(),
+            model.as_deref(),
+            &known,
+        );
         if let Ok(d) = &mut result {
             d.keep_trials(&known, same_key);
             if d.audio_unread.is_some() {
@@ -131,7 +137,9 @@ impl ModelList {
 
     /// Affiche `models` sur `height` au plus ; renvoie ce qui a été cliqué.
     /// `brief` : une longue liste ne montre que les modèles déjà essayés, tant
-    /// qu'on ne cherche rien ; ceux-là peuvent en être retirés.
+    /// qu'on ne cherche rien ; ceux-là peuvent en être retirés. `declarable` :
+    /// l'utilisateur peut dire à quoi sert un modèle que le service ne décrit
+    /// pas.
     pub(super) fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -139,6 +147,7 @@ impl ModelList {
         models: &[ServiceModel],
         height: f32,
         brief: bool,
+        declarable: bool,
     ) -> Option<RowAction> {
         let p = pal();
         let long = models.len() > DISCOVER_MAX;
@@ -178,7 +187,7 @@ impl ModelList {
                 .show_rows(ui, MODEL_ROW, shown.len(), |ui, rows| {
                     for m in &shown[rows] {
                         let trying = self.trials.contains_key(&m.id);
-                        if let Some(action) = model_row(ui, m, trying, removable) {
+                        if let Some(action) = model_row(ui, m, trying, removable, declarable) {
                             wanted = Some(action);
                         }
                     }
@@ -262,6 +271,8 @@ pub(super) enum RowAction {
     /// Oublier l'essai : le modèle quitte la liste courte et les choix des
     /// usages ; une recherche puis « Essayer » le remet.
     Forget(String),
+    /// Ce modèle sert à cela, l'utilisateur le dit.
+    Declare(String, Capability),
 }
 
 /// Le modèle tel que listé par le service, sans essai.
@@ -273,14 +284,24 @@ fn forgotten(m: &ServiceModel) -> ServiceModel {
     }
 }
 
+/// Le même, qui sert à cela d'après l'utilisateur.
+fn declared(m: &ServiceModel, capability: Capability) -> ServiceModel {
+    ServiceModel {
+        capability,
+        declared: true,
+        ..forgotten(m)
+    }
+}
+
 /// Un modèle : nom, alias, ce qu'il sait faire ou pourquoi il n'a pas répondu
-/// (détail au survol), « Essayer » s'il n'a pas répondu et, `removable`,
-/// « Retirer » s'il a été essayé.
+/// (détail au survol), « Essayer » s'il n'a pas répondu (et, `declarable`,
+/// « Sert à… ») et, `removable`, « Retirer » s'il a été essayé.
 fn model_row(
     ui: &mut egui::Ui,
     m: &ServiceModel,
     trying: bool,
     removable: bool,
+    declarable: bool,
 ) -> Option<RowAction> {
     let p = pal();
     let size = egui::vec2(ui.available_width(), MODEL_ROW);
@@ -297,13 +318,24 @@ fn model_row(
                     .color(p.sub),
             );
         } else {
-            if removable
-                && m.tried()
+            let forgets = if m.declared {
+                tr!("options.forgets_what_it_is_for")
+            } else {
+                tr!("options.removes_it_from_this_list_and")
+            };
+            if (m.declared || removable && m.tried())
                 && kit::button(ui, "", tr!("common.remove"), Button::Small, true)
-                    .on_hover_text(tr!("options.removes_it_from_this_list_and"))
+                    .on_hover_text(forgets)
                     .clicked()
             {
                 clicked = Some(RowAction::Forget(m.id.clone()));
+            }
+            if declarable && !usable(m) {
+                let button = kit::button(ui, "", tr!("options.used_for"), Button::Small, true);
+                let chosen = kit::popup(&button, egui::RectAlign::BOTTOM_END, 300.0, used_for);
+                if let Some(capability) = chosen.and_then(|shown| shown.inner) {
+                    clicked = Some(RowAction::Declare(m.id.clone(), capability));
+                }
             }
             if !usable(m)
                 && kit::button(ui, "", tr!("options.try"), Button::Small, true)
@@ -345,6 +377,31 @@ fn model_row(
     .inner
 }
 
+/// « À quoi sert ce modèle ? » : ce que le service ne dit pas.
+fn used_for(ui: &mut egui::Ui) -> Option<Capability> {
+    kit::popup_title(
+        ui,
+        tr!("options.what_is_this_model_for"),
+        tr!("options.the_service_does_not_say_it"),
+    );
+    ui.add_space(6.0);
+    let mut chosen = None;
+    ui.horizontal(|ui| {
+        ui.add_space(10.0);
+        for (capability, name) in [
+            (Capability::Transcription, tr!("chain.listening")),
+            (Capability::Speech, tr!("chain.voice")),
+        ] {
+            if kit::button(ui, "", name, Button::Quiet, true).clicked() {
+                chosen = Some(capability);
+                ui.close();
+            }
+        }
+    });
+    ui.add_space(6.0);
+    chosen
+}
+
 /// Ce que la découverte n'a pas essayé.
 pub(super) fn discovery_notes(ui: &mut egui::Ui, d: &Discovery) {
     let p = pal();
@@ -380,25 +437,35 @@ impl VoxApp {
             .entry(service.id.clone())
             .or_default();
         let salt = ("service_modeles", &service.id);
-        match models_list.show(ui, salt, &service.models, 240.0, true) {
+        // L'écoute et la voix passent par le format « compatible OpenAI ».
+        let declarable = service.protocol == TriageProtocol::Chat;
+        match models_list.show(ui, salt, &service.models, 240.0, true, declarable) {
             Some(RowAction::Try(m)) => {
                 let key = TrialKey::Of(service.clone());
                 models_list.start(service.protocol, &service.base_url, key, m, ctx);
             }
             Some(RowAction::Forget(model)) => {
-                if let Some(m) = self
-                    .cfg
-                    .services
-                    .iter_mut()
-                    .find(|s| s.id == service.id)
-                    .and_then(|s| s.models.iter_mut().find(|m| m.id == model))
-                {
-                    *m = forgotten(m);
-                }
-                self.assistant.keys_changed();
+                self.change_model(&service.id, &model, forgotten);
+            }
+            Some(RowAction::Declare(model, capability)) => {
+                self.change_model(&service.id, &model, |m| declared(m, capability));
             }
             None => {}
         }
+    }
+
+    /// Remplace un modèle d'un service.
+    fn change_model(
+        &mut self,
+        service: &str,
+        model: &str,
+        change: impl Fn(&ServiceModel) -> ServiceModel,
+    ) {
+        let service = self.cfg.services.iter_mut().find(|s| s.id == service);
+        if let Some(m) = service.and_then(|s| s.models.iter_mut().find(|m| m.id == model)) {
+            *m = change(m);
+        }
+        self.assistant.keys_changed();
     }
 }
 
@@ -511,12 +578,17 @@ mod tests {
             refused: true,
             error: "HTTP 429 : quota".into(),
             voices: vec!["une".into()],
+            declared: true,
         };
         let f = forgotten(&m);
-        assert!(!f.tried());
+        assert!(!f.tried() && !f.declared);
         assert_eq!(
             (f.id.as_str(), f.aliases.as_slice()),
             ("acme/grand", &["grand".to_owned()][..])
         );
+        // Dit d'écoute par l'utilisateur, il sert, l'échec oublié.
+        let said = declared(&m, Capability::Transcription);
+        assert!(usable(&said) && said.declared && said.error.is_empty());
+        assert_eq!(said.aliases, f.aliases);
     }
 }

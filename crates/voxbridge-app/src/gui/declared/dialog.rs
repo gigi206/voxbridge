@@ -729,8 +729,8 @@ impl VoxApp {
                 let room = ui.ctx().content_rect().height() - DIALOG_FRAME;
                 let height = (room * 0.6).clamp(90.0, 300.0);
                 let salt = "service_dialogue_modeles";
-                if let Some(RowAction::Try(m)) = d.list.show(ui, salt, &found.models, height, false)
-                {
+                let clicked = d.list.show(ui, salt, &found.models, height, false, false);
+                if let Some(RowAction::Try(m)) = clicked {
                     let key = d.trial_key(&self.cfg.services, protocol);
                     d.list.start(protocol, &d.base_url, key, m, ui.ctx());
                 }

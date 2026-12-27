@@ -76,6 +76,10 @@ pub struct ServiceModel {
     /// `supported_voices`) ; vide : à donner à la main.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub voices: Vec<String>,
+    /// Écoute ou voix d'après l'utilisateur, le service ne le disant pas :
+    /// aucun essai ne l'efface.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub declared: bool,
 }
 
 impl ServiceModel {

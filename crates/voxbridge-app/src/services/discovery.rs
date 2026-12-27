@@ -138,6 +138,9 @@ impl Discovery {
     /// essais réussis sont repris.
     pub fn keep_trials(&mut self, known: &[ServiceModel], same_key: bool) {
         for m in &mut self.models {
+            if keep_declared(m, known) {
+                continue;
+            }
             let Some(old) = known.iter().find(|k| k.tried() && k.id == m.id) else {
                 continue;
             };
@@ -175,12 +178,13 @@ pub struct Discovery {
 /// écartés quand le service les décrit, puis les modèles restants essayés
 /// avec la phrase d'essai s'il y en a au plus [`DISCOVER_MAX`] ; un serveur
 /// System One n'a pas de liste, le modèle est celui que l'utilisateur a
-/// donné (`typed`).
+/// donné (`typed`). Un modèle de `known` déclaré à la main ne s'essaie pas.
 pub fn discover(
     protocol: TriageProtocol,
     base_url: &str,
     key: Option<&str>,
     typed: Option<&str>,
+    known: &[ServiceModel],
 ) -> Result<Discovery, String> {
     let typed = typed.map(str::trim).filter(|m| !m.is_empty());
     let listing = || catalog(protocol, base_url, key, None).map_err(|e| e.to_string());
@@ -211,6 +215,9 @@ pub fn discover(
             _ if without_chat > 0 => tr!("services_discovery.no_chat_model_listed").into(),
             _ => tr!("services_discovery.no_model_listed").into(),
         });
+    }
+    for m in &mut models {
+        keep_declared(m, known);
     }
     let mut found = Discovery {
         models: Vec::new(),
@@ -403,6 +410,21 @@ fn audio_catalogs(base_url: &str, key: Option<&str>) -> (Vec<Listed>, Option<Str
     (found, unread)
 }
 
+/// Rend à `m` ce que l'utilisateur en a dit (`known`), sauf si le service dit
+/// maintenant lui-même que c'est un modèle d'écoute ou de voix.
+fn keep_declared(m: &mut ServiceModel, known: &[ServiceModel]) -> bool {
+    let said = known.iter().find(|k| k.declared && k.id == m.id);
+    let Some(said) = said.filter(|_| !audio_model(m)) else {
+        return false;
+    };
+    let aliases = std::mem::take(&mut m.aliases);
+    *m = ServiceModel {
+        aliases,
+        ..said.clone()
+    };
+    true
+}
+
 fn audio_model(m: &ServiceModel) -> bool {
     matches!(m.capability, Capability::Transcription | Capability::Speech)
 }
@@ -508,7 +530,7 @@ mod tests {
         let list_only = |filtered: Vec<u8>| {
             let url =
                 testing::serve_routes(vec![listing()], vec![("output_modalities", filtered)]).0;
-            discover(TriageProtocol::Chat, &url, None, None).unwrap()
+            discover(TriageProtocol::Chat, &url, None, None, &[]).unwrap()
         };
         assert_eq!(list_only(not_found()).audio_unread, None);
         let busy = list_only(http("429 Too Many Requests", "", r#"{"error":"occupé"}"#));
@@ -566,7 +588,7 @@ mod tests {
         ]})
         .to_string();
         let url = serve_seq(vec![http("200 OK", "", &mistral)]);
-        let found = discover(TriageProtocol::Chat, &url, None, None).unwrap();
+        let found = discover(TriageProtocol::Chat, &url, None, None, &[]).unwrap();
         let kinds: Vec<(&str, Capability)> = found
             .models
             .iter()
@@ -602,7 +624,7 @@ mod tests {
                 ),
             ],
         );
-        let found = discover(TriageProtocol::Chat, &url, Some("sk-essai"), None).unwrap();
+        let found = discover(TriageProtocol::Chat, &url, Some("sk-essai"), None, &[]).unwrap();
         let summary: Vec<(&str, Capability, usize)> = found
             .models
             .iter()
@@ -629,7 +651,7 @@ mod tests {
             vec![http("200 OK", "", listed.to_string()), chat("Bonjour !")],
             vec![("output_modalities", http("200 OK", "", listed.to_string()))],
         );
-        let found = discover(TriageProtocol::Chat, &url, None, None).unwrap();
+        let found = discover(TriageProtocol::Chat, &url, None, None, &[]).unwrap();
         assert_eq!(found.models.len(), 1);
     }
 
@@ -641,7 +663,7 @@ mod tests {
             chat(r#"{"answers":{"monde_en":{"noul":0.9}}}"#),
             chat("Bonjour ! La tour Eiffel mesure en réalité 330 mètres."),
         ]);
-        let found = discover(TriageProtocol::Chat, &url, Some("sk-essai"), None).unwrap();
+        let found = discover(TriageProtocol::Chat, &url, Some("sk-essai"), None, &[]).unwrap();
         assert_eq!(
             found.models,
             [
@@ -663,7 +685,7 @@ mod tests {
         );
         // System One : pas de liste, le modèle est celui qu'on donne.
         assert_eq!(
-            discover(TriageProtocol::SystemOne, &url, None, Some("  ")),
+            discover(TriageProtocol::SystemOne, &url, None, Some("  "), &[]),
             Err("nom du modèle à indiquer".to_owned())
         );
         let url = serve_seq(vec![http(
@@ -672,7 +694,7 @@ mod tests {
             r#"{"answers":{"monde_en":{"noul":0.4}}}"#,
         )]);
         crate::llama::port::trust(&url);
-        let one = discover(TriageProtocol::SystemOne, &url, None, Some("d3-mini")).unwrap();
+        let one = discover(TriageProtocol::SystemOne, &url, None, Some("d3-mini"), &[]).unwrap();
         assert_eq!(one.models[0].capability, Capability::Decision);
     }
 
@@ -687,7 +709,7 @@ mod tests {
         let list = json!({"data": data}).to_string();
         // Une seule réponse : un essai échouerait.
         let url = serve_seq(vec![http("200 OK", "connection: close\r\n", &list)]);
-        let mut found = discover(TriageProtocol::Chat, &url, None, None).unwrap();
+        let mut found = discover(TriageProtocol::Chat, &url, None, None, &[]).unwrap();
         assert_eq!((found.models.len(), found.untested), (12, 12));
         assert_eq!(found.without_chat, 2);
         assert!(found.errors.is_empty() && found.models.iter().all(|m| !m.tried()));
@@ -728,7 +750,7 @@ mod tests {
                 http("200 OK", close, list),
                 http(status, close, r#"{"error":{"message":"non"}}"#),
             ]);
-            let mut found = discover(TriageProtocol::Chat, &url, None, None).unwrap();
+            let mut found = discover(TriageProtocol::Chat, &url, None, None, &[]).unwrap();
             found.keep_trials(&known, true);
             found.models.remove(0)
         };
@@ -829,7 +851,7 @@ mod tests {
             chat("Je ne suis pas un modèle de décision."),
             refused,
         ]);
-        let found = discover(TriageProtocol::Chat, &url, Some("sk-essai"), None).unwrap();
+        let found = discover(TriageProtocol::Chat, &url, Some("sk-essai"), None, &[]).unwrap();
         // Deux modèles essayés (deux appels) : le nom daté est gardé.
         assert_eq!(
             found.models,
@@ -871,7 +893,7 @@ mod tests {
                 r#"{"message":"Model labs-1 is a Labs model.","type":"invalid_request"}"#,
             ),
         ]);
-        let labs = discover(TriageProtocol::Chat, &url, None, None).unwrap();
+        let labs = discover(TriageProtocol::Chat, &url, None, None, &[]).unwrap();
         assert!(labs.models[0].refused);
         assert_eq!(
             labs.errors[0].1,
@@ -890,7 +912,7 @@ mod tests {
                 r#"{"message":"You need a subscription to access this API."}"#,
             ),
         ]);
-        let unpaid = discover(TriageProtocol::Chat, &url, None, None).unwrap();
+        let unpaid = discover(TriageProtocol::Chat, &url, None, None, &[]).unwrap();
         assert!(unpaid.models[0].refused);
         assert_eq!(unpaid.models[0].short_error(), needs_payment());
         assert!(unpaid.models[0].error.ends_with("access this API."));
@@ -907,7 +929,7 @@ mod tests {
                 r#"{"message":"Rate limit exceeded"}"#,
             ),
         ]);
-        let busy = discover(TriageProtocol::Chat, &url, None, None).unwrap();
+        let busy = discover(TriageProtocol::Chat, &url, None, None, &[]).unwrap();
         assert!(!busy.models[0].refused);
         assert_eq!(busy.errors[0].1, "HTTP 429 : Rate limit exceeded");
         // Rien que des modèles sans conversation.
@@ -917,7 +939,7 @@ mod tests {
             r#"{"data":[{"id":"e","capabilities":{"completion_chat":false}}]}"#,
         )]);
         assert_eq!(
-            discover(TriageProtocol::Chat, &url, None, None),
+            discover(TriageProtocol::Chat, &url, None, None, &[]),
             Err("aucun modèle de conversation annoncé".to_owned())
         );
     }
@@ -977,7 +999,7 @@ mod tests {
     fn discovery_on_a_real_gateway() {
         let url = std::env::var("VOXBRIDGE_TEST_GATEWAY").expect("VOXBRIDGE_TEST_GATEWAY");
         let key = std::env::var("VOXBRIDGE_TRIAGE_API_KEY").ok();
-        let found = discover(TriageProtocol::Chat, &url, key.as_deref(), None).unwrap();
+        let found = discover(TriageProtocol::Chat, &url, key.as_deref(), None, &[]).unwrap();
         for m in &found.models {
             println!(
                 "{} : {:?}{} ; alias {:?}",
@@ -1037,5 +1059,38 @@ mod tests {
         let refused = catalog(TriageProtocol::Chat, &url, None, None).map(|_| ());
         let why = refused.unwrap_err().to_string();
         assert!(why.contains("redirection refusée"), "{why}");
+    }
+
+    /// Un serveur qui ne donne que des noms : ce que l'utilisateur a dit d'un
+    /// modèle reste, et ce modèle n'est pas essayé comme un modèle de texte.
+    #[test]
+    fn a_model_declared_by_hand_is_neither_tried_nor_forgotten() {
+        let listing = http("200 OK", "", r#"{"data":[{"id":"whisper"}]}"#);
+        let routes = vec![("output_modalities", not_found())];
+        let (url, received) = testing::serve_routes(vec![listing], routes);
+        let whisper = ServiceModel {
+            id: "whisper".into(),
+            capability: Capability::Transcription,
+            declared: true,
+            ..ServiceModel::default()
+        };
+        let known = [whisper.clone()];
+        let mut found = discover(TriageProtocol::Chat, &url, None, None, &known).unwrap();
+        assert_eq!(found.models, known);
+        assert!(received.try_iter().all(|r| r.head.starts_with("GET ")));
+        // Déclaré pendant une découverte qui l'essayait.
+        found.models[0] = ServiceModel {
+            declared: false,
+            capability: Capability::Unknown,
+            error: "HTTP 404".into(),
+            ..whisper
+        };
+        found.keep_trials(&known, true);
+        assert_eq!(found.models, known);
+        // Annoncé depuis par le service : c'est lui qui le sait.
+        found.models[0].capability = Capability::Speech;
+        found.models[0].declared = false;
+        found.keep_trials(&known, true);
+        assert_eq!(found.models[0].capability, Capability::Speech);
     }
 }

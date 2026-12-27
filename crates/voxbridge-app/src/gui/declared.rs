@@ -151,12 +151,14 @@ impl VoxApp {
         let model = (service.protocol == TriageProtocol::SystemOne)
             .then(|| service.models.first().map(|m| m.id.clone()))
             .flatten();
+        let declared = service.models.iter().filter(|m| m.declared).cloned();
+        let declared = declared.collect();
         let slot = spawn_discovery(
             service.protocol,
             service.base_url.clone(),
             TrialKey::Of(service.clone()),
             model,
-            Vec::new(),
+            declared,
             ctx,
         );
         self.services_ui
