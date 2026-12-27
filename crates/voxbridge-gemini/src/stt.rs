@@ -41,6 +41,9 @@ const ROTATE_FORCE: Duration = Duration::from_secs(9 * 60 + 40);
 /// Dictée : appui sans son audible (crête sous −50 dBFS) : texte vide tout
 /// de suite (Gemini ne répond rien à du silence, vérifié).
 const SILENT_PEAK: f32 = 0.003;
+/// Dictée : attente la plus longue après le relâchement, tant que Google écrit
+/// encore ; moins que celle de l'appli (15 s).
+const STILL_WRITING: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TranscribeConfig {
@@ -179,15 +182,38 @@ struct Conn {
 /// Énoncé de dictée en cours.
 struct Utterance {
     id: u64,
+    /// Échantillon du flux où il commence.
+    from: usize,
     /// `activityStart` envoyé sur la connexion actuelle.
     started: bool,
+    /// Google y a répondu, même sans texte.
+    heard: bool,
     /// Relâché ; `activityEnd` envoyé ou à envoyer.
-    released: bool,
+    released: Option<Instant>,
     end_sent: bool,
+    /// Déjà recommencé sur une autre connexion.
+    resent: bool,
     texts: Vec<String>,
     deadline: Option<Instant>,
     /// Crête de l'audio de l'appui.
     peak: f32,
+}
+
+impl Utterance {
+    fn new(id: u64, from: usize) -> Self {
+        Self {
+            id,
+            from,
+            started: false,
+            heard: false,
+            released: None,
+            end_sent: false,
+            resent: false,
+            texts: Vec::new(),
+            deadline: None,
+            peak: 0.0,
+        }
+    }
 }
 
 struct Worker {
@@ -354,7 +380,9 @@ impl Worker {
     }
 
     async fn on_audio(&mut self, samples: Vec<f32>) {
-        if self.mode == Mode::Dictation && self.utterance.as_ref().is_none_or(|u| u.released) {
+        if self.mode == Mode::Dictation
+            && self.utterance.as_ref().is_none_or(|u| u.released.is_some())
+        {
             // Dictée : seul l'audio de l'appui compte.
             return;
         }
@@ -415,7 +443,9 @@ impl Worker {
         if self.mode != Mode::Dictation {
             return;
         }
-        if std::mem::take(&mut self.stale) {
+        // Appui d'avant encore sans réponse : son texte en retard serait pris
+        // pour celui-ci.
+        if std::mem::take(&mut self.stale) || self.utterance.is_some() {
             self.connecting = None;
             self.hang_up().await;
         }
@@ -424,15 +454,7 @@ impl Worker {
         self.recent.clear();
         self.recent_start = self.fed;
         self.sent = self.fed;
-        self.utterance = Some(Utterance {
-            id: self.next_id,
-            started: false,
-            released: false,
-            end_sent: false,
-            texts: Vec::new(),
-            deadline: None,
-            peak: 0.0,
-        });
+        self.utterance = Some(Utterance::new(self.next_id, self.fed));
         if self.conn.is_some() {
             self.start_activity().await;
         } else {
@@ -445,7 +467,7 @@ impl Worker {
             && let Some(u) = &mut self.utterance
         {
             u.started = true;
-            let released = u.released;
+            let released = u.released.is_some();
             self.flush_audio(released).await;
             if released {
                 self.end_activity().await;
@@ -457,10 +479,10 @@ impl Worker {
         let Some(u) = &mut self.utterance else {
             return;
         };
-        if u.released {
+        if u.released.is_some() {
             return;
         }
-        u.released = true;
+        u.released = Some(Instant::now());
         if u.peak < SILENT_PEAK {
             // Rien à transcrire : pas d'attente. L'activité ouverte côté
             // serveur est fermée ; sa réponse éventuelle sera ignorée.
@@ -548,16 +570,19 @@ impl Worker {
             Some(Ok(message @ (Message::Text(_) | Message::Binary(_)))) => message_text(&message),
             Some(Ok(Message::Close(frame))) => {
                 // Un refus peut n'arriver qu'au premier son (comme pour une
-                // langue) : avant tout texte, on recommence sans les mots.
-                if frame.as_ref().is_some_and(|f| u16::from(f.code) == 1007)
-                    && self.utterance.as_ref().is_some_and(|u| u.texts.is_empty())
-                    && self.retry_without_words()
-                {
+                // langue) : avant tout texte, on recommence sans les mots. Avec
+                // le même réglage, il serait refusé encore.
+                let invalid = frame.as_ref().is_some_and(|f| u16::from(f.code) == 1007);
+                if invalid && self.retry_without_words() {
                     return;
                 }
                 let refusal = self.mode == Mode::Subtitles && live::is_refusal(frame.as_ref());
                 let reason =
                     wording::closed_by_google(frame.map(|f| format!("{} {}", f.code, f.reason)));
+                if invalid && self.mode == Mode::Dictation {
+                    self.failed(&reason);
+                    return;
+                }
                 if refusal && !self.on_refused(&reason) {
                     return;
                 }
@@ -577,6 +602,9 @@ impl Worker {
         let Ok(parsed) = ServerMessage::parse(&text) else {
             return;
         };
+        if let Some(u) = &mut self.utterance {
+            u.heard = u.started;
+        }
         // Google va fermer la connexion : la quitter entre deux phrases.
         if parsed.go_away.is_some() {
             self.rotate = true;
@@ -720,6 +748,14 @@ impl Worker {
             return;
         };
         let id = u.id;
+        // Il écrit encore : le délai repart, sans dépasser ce que l'appli
+        // attend.
+        if matches!(item, Incoming::Interim(_) | Incoming::Final(_))
+            && let (Some(released), Some(deadline)) = (u.released, u.deadline)
+        {
+            let later = (Instant::now() + FINAL_TIMEOUT).min(released + STILL_WRITING);
+            u.deadline = Some(deadline.max(later));
+        }
         match item {
             Incoming::Interim(text) => self.emit(SttEvent::Partial { id, text }),
             Incoming::Final(text) => u.texts.push(text),
@@ -748,13 +784,22 @@ impl Worker {
             .as_ref()
             .is_some_and(|u| u.deadline.is_some_and(|d| d <= now))
         {
+            // Rien du tout depuis le début de l'appui : connexion morte sans
+            // le dire.
+            let dead = self
+                .utterance
+                .as_ref()
+                .is_some_and(|u| u.end_sent && !u.heard);
+            if dead && self.resend() {
+                return;
+            }
             // Un texte en retard serait pris pour celui de l'appui suivant :
             // la connexion ne resservira pas.
             self.hang_up().await;
             if self.utterance.as_ref().is_some_and(|u| u.texts.is_empty()) {
                 self.utterance = None;
                 self.emit(SttEvent::Failed(
-                    tr!("gemini_stt.gemini_no_text_received_within_3").into(),
+                    tr!("gemini_stt.text_not_received_in_time").into(),
                 ));
             } else {
                 self.finish_utterance();
@@ -825,22 +870,45 @@ impl Worker {
     }
 
     /// Gemini ferme en 1007 sur un réglage qu'il n'accepte pas, comme sur une
-    /// clé invalide : avec une liste de mots, on recommence une fois sans
-    /// elle, en renvoyant l'audio de l'appui.
+    /// clé invalide : avec une liste de mots, l'appui recommence sans elle.
     fn retry_without_words(&mut self) -> bool {
-        if self.mode != Mode::Dictation || self.config.vocabulary.is_empty() {
+        let words = std::mem::take(&mut self.config.vocabulary);
+        if words.is_empty() || !self.resend() {
+            self.config.vocabulary = words;
             return false;
         }
-        self.dropped = std::mem::take(&mut self.config.vocabulary);
-        if let Some(u) = &mut self.utterance {
-            u.started = false;
-            u.end_sent = false;
-            u.deadline = None;
+        self.dropped = words;
+        true
+    }
+
+    /// Recommence l'appui en cours sur une connexion neuve, avec tout son son.
+    /// Une seule fois, l'appli n'attendrait pas la suivante ; jamais s'il n'est
+    /// plus gardé en entier, ni après un texte.
+    fn resend(&mut self) -> bool {
+        let Some(u) = &mut self.utterance else {
+            return false;
+        };
+        if u.resent || !u.texts.is_empty() || u.from != self.recent_start {
+            return false;
         }
+        u.resent = true;
+        u.started = false;
+        u.heard = false;
+        u.end_sent = false;
+        u.deadline = None;
         self.sent = self.recent_start;
         self.conn = None;
         self.connect();
         true
+    }
+
+    /// L'appui en cours échoue, sa connexion perdue.
+    fn failed(&mut self, reason: &str) {
+        self.keep_words();
+        self.conn = None;
+        if self.utterance.take().is_some() {
+            self.emit(SttEvent::Failed(wording::connection_lost(reason)));
+        }
     }
 
     /// Texte définitif reçu, la fin de l'énoncé pas encore : publié avant de
@@ -853,15 +921,14 @@ impl Worker {
         }
     }
 
-    /// Connexion perdue : dictée → l'énoncé en cours échoue ; sous-titres →
-    /// reconnexion, l'audio de l'énoncé en cours est renvoyé.
+    /// Connexion perdue : l'audio de l'énoncé en cours est renvoyé sur une
+    /// autre ; en dictée une fois, puis il échoue.
     async fn lost(&mut self, reason: String) {
-        self.keep_words();
         self.conn = None;
         match self.mode {
             Mode::Dictation => {
-                if self.utterance.take().is_some() {
-                    self.emit(SttEvent::Failed(wording::connection_lost(&reason)));
+                if !self.resend() {
+                    self.failed(&reason);
                 }
             }
             Mode::Subtitles => {
@@ -963,11 +1030,23 @@ mod tests {
         assert_eq!(texts, ["你好世界"]);
     }
 
+    /// Un appui relâché à cet instant, dont le texte est en retard.
+    fn waiting(released: Instant) -> Utterance {
+        Utterance {
+            started: true,
+            released: Some(released),
+            end_sent: true,
+            deadline: Some(Instant::now()),
+            peak: 1.0,
+            ..Utterance::new(1, 0)
+        }
+    }
+
     /// Texte en retard d'un appui : la connexion est lâchée, pour qu'il ne
     /// soit pas pris pour celui de l'appui suivant.
     #[tokio::test]
     async fn an_utterance_that_times_out_drops_its_connection() {
-        for texts in [Vec::new(), vec!["Bonjour".to_owned()]] {
+        for (heard, texts) in [(true, Vec::new()), (false, vec!["Bonjour".to_owned()])] {
             let url = serve_setup(None).await;
             let mut ws = connect_to(&url, "cle-de-test").await.unwrap();
             let setup = setup_message(&config(), Mode::Dictation);
@@ -982,13 +1061,9 @@ mod tests {
                 opened: Instant::now(),
             });
             worker.utterance = Some(Utterance {
-                id: 1,
-                started: true,
-                released: true,
-                end_sent: true,
+                heard,
                 texts,
-                deadline: Some(Instant::now()),
-                peak: 1.0,
+                ..waiting(Instant::now())
             });
             worker.on_deadline().await;
             assert!(worker.conn.is_none(), "connexion gardée");
@@ -1204,6 +1279,97 @@ mod tests {
         orders.send(Cmd::Stop).unwrap();
         assert!(conn.next().await.is_none(), "connexion laissée ouverte");
         running.await.unwrap();
+    }
+
+    /// Coupée en plein appui, la connexion est remplacée et tout le son y
+    /// repart : un seul texte sort. Coupée encore, l'appui échoue.
+    #[tokio::test]
+    async fn a_press_survives_one_cut() {
+        for cut_again in [false, true] {
+            let server = FakeServer::start().await;
+            let (worker, events) = worker_on(&server, Mode::Dictation);
+            let (orders, rx) = tmpsc::unbounded_channel();
+            let running = tokio::spawn(worker.run(rx));
+            let half = BLOCK + BLOCK / 2;
+            orders.send(Cmd::Begin).unwrap();
+            orders.send(Cmd::Audio(vec![0.5; half])).unwrap();
+            let mut first = server.open().await;
+            first.next_sound().await.expect("premier son");
+            drop(first);
+            let mut second = server.open().await;
+            orders.send(Cmd::Audio(vec![0.5; half])).unwrap();
+            orders.send(Cmd::End).unwrap();
+            assert_eq!(second.turn().await.len(), 2 * half);
+            if cut_again {
+                drop(second);
+                assert!(matches!(received(&events).await, SttEvent::Failed(_)));
+                assert!(server.stays_alone(Duration::from_millis(100)).await);
+            } else {
+                second.say(said("Bonjour.")).await;
+                second
+                    .say(json!({"serverContent": {"generationComplete": true}}))
+                    .await;
+                assert!(matches!(
+                    received(&events).await,
+                    SttEvent::Final { id: 1, text, .. } if text == "Bonjour."
+                ));
+            }
+            orders.send(Cmd::Stop).unwrap();
+            running.await.unwrap();
+            assert!(events.try_iter().next().is_none(), "un texte de trop");
+        }
+    }
+
+    /// Rien du tout après l'appui : la connexion était morte, il repart sur
+    /// une autre ; pas s'il n'est plus gardé en entier.
+    #[tokio::test]
+    async fn a_press_nobody_heard_goes_out_again() {
+        let server = FakeServer::start().await;
+        for kept in [true, false] {
+            let (mut worker, events) = worker_on(&server, Mode::Dictation);
+            worker.utterance = Some(waiting(Instant::now()));
+            worker.recent_start = usize::from(!kept);
+            worker.on_deadline().await;
+            assert_eq!(worker.connecting.is_some(), kept);
+            assert_eq!(worker.utterance.is_some(), kept);
+            assert_eq!(events.try_recv().is_err(), kept);
+        }
+    }
+
+    /// Google écrit encore : l'attente repart, 10 s au plus après le
+    /// relâchement, et ne raccourcit jamais.
+    #[tokio::test]
+    async fn text_still_coming_delays_the_failure() {
+        let server = FakeServer::start().await;
+        let (mut worker, _events) = worker_on(&server, Mode::Dictation);
+        let now = Instant::now();
+        let mut after = |released: Instant, deadline: Instant| {
+            worker.utterance = Some(Utterance {
+                deadline: Some(deadline),
+                ..waiting(released)
+            });
+            worker.dictation_item(Incoming::Interim("Bon".into()));
+            worker.utterance.take().unwrap().deadline.unwrap()
+        };
+        assert!(after(now, now) >= now + FINAL_TIMEOUT);
+        let long_ago = now - Duration::from_secs(9);
+        assert_eq!(after(long_ago, now), long_ago + STILL_WRITING);
+        let late = now + Duration::from_secs(4);
+        assert_eq!(after(long_ago, late), late);
+    }
+
+    /// Un appui commencé avant la réponse du précédent : la connexion change,
+    /// et le texte en retard n'y entre pas.
+    #[tokio::test]
+    async fn a_press_never_gets_the_text_of_the_one_before() {
+        let server = FakeServer::start().await;
+        let (mut worker, _events) = worker_on(&server, Mode::Dictation);
+        worker.on_begin().await;
+        let _first = open_attempt(&mut worker, &server, None).await;
+        assert!(worker.conn.is_some());
+        worker.on_begin().await;
+        assert!(worker.conn.is_none() && worker.connecting.is_some());
+        assert_eq!(worker.utterance.as_ref().map(|u| u.id), Some(2));
     }
 
     /// Sous-titres : ouverts sans attendre de son ; après une coupure, l'audio

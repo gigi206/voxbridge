@@ -1719,7 +1719,7 @@ api_key_not_valid_in_an = "chave de API inválida para um cabeçalho HTTP"
 refusal = "recusa {code}: {reason}"
 connection_closed_before_the_setup = "conexão encerrada antes do setup"
 gemini_new_session_10_min_limit = "Gemini: nova sessão (limite de 10 min)"
-gemini_no_text_received_within_3 = "Gemini: nenhum texto recebido em até 3 s"
+text_not_received_in_time = "Gemini: texto não recebido a tempo"
 
 [gemini_text]
 quota_reached = "cota atingida ({message})"

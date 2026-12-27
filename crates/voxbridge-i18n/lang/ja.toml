@@ -1721,7 +1721,7 @@ api_key_not_valid_in_an = "APIキーはHTTPヘッダーに使えません"
 refusal = "拒否{code}：{reason}"
 connection_closed_before_the_setup = "セットアップ前に接続が閉じられました"
 gemini_new_session_10_min_limit = "Gemini：新しいセッション（上限10分）"
-gemini_no_text_received_within_3 = "Gemini：3秒以内にテキストを受信できませんでした"
+text_not_received_in_time = "Gemini：時間内にテキストを受信できませんでした"
 
 [gemini_text]
 quota_reached = "利用枠に達しました（{message}）"
