@@ -44,6 +44,9 @@ const SILENT_PEAK: f32 = 0.003;
 /// Dictée : attente la plus longue après le relâchement, tant que Google écrit
 /// encore ; moins que celle de l'appli (15 s).
 const STILL_WRITING: Duration = Duration::from_secs(10);
+/// Dictée : passé ce délai après le relâchement, l'appui ne repart plus : la
+/// connexion (4 s) et le texte (3 s) viendraient après l'attente de l'appli.
+const LAST_RESEND: Duration = Duration::from_millis(7_500);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TranscribeConfig {
@@ -143,7 +146,8 @@ impl GeminiStt {
     }
 
     /// Dictée : relâchement ; le texte arrive en [`SttEvent::Final`], ou
-    /// [`SttEvent::Failed`] s'il ne vient pas dans les 3 s.
+    /// [`SttEvent::Failed`] s'il ne vient pas : 15 s au plus, l'appui reparti
+    /// une fois compris.
     pub fn end(&self) {
         let _ = self.tx.send(Cmd::End);
     }
@@ -882,13 +886,14 @@ impl Worker {
     }
 
     /// Recommence l'appui en cours sur une connexion neuve, avec tout son son.
-    /// Une seule fois, l'appli n'attendrait pas la suivante ; jamais s'il n'est
-    /// plus gardé en entier, ni après un texte.
+    /// Une seule fois, et tant que l'appli l'attend ; jamais s'il n'est plus
+    /// gardé en entier, ni après un texte.
     fn resend(&mut self) -> bool {
         let Some(u) = &mut self.utterance else {
             return false;
         };
-        if u.resent || !u.texts.is_empty() || u.from != self.recent_start {
+        let too_late = u.released.is_some_and(|r| r.elapsed() > LAST_RESEND);
+        if u.resent || too_late || !u.texts.is_empty() || u.from != self.recent_start {
             return false;
         }
         u.resent = true;
@@ -1333,6 +1338,20 @@ mod tests {
             assert_eq!(worker.connecting.is_some(), kept);
             assert_eq!(worker.utterance.is_some(), kept);
             assert_eq!(events.try_recv().is_err(), kept);
+        }
+    }
+
+    /// Connexion perdue longtemps après le relâchement : la reprise finirait
+    /// après l'attente de l'appli, qui passe tout de suite au relais.
+    #[tokio::test]
+    async fn a_press_lost_too_late_does_not_go_out_again() {
+        let server = FakeServer::start().await;
+        for (seconds, again) in [(7, true), (9, false)] {
+            let (mut worker, events) = worker_on(&server, Mode::Dictation);
+            worker.utterance = Some(waiting(Instant::now() - Duration::from_secs(seconds)));
+            worker.lost("fermée".into()).await;
+            assert_eq!(worker.connecting.is_some(), again, "{seconds} s");
+            assert_eq!(events.try_recv().is_err(), again, "{seconds} s");
         }
     }
 

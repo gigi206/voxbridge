@@ -63,7 +63,7 @@ const LEVEL_EVERY: Duration = Duration::from_millis(40);
 const SILENT_PEAK: f32 = 0.003;
 /// Attente maximale du texte de Gemini après le relâchement. Le moteur
 /// abandonne de lui-même avant : deux fois 3 s et l'ouverture d'une session
-/// (4 s), l'appui coupé repartant une fois.
+/// (4 s), l'appui coupé repartant une fois, tant qu'il en reste le temps.
 const GEMINI_WAIT: Duration = Duration::from_secs(15);
 /// Attente maximale de l'arrêt du thread de dictée.
 const STOP_WAIT: Duration = Duration::from_secs(1);
