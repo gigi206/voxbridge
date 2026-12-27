@@ -15,8 +15,12 @@ jobs:
     # Même CUDA (12.4) et même g++-13 qu'ici : ceux des paquets d'Ubuntu.
     runs-on: ubuntu-26.04
     timeout-minutes: 150
+    # Tout le code tiers de la construction tourne ici : aucun droit d'écrire
+    # dans le dépôt.
     permissions:
-      contents: write # créer la publication
+      contents: read
+    outputs:
+      cache: appimage-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,6 +52,7 @@ jobs:
       # sert pas au suivant.
       - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
         with:
+          version: 2026.12.16 # mise
           cache: false
 
       - name: Construire l'AppImage
@@ -65,12 +70,37 @@ jobs:
           echo "$shown"
           [[ $shown == "voxbridge $VOXBRIDGE_VERSION" ]]
 
-      - name: Publier
+      # Par le cache, et seulement pour un tag : le sien n'est lu que par lui.
+      # Celui d'une branche l'est par les demandes de fusion, et un artefact
+      # par qui peut lire le dépôt : la publication, elle, reste masquée.
+      - name: Garder l'AppImage pour la publication
         if: github.ref_type == 'tag'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: dist
+          key: appimage-${{ github.run_id }}-${{ github.run_attempt }}
+
+  publication:
+    needs: appimage
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # créer la publication
+    steps:
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: dist
+          key: ${{ needs.appimage.outputs.cache }}
+          fail-on-cache-miss: true
+
+      # Rien de ce qui a été construit n'est lancé ici.
+      - name: Publier
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           (cd dist && sha256sum ./*.AppImage >SHA256SUMS)
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes \
-            --title "voxbridge $VOXBRIDGE_VERSION" \
-            "$VOXBRIDGE_APPIMAGE_OUT" dist/SHA256SUMS
+            --title "voxbridge ${GITHUB_REF_NAME#v}" \
+            dist/*.AppImage dist/SHA256SUMS

@@ -13,6 +13,17 @@
   "timezone": "Europe/Paris",
   "minimumReleaseAge": "7 days",
   "osvVulnerabilityAlerts": true,
+  "customManagers": [
+    {
+      "description": "Version de mise dans la construction chez GitHub : Renovate ne la connaît pas.",
+      "customType": "regex",
+      "managerFilePatterns": ["/^\\.github/workflows/.+\\.yml$/"],
+      "matchStrings": ["version: (?<currentValue>\\S+) # mise"],
+      "depNameTemplate": "jdx/mise",
+      "datasourceTemplate": "github-releases",
+      "extractVersionTemplate": "^v(?<version>.+)$"
+    }
+  ],
   "packageRules": [
     {
       "description": "Ce qui ne devrait rien casser : un seul lot par semaine.",
