@@ -216,12 +216,20 @@ pub fn foreign() -> Option<&'static Path> {
     static FOREIGN: OnceLock<Option<PathBuf>> = OnceLock::new();
     let find = || {
         let maps = std::fs::read_to_string("/proc/self/maps").ok()?;
-        loaded_elsewhere(&maps, place()?.dir())
+        loaded_elsewhere(&maps, &real(place()?.dir()))
     };
     if libraries() != Libraries::InUse {
         return None;
     }
     FOREIGN.get_or_init(find).as_deref()
+}
+
+/// `dir` tel que le système le voit, sans les liens qui mènent à lui (cache
+/// déplacé sur un autre disque) ; lui-même peut avoir été supprimé.
+fn real(dir: &Path) -> PathBuf {
+    let parent = dir.parent().and_then(|p| p.canonicalize().ok());
+    let found = parent.zip(dir.file_name()).map(|(p, name)| p.join(name));
+    found.unwrap_or_else(|| dir.to_owned())
 }
 
 /// La plus grosse de ces bibliothèques, si elle est chargée (`maps` : la
@@ -278,6 +286,24 @@ mod tests {
             None
         );
         assert_eq!(loaded_elsewhere(&maps("/usr/lib/libc.so.6"), own), None);
+    }
+
+    /// Cache déplacé, un lien à sa place : le système nomme le vrai dossier.
+    #[test]
+    fn a_moved_cache_is_still_ours() {
+        let root = std::env::temp_dir().join(format!("voxbridge-cache-lie-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let moved = root.join("disque/nvidia/cuda-12.4");
+        std::fs::create_dir_all(&moved).unwrap();
+        std::os::unix::fs::symlink(root.join("disque"), root.join("cache")).unwrap();
+        let own = root.join("cache/nvidia/cuda-12.4");
+        let truth = moved.canonicalize().unwrap();
+        let there = real(&own);
+        std::fs::remove_dir(&moved).unwrap();
+        let deleted = real(&own);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!([there, deleted], [truth.clone(), truth]);
+        assert_eq!(real(&own), own);
     }
 
     #[test]

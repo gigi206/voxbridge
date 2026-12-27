@@ -1123,7 +1123,9 @@ impl VoxApp {
         kit::list_label(ui, tr!("conversation_page.computed_on"));
         // Une carte qui ne convient pas : le choix reste gardé, le processeur
         // sert.
-        let card = gpu::card_code().and(without.map_or(Ok(()), |why| Err(why.to_owned())));
+        let card = gpu::card_code()
+            .and_then(|()| gpu::voices_driver())
+            .and(without.map_or(Ok(()), |why| Err(why.to_owned())));
         let s = &mut self.cfg.subtitles;
         if kit::choice(
             ui,

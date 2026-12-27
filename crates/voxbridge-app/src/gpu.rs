@@ -137,10 +137,8 @@ fn built_with() -> Option<(u32, u32)> {
     major_minor(nvidia::version())
 }
 
-/// Refus d'un pilote trop ancien pour Hibiki : c'est le pilote qui finit de
-/// compiler son code pour la carte (PTX), et il ne lit pas celui d'un CUDA plus
-/// récent que lui. Le suivi des voix, compilé d'avance, n'en dépend pas. Tant
-/// que rien ne le dit, rien n'est refusé.
+/// Refus d'un pilote qui s'arrête avant le CUDA `built`. Tant que rien ne le
+/// dit, rien n'est refusé.
 fn driver_fits(
     built: Option<(u32, u32)>,
     driver: Option<Result<(u32, u32), String>>,
@@ -155,7 +153,27 @@ fn driver_fits(
     }
 }
 
-/// Le pilote peut lire le code d'Hibiki, sans attendre.
+/// Le CUDA qu'il faut au suivi des voix, compilé d'avance : une bibliothèque
+/// CUDA marche avec tout pilote de la même version majeure.
+fn any_minor(built: (u32, u32)) -> (u32, u32) {
+    (built.0, 0)
+}
+
+/// Le pilote peut servir au suivi des voix, sans attendre.
+pub fn voices_driver() -> Result<(), String> {
+    let built = built_with().map(any_minor);
+    driver_fits(built, built.and_then(|_| asked(&DRIVER, driver)))
+}
+
+/// Comme [`voices_driver`], en attendant `nvidia-smi` au besoin.
+fn voices_driver_now() -> Result<(), String> {
+    let built = built_with().map(any_minor);
+    driver_fits(built, built.map(|_| waited(&DRIVER, driver)))
+}
+
+/// Le pilote peut lire le code d'Hibiki, sans attendre : c'est lui qui finit
+/// de le compiler pour la carte (PTX), et il ne lit pas celui d'un CUDA plus
+/// récent que lui.
 pub fn hibiki_driver() -> Result<(), String> {
     let built = built_with();
     driver_fits(built, built.and_then(|_| asked(&DRIVER, driver)))
@@ -172,7 +190,7 @@ pub fn hibiki_driver_now() -> Result<(), String> {
 /// Où calculer le suivi des voix ; `wanted` : la carte graphique est demandée.
 /// Peut attendre `nvidia-smi` (jamais dans le fil de la fenêtre).
 pub fn voices_compute(wanted: bool) -> Compute {
-    match wanted.then(card_code_now) {
+    match wanted.then(|| card_code_now().and_then(|()| voices_driver_now())) {
         None => Compute::Processor,
         Some(Ok(())) => Compute::Card,
         Some(Err(why)) => Compute::Unfit(why),
@@ -276,7 +294,10 @@ mod tests {
         let driver = |major, minor| Some(Ok((major, minor)));
         let why = driver_fits(Some((12, 4)), driver(12, 3)).unwrap_err();
         assert!(why.contains("12.4") && why.contains("12.3"), "{why}");
-        // Même version majeure : ne suffit pas.
+        // Même version majeure : suffit au suivi des voix, pas à Hibiki.
+        let voices = Some(any_minor((12, 4)));
+        assert!(driver_fits(voices, driver(12, 0)).is_ok());
+        assert!(driver_fits(voices, driver(11, 8)).is_err());
         assert!(driver_fits(Some((13, 3)), driver(13, 0)).is_err());
         assert!(driver_fits(Some((12, 4)), driver(12, 4)).is_ok());
         assert!(driver_fits(Some((12, 4)), driver(13, 0)).is_ok());

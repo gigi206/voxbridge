@@ -174,15 +174,16 @@ impl LocalModel {
 
     /// Usages servis : llama.cpp sert d3-mini et Hy-MT3 ; les bibliothèques de
     /// NVIDIA, Hibiki si le pilote lui suffit et, une fois là, le suivi des
-    /// voix (qui s'en passe).
-    pub(super) fn parts(self) -> Vec<LocalPart> {
+    /// voix (qui s'en passe) s'il est demandé sur la carte.
+    pub(super) fn parts(self, cfg: &AppConfig) -> Vec<LocalPart> {
+        let voices = cfg.subtitles.speakers_gpu && nvidia::libraries() != Libraries::Missing;
         match self {
             LocalModel::LlamaCpp => vec![LocalPart::D3Mini, LocalPart::HyMt3],
             LocalModel::NvidiaLibraries => HibikiWeights::ALL
                 .map(LocalPart::Hibiki)
                 .into_iter()
                 .filter(|_| gpu::hibiki_driver().is_ok())
-                .chain((nvidia::libraries() != Libraries::Missing).then_some(LocalPart::Diarizer))
+                .chain(voices.then_some(LocalPart::Diarizer))
                 .collect(),
             other => vec![other.part()],
         }
@@ -279,7 +280,10 @@ impl LocalModel {
             LocalModel::Hibiki(w) => w,
             // Le suivi des voix tient sur une carte trop petite pour Hibiki.
             LocalModel::NvidiaLibraries => {
-                return gpu::card_here().and_then(|()| gpu::card_code()).err();
+                return gpu::card_here()
+                    .and_then(|()| gpu::card_code())
+                    .and_then(|()| gpu::voices_driver())
+                    .err();
             }
             _ => HibikiWeights::default(),
         };
@@ -789,7 +793,12 @@ impl VoxApp {
         {
             return None;
         }
-        let used = |parts: &[LocalPart]| model.parts().iter().any(|p| parts.contains(p));
+        // Pas encore chargées, ou refusées par le pilote : rien ne s'en sert.
+        if model == LocalModel::NvidiaLibraries && nvidia::libraries() != Libraries::InUse {
+            return None;
+        }
+        let own = model.parts(&self.cfg);
+        let used = |parts: &[LocalPart]| own.iter().any(|p| parts.contains(p));
         if self.analysis.running() && used(self.analysis.parts_in_use()) {
             return Some(crate::i18n::tr!("local_models.a_file_analysis_uses_it"));
         }
@@ -1164,9 +1173,8 @@ pub(super) fn model_pages(
         })
         .cloned()
         .collect();
-    super::models_page::used_pages(&list, |e| {
-        model.parts().iter().any(|part| e.parts.contains(part))
-    })
+    let own = model.parts(cfg);
+    super::models_page::used_pages(&list, |e| own.iter().any(|part| e.parts.contains(part)))
 }
 
 /// La voix `voice` de Pocket en `language` est celle de l'usage `usage`
@@ -1378,6 +1386,21 @@ mod tests {
                 assert_eq!(asks, engine.needs_gpu(), "{engine}");
             }
         }
+    }
+
+    /// Le suivi des voix sur le processeur se passe des bibliothèques de
+    /// NVIDIA.
+    #[test]
+    fn voices_followed_on_the_processor_do_not_hold_the_nvidia_libraries() {
+        let mut cfg = AppConfig::default();
+        let follows = |cfg: &AppConfig| {
+            let parts = LocalModel::NvidiaLibraries.parts(cfg);
+            parts.contains(&LocalPart::Diarizer)
+        };
+        cfg.subtitles.speakers_gpu = true;
+        assert!(follows(&cfg));
+        cfg.subtitles.speakers_gpu = false;
+        assert!(!follows(&cfg));
     }
 
     #[test]
