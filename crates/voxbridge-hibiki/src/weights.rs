@@ -99,6 +99,21 @@ pub fn download_size(weights: HibikiWeights) -> Option<u64> {
     Some(pinned(weights).files.iter().map(|(_, size, _)| size).sum())
 }
 
+/// Octets que [`download`] écrirait, fichiers communs déjà là déduits.
+pub fn to_write(weights: HibikiWeights) -> Option<u64> {
+    let place = place(weights)?;
+    let files = pinned(weights).files;
+    Some(voxbridge_fetch::to_write(place.dir(), files, &all_dirs()))
+}
+
+/// Dossiers où reprendre un fichier : Mimi et le tokenizer changent moins
+/// souvent que le modèle, et sont les mêmes dans l'autre variante ou dans une
+/// révision d'avant.
+fn all_dirs() -> Vec<PathBuf> {
+    let places = HibikiWeights::ALL.into_iter().filter_map(place);
+    places.flat_map(|p| p.dirs()).collect()
+}
+
 /// Télécharge les poids dans un dossier `.partial`, vérifie chaque fichier
 /// (taille et SHA-256) puis renomme le dossier : les poids ne sont jamais
 /// vus comme présents s'ils sont incomplets.
@@ -118,17 +133,11 @@ pub fn download(
             name.replace('@', "%40")
         )
     };
-    // Mimi et le tokenizer changent moins souvent que le modèle : pris dans
-    // l'autre variante ou dans une révision d'avant.
-    let others = || {
-        let places = HibikiWeights::ALL.into_iter().filter_map(self::place);
-        places.flat_map(|p| p.dirs()).collect()
-    };
     voxbridge_fetch::install(
         dir,
         pin.files,
         url,
-        others,
+        all_dirs,
         on_progress,
         cancel,
         FetchLimits::DEFAULT,

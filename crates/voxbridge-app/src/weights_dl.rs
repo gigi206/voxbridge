@@ -24,6 +24,19 @@ pub fn download_size(weights: HibikiWeights) -> Option<u64> {
     }
 }
 
+/// Octets qu'il faudrait écrire, fichiers déjà là déduits.
+pub fn to_write(weights: HibikiWeights) -> Option<u64> {
+    #[cfg(feature = "hibiki")]
+    {
+        voxbridge_hibiki::weights::to_write(weights)
+    }
+    #[cfg(not(feature = "hibiki"))]
+    {
+        let _ = weights;
+        None
+    }
+}
+
 /// Dossiers de ces poids ; aucun sans Hibiki dans le programme.
 pub fn place(weights: HibikiWeights) -> Option<Place> {
     #[cfg(feature = "hibiki")]

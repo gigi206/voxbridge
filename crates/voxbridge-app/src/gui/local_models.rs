@@ -273,6 +273,12 @@ impl LocalModel {
     /// Octets à écrire pour l'avoir, `started` étant déjà là d'un
     /// téléchargement arrêté.
     fn to_write(self, started: u64) -> u64 {
+        // L'autre variante a déjà les fichiers communs.
+        if let LocalModel::Hibiki(w) = self
+            && let Some(left) = weights_dl::to_write(w)
+        {
+            return left;
+        }
         let download = self.sizes().map_or(0, |(download, _)| download);
         download.saturating_sub(started) + self.unpacked()
     }
@@ -623,7 +629,7 @@ impl LocalModels {
         for &model in models {
             let disk = self.status(model);
             total += disk.taken();
-            if matches!(model, LocalModel::Hibiki(_)) && disk.present {
+            if matches!(model, LocalModel::Hibiki(_)) && disk.present && !disk.outdated() {
                 let whole = model.sizes().map_or(0, |(_, whole)| whole);
                 shared = shared.max(whole.saturating_sub(disk.size));
             }

@@ -287,6 +287,22 @@ pub struct DownloadProgress {
     pub total: u64,
 }
 
+/// Octets que [`install`] écrirait : les fichiers ni déjà là (dossier final ou
+/// partiel), ni réutilisables d'un des dossiers `others` (même nom et même
+/// taille), moins ce qu'un essai précédent en a déjà écrit.
+pub fn to_write(dir: &Path, files: &[PinnedFile], others: &[PathBuf]) -> u64 {
+    let partial = sibling(dir, "partial");
+    let started = if dir.exists() { dir } else { &partial };
+    files
+        .iter()
+        .filter(|&&(name, size, _)| {
+            let here = |d: &Path| d.join(name).metadata().is_ok_and(|m| m.len() == size);
+            !here(dir) && !here(&partial) && !others.iter().any(|o| here(o))
+        })
+        .map(|&(name, size, _)| size - resumable(&started.join(name), size))
+        .sum()
+}
+
 /// Rend `dir` complet : télécharge dans `<dir>.partial` les fichiers absents
 /// (ou identiques dans un des dossiers `others`, liés ou copiés), vérifie chacun
 /// (taille et SHA-256) puis renomme le dossier : `dir` n'est jamais vu comme
@@ -313,22 +329,7 @@ pub fn install(
         return Ok(());
     }
     let partial = sibling(dir, "partial");
-    // Place à prévoir : fichiers ni déjà là (dossier final ou partiel), ni
-    // réutilisables d'une autre variante (même nom et même taille), moins ce
-    // qu'un essai précédent en a déjà écrit.
-    let reusable = others();
-    let needed: u64 = files
-        .iter()
-        .filter(|&&(name, size, _)| {
-            let here = |d: &Path| d.join(name).metadata().is_ok_and(|m| m.len() == size);
-            !here(dir) && !here(&partial) && !reusable.iter().any(|o| here(o))
-        })
-        .map(|&(name, size, _)| {
-            let started = if dir.exists() { dir } else { &partial };
-            size - resumable(&started.join(name), size)
-        })
-        .sum();
-    check_space(parent, needed)?;
+    check_space(parent, to_write(dir, files, &others()))?;
     // Dossier final incomplet (fichier tronqué ou disparu) : il redevient un
     // dossier partiel, dont les fichiers intacts ne sont pas retéléchargés.
     if dir.exists() {
@@ -1298,6 +1299,9 @@ mod tests {
             vec![("commun", common.clone()), ("modele", changed)],
             Serve::Ranges,
         );
+        // La place demandée est celle de ce qui manque.
+        assert_eq!(to_write(place.dir(), files, &[]), 5300);
+        assert_eq!(to_write(place.dir(), files, &place.dirs()), 300);
         install(
             place.dir(),
             files,
