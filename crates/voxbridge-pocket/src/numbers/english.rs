@@ -52,7 +52,7 @@ const SCALES: [(u64, &str); 5] = [
 pub(crate) fn counts(word: &str) -> bool {
     ONES.contains(&word)
         || TENS.contains(&word)
-        || word == "hundred"
+        || ["hundred", "point"].contains(&word)
         || SCALES.iter().any(|(_, scale)| scale.trim_start() == word)
 }
 
@@ -439,11 +439,14 @@ fn lasts(before: &str, n: u16, after: &str) -> bool {
         words.next().unwrap_or_default(),
     );
     let lower = last.to_lowercase();
-    let capital = last.starts_with(char::is_uppercase);
+    // « Tesla 3s », pas « The HTTP 15s timeout ».
+    let capital = last.starts_with(char::is_uppercase) && last.contains(char::is_lowercase);
     let inside = !previous.is_empty() && !previous.ends_with(['.', '!', '?', ':']);
     let age = ["under", "over"].contains(&&*lower)
         && (capital || ["all", "for", "the"].contains(&&*previous.to_lowercase()));
-    if last == "iPhone" || capital && inside || age || counts(&lower) && !lower.is_empty() {
+    // « I bought three 15s. », pas « three 45s rounds ».
+    let several = n >= 10 && counts(&lower) && !lower.is_empty() && !after.starts_with(' ');
+    if last == "iPhone" || capital && inside || age || several {
         return false;
     }
     // « 2s, 10s and 40s », « the 80s and 90s ».
@@ -660,7 +663,7 @@ static AROUND_MONEY: LazyLock<[(Regex, &str); 6]> = LazyLock::new(|| {
         (r"\b(A|AU|C|CA|HK|NZ|S)\$~(\d)".to_owned(), "${1} $$${2}"),
         // « $80k-100k », « £5-10 », puis « £5-£10 ».
         (
-            format!(r"({SIGN})~(\d[\d,.]*(?:{SCALE}))~[-–]~(\d)"),
+            format!(r"({SIGN})~(\d[\d,.]*(?:{SCALE}))[-–](\d)"),
             "${1}${2} to ${1}${3}",
         ),
         (
@@ -788,8 +791,9 @@ fn separators(text: &str) -> String {
     })
 }
 
-/// « the #1 song ».
-static RANK: LazyLock<Regex> = LazyLock::new(|| rules::pattern(r"(^|[\s(])#(\d+)\b", ""));
+/// « the #1 song », « order number #4521 ».
+static RANK: LazyLock<Regex> =
+    LazyLock::new(|| rules::pattern(r"(?:(\b(?:[nN]umber|[nN]o\.):? )|(^|[\s(]))#(\d+)\b", ""));
 
 /// « 40 hours/week », « 3 times/day » ; pas « 1 day/week/month », un choix.
 static PER: LazyLock<Regex> =
@@ -798,7 +802,10 @@ static PER: LazyLock<Regex> =
 /// Ce qui est propre à l'anglais, mis en mots ; les nombres qui restent le
 /// sont par les règles communes.
 pub(super) fn prepared(text: &str) -> String {
-    let mut s = RANK.replace_all(text, "${1}number ${2}").into_owned();
+    let mut s = replace(&RANK, text, |c, _| match c.get(1) {
+        Some(said) => format!("{}{}", said.as_str(), &c[3]),
+        None => format!("{}number {}", &c[2], &c[3]),
+    });
     s = replace(&PER, &s, |c, after| match after.starts_with('/') {
         true => c[0].to_owned(),
         false => format!("{} per {}", &c[1], &c[2]),

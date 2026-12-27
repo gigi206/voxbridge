@@ -27,19 +27,17 @@ pub(crate) const SIGN: &str = r"\bUS\$|\bR\$|[€$£¥]";
 pub(crate) fn apply<F>(
     text: String,
     rules: &[(Regex, F)],
-    write: impl Fn(&F, &Captures) -> String,
+    write: impl Fn(&F, &Captures, &str) -> String,
 ) -> String {
     let mut s = text;
     for (re, f) in rules {
         if re.is_match(&s) {
-            s = re.replace_all(&s, |c: &Captures| write(f, c)).into_owned();
+            s = replace(re, &s, |c, after| write(f, c, after));
         }
     }
     if let Some((last, f)) = rules.last() {
         while last.is_match(&s) {
-            s = last
-                .replace_all(&s, |c: &Captures| write(f, c))
-                .into_owned();
+            s = replace(last, &s, |c, after| write(f, c, after));
         }
     }
     s
@@ -346,13 +344,14 @@ const PORTUGUESE_OPENERS: [&str; 36] = [
 
 /// Les mêmes en français et en anglais : après « la vitamine C. », « World War
 /// I. », ils disent que la phrase est finie.
-pub(crate) const FRENCH_OPENERS: [&str; 62] = [
-    "Alors", "Après", "Au", "Aucun", "Aucune", "Aujourd", "Aussi", "Aux", "Avant", "Avec", "Ce",
-    "Cela", "Celui", "Ces", "Cet", "Cette", "Chaque", "Comme", "Comment", "Dans", "De", "Depuis",
-    "Des", "Du", "Elle", "Elles", "En", "Ensuite", "Est", "Et", "Il", "Ils", "Je", "La", "Le",
-    "Les", "Leur", "Leurs", "Lors", "Mais", "Nous", "On", "Or", "Ou", "Par", "Pour", "Pourquoi",
-    "Puis", "Quand", "Que", "Qui", "Sa", "Sans", "Selon", "Ses", "Si", "Son", "Sur", "Tous", "Un",
-    "Une", "Vous",
+const FRENCH_OPENERS: [&str; 77] = [
+    "Alors", "Après", "Au", "Aucun", "Aucune", "Aujourd", "Aussi", "Aux", "Avant", "Avec", "Bon",
+    "Bonne", "Ce", "Cela", "Celui", "Ces", "Cet", "Cette", "Chaque", "Comme", "Comment", "Dans",
+    "De", "Depuis", "Des", "Du", "Elle", "Elles", "En", "Ensuite", "Est", "Et", "Il", "Ils", "Je",
+    "La", "Le", "Les", "Leur", "Leurs", "Lors", "Ma", "Mais", "Merci", "Mes", "Mon", "Nos",
+    "Notre", "Nous", "On", "Or", "Ou", "Par", "Pour", "Pourquoi", "Pourriez", "Pouvez", "Puis",
+    "Quand", "Que", "Qui", "Sa", "Sans", "Selon", "Ses", "Si", "Son", "Sur", "Tous", "Un", "Une",
+    "Veuillez", "Voici", "Vos", "Votre", "Vous", "À",
 ];
 const ENGLISH_OPENERS: [&str; 54] = [
     "After", "All", "Also", "Although", "An", "And", "As", "At", "Because", "Before", "But", "By",
@@ -404,6 +403,20 @@ pub(crate) fn links(text: &str, language: Language) -> bool {
     known.contains(&first) && !numbered
 }
 
+/// `word` fait corps avec la liaison par laquelle `after` commence (« plutôt |
+/// que », « even | if »).
+pub(crate) fn holds(word: &str, after: &str, language: Language) -> bool {
+    let known: &[&str] = match language {
+        Language::French => &[
+            "ainsi", "alors", "bien", "même", "moins", "plutôt", "sauf", "tandis", "tel", "telle",
+            "telles", "tels",
+        ],
+        Language::English => &["even", "rather", "such"],
+        _ => &[],
+    };
+    known.contains(&word) && links(after, language)
+}
+
 /// `word` annonce ce qui le suit, sans s'arrêter là (« cette | année »).
 pub(crate) fn announces(word: &str, language: Language) -> bool {
     let known: &[&str] = match language {
@@ -434,9 +447,19 @@ pub(crate) fn announces(word: &str, language: Language) -> bool {
 pub(crate) fn a_sentence_opens(text: &str, language: Language) -> bool {
     let mut words = text.split_whitespace();
     let (first, second) = (words.next().unwrap_or_default(), words.next());
-    language == Language::French && first.chars().nth(1).is_some_and(|c| "'’".contains(c))
+    let mut letters = first.chars().skip(1);
+    // « L'équipe », pas « J. D'Ormesson ».
+    let elided = letters.next().is_some_and(|c| "'’".contains(c))
+        && letters.next().is_some_and(char::is_lowercase);
+    let capital = first.starts_with(char::is_uppercase);
+    language == Language::French && capital && elided
         || opens_a_sentence(first_word(first), language)
             && second.is_none_or(|word| !word.starts_with(char::is_uppercase))
+}
+
+/// `word` salue celui qu'il nomme : « Bonjour M. », pas « Julie M. ».
+pub(crate) fn greets(word: &str) -> bool {
+    ["Bonjour", "Bonsoir", "Cher", "Merci", "Non", "Oui", "Salut"].contains(&word)
 }
 
 /// `word`, une majuscule en tête, commence souvent une phrase : ce n'est pas

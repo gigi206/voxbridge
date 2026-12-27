@@ -411,10 +411,10 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         rule(rules::SERIES, |_, c| rules::series(c)),
         // Intervalles, avant que les heures et les milliers n'écrivent un des
         // nombres en mots (« 7:30-9:30 », « 1.500-2.000 ») ; entre deux
-        // espaces, seulement deux heures ou deux milliers : « at 7:30 – 30
-        // minutes before » n'en est pas un.
+        // espaces, seulement deux heures (« 8:30 – 12 Uhr ») ou deux milliers :
+        // « at 7:30 – 30 minutes before » n'en est pas un.
         rule(
-            r"(\d)[-–](\d)|(\d:\d\d)[^\S\r\n][-–]~(\d{1,2}(?::\d\d| [ap]\.m))|\b(\d{3})[^\S\r\n][-–]~([1-9]\d{0,2}[. \u{a0}\u{202f}]\d{3}\b)",
+            r"(\d)[-–](\d)|(\d:\d\d)[^\S\r\n][-–]~(\d{1,2}(?::\d\d| [ap]\.m|~(?:Uhr|uur|horas?|ore|h|noon)\b))|(\d\.\d\d)[^\S\r\n][-–]~(\d{1,2}(?:\.\d\d)?~(?:Uhr|uur)\b)|\b(\d{3})[^\S\r\n][-–]~([1-9]\d{0,2}[. \u{a0}\u{202f}]\d{3}\b)",
             |t, c| {
                 let mut ends = c.iter().skip(1).flatten().map(|m| m.as_str());
                 let (from, to) = (ends.next(), ends.next());
@@ -608,7 +608,7 @@ pub(crate) fn spell_out(text: &str, language: Language) -> String {
         Language::German => german::in_full(&own(text)),
         _ => own(text),
     };
-    rules::apply(s, &RULES, |f, c| f(t, c))
+    rules::apply(s, &RULES, |f, c, _| f(t, c))
 }
 
 #[cfg(test)]

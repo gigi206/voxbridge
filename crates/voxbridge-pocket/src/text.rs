@@ -52,19 +52,25 @@ pub(crate) fn pieces(
 fn split_before_links(clause: &str, language: Language, fits: impl Fn(&str) -> bool) -> Vec<&str> {
     let mut out = Vec::new();
     let mut rest = clause;
-    while !fits(rest) {
-        let spaces: Vec<usize> = rest.match_indices(' ').map(|(i, _)| i).collect();
+    loop {
+        let spaces = || rest.match_indices(' ').map(|(i, _)| i);
+        // Compter le reste entier à chaque morceau serait long, sur un texte
+        // sans ponctuation.
+        let held: Vec<usize> = spaces().take_while(|&i| fits(&rest[..i])).collect();
         // Un mot seul qui déborde passe entier.
-        let Some(&first) = spaces.first() else {
+        let Some(first) = spaces().next() else {
             break;
         };
-        let held = spaces.iter().take_while(|&&i| fits(&rest[..i])).count();
+        if spaces().nth(held.len()).is_none() && fits(rest) {
+            break;
+        }
         let before = |i: usize| rest[..i].rsplit(' ').next().unwrap_or_default();
         // Le début ne suffit pas à faire un morceau.
-        let late = &spaces[held / 4..held];
+        let late = &held[held.len() / 4..];
         let link = |&&i: &&usize| {
             rules::links(&rest[i + 1..], language)
                 && before(i).chars().count() > 2
+                && !rules::holds(before(i), &rest[i + 1..], language)
                 && !rules::links(&rest[i - before(i).len()..], language)
         };
         let full = |&&i: &&usize| {
@@ -72,6 +78,7 @@ fn split_before_links(clause: &str, language: Language, fits: impl Fn(&str) -> b
             word.chars().count() > 3
                 && !rules::counts(word, language)
                 && !rules::announces(word, language)
+                && !rules::holds(word, &rest[i + 1..], language)
         };
         let cut = (late.iter().rfind(link))
             .or_else(|| late.iter().rfind(full))
@@ -154,29 +161,40 @@ static LABEL: LazyLock<Regex> =
 static PRICE_DASH: LazyLock<Regex> =
     LazyLock::new(|| rules::pattern(r"(\d),[-–—]{1,2}($|[^\d\p{L}–—-])", ""));
 
-/// « file(s) », « invité(e)s », « étudiant·e·s », « citoyen.ne.s » : le mot,
-/// puis le pluriel s'il y est. Une lettre seule devant est une fonction
-/// (« f(x) ») ; après un point, « le », « ne » ou « se » seuls sont des mots
-/// (« C'est fini.le lendemain »).
-fn one_ending(text: &str) -> String {
-    static ENDINGS: LazyLock<Regex> = LazyLock::new(|| {
-        let feminine = "[fln]?e|te|se|i?ère|[rt]?rice|euse";
-        rules::pattern(
-            &format!(
-                r"(\p{{L}}{{2}})(?:\((?:(e?s|ren|x)|{feminine})\)(s)?|[·•‧⋅](?:{feminine})(?:[·•‧⋅]?(s))?|\.(?:{feminine})\.(s)|\.e)($|[^\p{{L}}\d(])"
-            ),
-            "",
-        )
+/// « file(s) », « au(x) » ; en français, « invité(e)s », « étudiant·e·s »,
+/// « citoyen.ne.s » : le mot, puis le pluriel s'il y est. Une lettre seule
+/// devant est une fonction (« f(x) ») ; après un point, « le », « ne » ou « se »
+/// seuls sont des mots (« C'est fini.le lendemain »).
+fn one_ending(text: &str, language: Language) -> String {
+    const END: &str = r"($|[^\p{L}\d(])";
+    static PLURAL: LazyLock<Regex> =
+        LazyLock::new(|| rules::pattern(&format!(r"(\p{{L}}{{2}})\((e?s|ren|x)\){END}"), ""));
+    static FEMININE: LazyLock<Regex> = LazyLock::new(|| {
+        let e = "(?:[fln]?e|te|se|i?ère|[rt]?rice|euse)";
+        let p =
+            format!(r"(\p{{L}}{{2}})(?:\({e}\)(s)?|[·•‧⋅]{e}(?:[·•‧⋅]?(s))?|\.{e}\.(s)|\.e){END}");
+        rules::pattern(&p, "")
     });
-    rules::replace(&ENDINGS, text, |c, _| {
-        let plural = (2..=5).find_map(|i| c.get(i)).map_or("", |m| m.as_str());
-        match plural {
-            // « au(x) », pas « max(x) ».
-            "x" if !c[1].ends_with('u') => c[0].to_owned(),
-            // « tous·tes ».
-            "s" if c[1].ends_with(['s', 'x']) => format!("{}{}", &c[1], &c[6]),
-            _ => format!("{}{plural}{}", &c[1], &c[6]),
+    let said = rules::replace(&PLURAL, text, |c, _| {
+        // « au(x) », pas « max(x) ».
+        if &c[2] == "x" && !c[1].ends_with('u') {
+            c[0].to_owned()
+        } else {
+            format!("{}{}{}", &c[1], &c[2], &c[3])
         }
+    });
+    if language != Language::French {
+        return said;
+    }
+    rules::replace(&FEMININE, &said, |c, _| {
+        let several = (2..=4).any(|i| c.get(i).is_some());
+        // « tous·tes ».
+        let plural = if several && !c[1].ends_with(['s', 'x']) {
+            "s"
+        } else {
+            ""
+        };
+        format!("{}{plural}{}", &c[1], &c[5])
     })
 }
 
@@ -187,7 +205,7 @@ fn readable(text: &str, language: Language) -> String {
         let line = LABEL.replace_all(&line, "${1}\u{2060}${2}${3}");
         let line = PRICE_DASH.replace_all(&line, "${1}${2}");
         let line = match language {
-            Language::French | Language::English => one_ending(&line),
+            Language::French | Language::English => one_ending(&line, language),
             _ => line.into_owned(),
         };
         let line = abbreviations::in_full(&line, language);
@@ -214,11 +232,8 @@ fn without_notes(text: &str) -> String {
             "",
         )
     });
-    let code = |line: &str| {
-        ["[0]", "[]", " = ", "{", "()"]
-            .iter()
-            .any(|mark| line.contains(mark))
-    };
+    static CODE: LazyLock<Regex> =
+        LazyLock::new(|| rules::pattern(r"\[0?\]| = |\{|\(\)|\barg[sv]\[|\$\p{L}\w*\[", ""));
     let glued = |after: &str| {
         let mut next = after.chars();
         next.next().is_some_and(|mark| {
@@ -234,7 +249,7 @@ fn without_notes(text: &str) -> String {
     let lines: Vec<String> = text
         .lines()
         .map(|line| {
-            if code(line) {
+            if CODE.is_match(line) {
                 line.to_owned()
             } else {
                 kept(line)
@@ -292,6 +307,22 @@ fn rank(line: &str) -> Option<Rank> {
     })
 }
 
+/// Une ligne qui finit par un prénom et une initiale (« Julie M. ») : une
+/// signature.
+fn signed(line: &str) -> bool {
+    let mut words = line.rsplit(' ');
+    let (last, name) = (
+        words.next().unwrap_or_default(),
+        words.next().unwrap_or_default(),
+    );
+    last.len() == 2
+        && last.starts_with(char::is_uppercase)
+        && last.ends_with('.')
+        && name.starts_with(char::is_uppercase)
+        && name.ends_with(char::is_lowercase)
+        && !rules::greets(name)
+}
+
 /// Phrases et éléments du texte, sans puce ni marque de titre, chacun sur une
 /// ligne. Une fin de ligne qui termine un titre, un élément de liste ou un
 /// paragraphe reçoit un point ; un simple retour à la ligne au milieu d'une
@@ -341,17 +372,24 @@ fn lines(text: &str, language: Language) -> Vec<String> {
             || next.starts_with("- ")
             || numbered.as_ref().is_some_and(|rank| {
                 let first = rank.n == 1 && !(rank.dot && language == Language::German);
-                first || rank.n == last[usize::from(rank.letter)] + 1
+                // Un compte à rebours, des ex æquo, un numéro sauté.
+                first || last[usize::from(rank.letter)] > 0
             });
-        // « une longue prépara-⏎tion » : la voix dit bien « prépara-tion ».
+        // « une longue prépara-⏎tion » : la voix dit bien « prépara-tion » ; pas
+        // « pré-⏎et post-opératoires », ni « A-⏎B- ».
         let word_goes_on = !item
             && next.starts_with(char::is_alphanumeric)
-            && body
-                .strip_suffix('-')
-                .is_some_and(|word| word.ends_with(char::is_alphanumeric));
+            && !["et", "ou", "and", "or"].contains(&rules::first_word(next))
+            && body.strip_suffix('-').is_some_and(|start| {
+                let mut letters = start.chars().rev();
+                let (last, previous) = (letters.next(), letters.next());
+                last.is_some_and(char::is_alphanumeric)
+                    && (previous.is_some_and(char::is_alphanumeric)
+                        || !last.is_some_and(char::is_uppercase))
+            });
         // « la visite de M.⏎Dupont » n'en est pas un.
         let title = body.chars().count() < SHORT_LINE
-            && !abbreviated(body, next, language)
+            && (signed(body) || !abbreviated(body, next, language))
             && (numbered.is_some()
                 || next.starts_with(|c: char| c.is_uppercase() || c.is_ascii_digit()));
         let ends = !word_goes_on && (next.is_empty() || item || title);
@@ -713,6 +751,19 @@ mod tests {
                 "Une longue prépara-tion, un porte-monnaie, avec Jean-Pierre.",
             ),
             (
+                "Des soins pré-\net post-opératoires, groupe A-\nB- absent.",
+                "Des soins pré- et post-opératoires, groupe A- B- absent.",
+            ),
+            // Un compte à rebours, une signature.
+            (
+                "9. Les Affranchis, de Martin Scorsese, sorti en salles en 1990\n8. Pulp Fiction",
+                "Neuf. Les Affranchis, de Martin Scorsese, sorti en salles en mille neuf cent quatre-vingt-dix. huit. Pulp Fiction.",
+            ),
+            (
+                "Avis de Julie M.\nTrès bon produit.",
+                "Avis de Julie emme. Très bon produit.",
+            ),
+            (
                 "Paris est grande\n- Lyon aussi",
                 "Paris est grande. Lyon aussi.",
             ),
@@ -753,6 +804,27 @@ mod tests {
             ),
         ] {
             assert_eq!(pieces(text, language, 1000, words).join(" | "), read);
+        }
+    }
+
+    /// Une phrase trop longue se coupe sans défaire « plutôt que » ni « three
+    /// point five ».
+    #[test]
+    fn a_long_sentence_is_cut_where_it_can_breathe() {
+        use Language::{English, French};
+        for (language, text, read) in [
+            (
+                French,
+                "Il préfère marcher longtemps plutôt que prendre le bus du matin",
+                "Il préfère marcher longtemps. | Plutôt que prendre. | Le bus du matin.",
+            ),
+            (
+                English,
+                "The new release brings version three point five to everyone here",
+                "The new release brings version. | Three point five to everyone here.",
+            ),
+        ] {
+            assert_eq!(pieces(text, language, 6, words).join(" | "), read);
         }
     }
 

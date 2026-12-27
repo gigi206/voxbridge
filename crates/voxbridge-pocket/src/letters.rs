@@ -141,7 +141,8 @@ fn ordinal(n: u64) -> String {
 }
 /// Un mot d'un nombre écrit en toutes lettres.
 pub(crate) fn counts(word: &str) -> bool {
-    const LARGE: [&str; 9] = [
+    const LARGE: [&str; 10] = [
+        "point",
         "une",
         "cent",
         "cents",
@@ -232,10 +233,19 @@ pub(crate) fn spell(word: &str) -> String {
     names.join("-")
 }
 
-type Rule = (Regex, Box<dyn Fn(&Captures) -> String + Send + Sync>);
+type Rule = (Regex, Box<dyn Fn(&Captures, &str) -> String + Send + Sync>);
 fn rule(p: &str, f: impl Fn(&Captures) -> String + Send + Sync + 'static) -> Rule {
+    rule_before(p, move |c, _| f(c))
+}
+/// Une règle qui dépend de ce qui suit l'expression trouvée.
+fn rule_before(p: &str, f: impl Fn(&Captures, &str) -> String + Send + Sync + 'static) -> Rule {
     // <N> : décimales à la virgule.
     (rules::pattern(p, r"(\d+(?:,\d+)?)"), Box::new(f))
+}
+/// `after` commence une phrase, ou il n'y a plus rien : un point le précède.
+fn stop(after: &str) -> &'static str {
+    let ends = after.is_empty() || rules::a_sentence_opens(after, Language::French);
+    if ends { "." } else { "" }
 }
 fn date(d: &str, m: &str, y: &str) -> Option<String> {
     Some(format!("{} {}", day(d, m)?, integer(y)))
@@ -442,7 +452,6 @@ fn between_digits() -> Rule {
 static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
     let units: Vec<&str> = ABBREVIATED.iter().map(|(p, ..)| *p).collect();
     let units = units.join("|");
-    let not_after_a_name = format!("{NOT_A_TITLE}|{FIRST_NAME}");
     let mut r = vec![
         // Adresses.
         rule(r"https?://(?:www\.)?", |_| String::new()),
@@ -467,21 +476,24 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         }),
         rule(r"(\d~)mn\b", |c| format!("{}min", &c[1])),
         // « 2 c. à soupe », « 1/2 c. à c. », « 3 càs ».
-        rule(
-            r"(/)?<N>~(?:c\.?~à~(soupe|café|thé|[sc]\b\.?)|cà([sc])\b)",
-            |c| {
+        rule_before(
+            r"(/)?<N>~(?:c\.?~à~(?:(soupe|café|thé)\b|([sc])\b(\.)?)|cà([sc])\b)",
+            |c, after| {
                 let slash = c.get(1).map_or("", |m| m.as_str());
-                let what = match c.get(3).or(c.get(4)).map_or("", |m| m.as_str()) {
-                    "s" | "s." => "soupe",
-                    "c" | "c." => "café",
-                    written => written,
+                let what = match (c.get(3), c.get(4).or(c.get(6)).map(|m| m.as_str())) {
+                    (Some(written), _) => written.as_str(),
+                    (_, Some("s")) => "soupe",
+                    _ => "café",
                 };
                 let plural = if slash.is_empty() && !is_one(&c[2]) {
                     "s"
                 } else {
                     ""
                 };
-                format!("{slash}{} cuillère{plural} à {what}", &c[2])
+                // Le point de l'abrégé finit aussi la phrase.
+                let ends = c.get(5).is_some() && rules::then_a_capital(after);
+                let end = if ends { "." } else { "" };
+                format!("{slash}{} cuillère{plural} à {what}{end}", &c[2])
             },
         ),
         // Un prix, son nom écrit : « 12,50 euros » se lit comme « 12,50 € ».
@@ -715,8 +727,8 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             },
         ),
         // « Noté 4.5/5 ».
-        rule(r"\b(\d{1,2})\.(\d)~/~((?:5|10|20)\b)", |c| {
-            format!("{},{}/{}", &c[1], &c[2], &c[3])
+        rule(r"(^|[^\d.])(\d{1,2})\.(\d)~/~((?:5|10|20)\b)", |c| {
+            format!("{}{},{}/{}", &c[1], &c[2], &c[3], &c[4])
         }),
         // « 1,80 m » ; pas une surface, un volume ni une vitesse.
         rule(r"\b(\d+),([1-9]\d)~m\b([²³/])?", |c| match c.get(3) {
@@ -950,56 +962,86 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         ),
         // Abréviations.
         // « av. J.-C. », avant les titres : « C. » n'y est pas une initiale. Son
-        // dernier point finit aussi la phrase, à la fin ou devant une majuscule.
-        rule(
-            r"\b(?:(av|apr)\.~(?:J\.~-~C\.|JC\b|ji-cé\b|Jésus-Christ\b)|([aA]vant|[aA]près)~J\.~-~C\.)($|[^\S\r\n]+\p{Lu})?",
-            |c| {
-                let when = match (c.get(2), c.get(1)) {
+        // dernier point finit aussi la phrase, à la fin ou devant une majuscule ;
+        // « arrivé avant J.-C. Dupont » : un nom.
+        rule_before(
+            r"((?:siècles?|millénaires?|ans|\d)~)?\b(?:(av|apr)\.~(?:J\.~-~C\.|JC\b|ji-cé\b|Jésus-Christ\b)|([aA]vant|[aA]près)~J\.~-~C\.)",
+            |c, after| {
+                let capital = rules::then_a_capital(after);
+                let when = match (c.get(3), c.get(2)) {
+                    (Some(_), _) if c.get(1).is_none() && capital && stop(after).is_empty() => {
+                        return c[0].into();
+                    }
                     (Some(when), _) => when.as_str(),
                     (_, Some(av)) if av.as_str() == "av" => "avant",
                     _ => "après",
                 };
-                let end = c.get(3).map_or_else(String::new, |m| format!(".{}", m.as_str()));
-                format!("{when} Jésus-Christ{end}")
+                let era = c.get(1).map_or("", |m| m.as_str());
+                format!("{era}{when} Jésus-Christ{}", if capital { "." } else { "" })
             },
         ),
         // « Karim M. Il est jugé » : une phrase finie par une initiale.
+        rule_before(&format!(r"({FIRST_NAME})M\."), |c, after| {
+            if after.is_empty() || stop(after).is_empty() {
+                c[0].into()
+            } else {
+                format!("{}emme.", &c[1])
+            }
+        }),
+        // « la C.G.T. M. Martinez », « le plan B. M. le maire » : la phrase d'avant
+        // finit par une lettre.
         rule(
-            &format!(
-                r"({FIRST_NAME})M\.([^\S\r\n]+(?:(?:{})[^\S\r\n]+\p{{Ll}}|\p{{Lu}}['’]\p{{Ll}}))",
-                rules::FRENCH_OPENERS.join("|")
-            ),
-            |c| format!("{}emme.{}", &c[1], &c[2]),
+            r"(\p{Lu}\.\p{Lu}\. |\b(?:annexe|bâtiment|catégorie|classe|groupe|lot|plan|point|porte|section|terminal|vitamine|zone) \p{Lu}\. )M\.([^\S\r\n]+(?:\p{Lu}|l[ea]\b|et\b))",
+            |c| format!("{}Monsieur{}", &c[1], &c[2]),
         ),
         // « M. et Mme Dupont », « M. le maire », « M. de Villepin » ; « Karim M.
-        // de meurtre », « Karim M. le 12 mars » : une initiale.
-        monsieur(&not_after_a_name, r"(?:et|ou)[^\S\r\n]+M(?:me|lle|\.)"),
+        // de meurtre », « Karim M. le 12 mars » : une initiale, mais « À Paris M.
+        // le maire ».
+        monsieur(NOT_A_TITLE, r"(?:et|ou)[^\S\r\n]+M(?:me|lle|\.)"),
         monsieur(
-            &not_after_a_name,
+            NOT_A_TITLE,
+            r"(?:l[ea][^\S\r\n]+|l['’])(?i:ambassadeur|bâtonnier|commissaire|consul|curé|député|directeur|gouverneur|juge|maire|ministre|premier|préfet|président|principal|procureur|professeur|proviseur|recteur|secrétaire|sénateur|sous-préfet)\b",
+        ),
+        monsieur(
+            &format!("{NOT_A_TITLE}|{FIRST_NAME}"),
             r"(?:(?:l['’]|l[ea][^\S\r\n]+)\p{L}|(?:d['’]|d(?:e|u|es|e[^\S\r\n]+la)[^\S\r\n]+|de[^\S\r\n]+l['’])\p{Lu})",
         ),
         monsieur(NOT_A_TITLE, r"\p{Lu}"),
         // La voix lit « Monsieur » tout « M. » qui reste (essayé le 2026-12-27) :
         // un sigle perd ses points, une initiale s'épelle.
-        rule(r"\b(?:\p{Lu}\.){3,}", |c| {
+        rule_before(r"\b(?:\p{Lu}\.){3,}", |c, after| {
             if c[0].contains("M.") {
-                text::capital_word(&c[0].replace('.', ""), false, Language::French)
+                let word = c[0].replace('.', "");
+                text::capital_word(&word, false, Language::French) + stop(after)
             } else {
                 c[0].into()
             }
         }),
-        rule(
-            r"(\b\p{Lu}(?:\.[ \u{a0}-]?|[\p{L}'’-]*\p{L}[^\S\r\n]+)|&)M\.($)?",
-            |c| {
-                let ends = &c[1] == "&" || c.get(2).is_some();
-                format!("{}emme{}", &c[1], if ends { "." } else { "" })
+        rule_before(
+            r"(\b\p{Lu}(?:\.[ \u{a0}-]?|[\p{L}'’-]*\p{L}[^\S\r\n]+)|&)M\.",
+            |c, after| {
+                let ends = &c[1] == "&" || after.is_empty();
+                let said = if rules::greets(rules::first_word(&c[1])) { "Monsieur" } else { "emme" };
+                format!("{}{said}{}", &c[1], if ends { "." } else { "" })
             },
         ),
-        // « Mr Dupont », « Mme. Dupont » : deux fautes répandues.
-        rule(r"\bMr\b\.?([^\S\r\n]+(?:\p{Lu}|et\b))", |c| format!("Monsieur{}", &c[1])),
-        rule(r"\b(Mme|Mlle)\b(?:\.([^\S\r\n]+\p{Lu}))?", |c| {
-            let title = if &c[1] == "Mme" { "Madame" } else { "Mademoiselle" };
-            format!("{title}{}", c.get(2).map_or("", |m| m.as_str()))
+        // « Mr Dupont », « Mme. Dupont » : deux fautes répandues ; « Merci Mme.
+        // Bonne journée » finit une phrase.
+        rule_before(r"\b(?:(Mr)|(Mme)|Mlle)\b(\.)?", |c, after| {
+            let next = rules::first_word(after);
+            let name = after.starts_with(char::is_whitespace) && next.starts_with(char::is_uppercase);
+            let title = match (c.get(1), c.get(2)) {
+                (Some(_), _) if !name && next != "et" => return c[0].into(),
+                (Some(_), _) => "Monsieur",
+                (_, Some(_)) => "Madame",
+                _ => "Mademoiselle",
+            };
+            let dot = match c.get(3) {
+                Some(_) if name => stop(after),
+                Some(_) if next != "et" => ".",
+                _ => "",
+            };
+            format!("{title}{dot}")
         }),
         rule(r"\bMM\.", |_| "Messieurs".into()),
         rule(r"\bMmes\b", |_| "Mesdames".into()),
@@ -1036,8 +1078,12 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
                 None if &c[2] == "1" || c[3].ends_with(['s', 'x']) => format!("{} {}", gender(&c[2], true), &c[3]),
                 _ => c[0].into(),
             }),
-        // « 1 part de tarte » ; « le bus 1 part » est un verbe.
-        rule(r"(^|[,;:(]~|\b(?:en|pour|de|avec) )1 part\b", |c| format!("{}une part", &c[1])),
+        // « 1 part de tarte » ; « le bus 1 part » est un verbe, « 2,1 part » une
+        // décimale.
+        rule(
+            r"(\d,|\b(?:[lL]e|bus|car|train|tram|tramway|métro|navette|ligne|vol|groupe|équipe|numéro|TER|TGV)~)?\b1 part\b",
+            |c| c.get(1).map_or("une part", |_| &c[0]).to_owned(),
+        ),
         // Ce qui reste : nombres, même collés à des lettres (« MP3 », « GPT-5 »).
         rule(r"(\p{L}-?)?(\d+(?:,\d+)?)(\p{L})?", |c| {
             let before = c.get(1).map_or(String::new(), |m| format!("{} ", m.as_str().trim_end_matches('-')));
@@ -1052,7 +1098,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
 /// abréviations courantes.
 pub(crate) fn spell_out(text: &str) -> String {
     let numbered = rules::numbered(text);
-    let said = rules::apply(text.to_owned(), &RULES, |f, c| f(c));
+    let said = rules::apply(text.to_owned(), &RULES, |f, c, after| f(c, after));
     rules::lone_romans(said, &numbered, |one, _| roman(one).map(cardinal))
 }
 

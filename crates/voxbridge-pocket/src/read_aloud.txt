@@ -607,3 +607,17 @@ fr|Le prix est en €, le coût en €/m². Montant (en €) : 250 €. Le signe
 en|Prices are in €. The € fell to £5. → Prices are in euros. The euro fell to five pounds.
 en|It is 3+1⁄2 inches long. → It is three plus one half inches long.
 fr|Une ville de 10 000 habitants, M. Nguyễn y vit. → Une ville de dix mille habitants, Monsieur Nguyen y vit.
+fr|Il reste 1 part de tarte. Il a 2,1 part de marché. → Il reste une part de tarte. Il a deux virgule un part de marché.
+fr|Ajouter 1 c. à s. Mélanger. → Ajouter une cuillère à soupe. Mélanger.
+fr|À Paris M. le maire et M. et Mme Roy ont dîné. → À Paris Monsieur le maire et Monsieur et Madame Roy ont dîné.
+fr|La C.G.T. M. Roy l'a reçu. Le plan B. M. Roy prévient. → La C.G.T. Monsieur Roy l'a reçu. Le plan B. Monsieur Roy prévient.
+fr|Une aide aux P.M.E. Elles embauchent. → Une aide aux PME. Elles embauchent.
+fr|Merci Mme. Bonne journée. Merci Mr. À bientôt. → Merci Madame. Bonne journée. Merci Monsieur. À bientôt.
+fr|Il est arrivé avant J.-C. Dupont. → Il est arrivé avant J.-C. Dupont.
+fr|argv[1] contient le nom du fichier [2]. → Argv, un, contient le nom du fichier, deux.
+fr|Le réseau 10.0.0.0/20. → Le réseau dix point zéro point zéro point zéro vingt.
+en|Your order number #4521 has shipped. → Your order number four thousand five hundred twenty-one has shipped.
+en|Do three 45s rounds. The HTTP 15s timeout. → Do three forty-five seconds rounds. The HTTP fifteen seconds timeout.
+en|Raised $5m - 10 investors joined. → Raised five million dollars - ten investors joined.
+en|From 10:00 – 12 noon. See paragraph(e). → From ten o'clock to twelve noon. See paragraph, e.
+de|Geöffnet 8:30 – 12 Uhr. → Geöffnet acht Uhr dreißig bis zwölf Uhr.
