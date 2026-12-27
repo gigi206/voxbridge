@@ -76,13 +76,13 @@ pub fn own_server() -> Option<PathBuf> {
     Some(place()?.installed()?.join("llama-server"))
 }
 
-/// Tailles de llama.cpp : à télécharger, puis sur le disque.
 /// Publication de llama.cpp que voxbridge télécharge (« b11815 »).
 pub fn version() -> &'static str {
     let root = SERVER_ARCHIVE.root;
     root.strip_prefix("llama-").unwrap_or(root)
 }
 
+/// Tailles de llama.cpp : à télécharger, puis sur le disque.
 pub const SERVER_SIZES: (u64, u64) = (SERVER_ARCHIVE.file.1, SERVER_ARCHIVE.installed);
 
 /// Télécharge llama.cpp (archive épinglée, SHA-256 vérifié, extraite).

@@ -293,7 +293,7 @@ impl DictationUi {
 }
 
 /// Les clés que le moteur en marche a lues. Celle de Gemini changée, il
-/// recharge ; celle d'un service (enregistrée, lue après un refus du
+/// recharge s'il écoute avec Gemini ; celle d'un service (enregistrée, lue après un refus du
 /// trousseau), il la relit seulement.
 #[derive(Debug, Clone, PartialEq)]
 struct Keys {
