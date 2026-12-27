@@ -613,7 +613,7 @@ impl Client {
     }
 
     /// Fiches pour `prompt` (texte de `voxbridge_core::assistant`) ; `cancel`
-    /// arrête l'attente du tour du modèle.
+    /// arrête l'attente du tour du modèle et l'envoi.
     pub fn cards(&self, prompt: &str, cancel: &AtomicBool) -> Result<Vec<RawCard>, TextError> {
         self.run(
             &self.cards_chain,

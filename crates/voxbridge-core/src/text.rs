@@ -306,8 +306,6 @@ mod tests {
         without_last_unit, word_count,
     };
 
-    /// Mots entre deux espaces ; un caractère à la fois sinon, jamais séparé
-    /// de ses signes.
     /// Le point de l'ourdou, de l'arménien, du birman, du khmer et de
     /// l'amharique.
     #[test]
@@ -320,6 +318,8 @@ mod tests {
         }
     }
 
+    /// Mots entre deux espaces ; un caractère à la fois sinon, jamais séparé
+    /// de ses signes.
     #[test]
     fn a_text_is_cut_between_words_or_signs() {
         let parts = |text| units(text).into_iter().map(|(_, u)| u).collect::<Vec<_>>();
