@@ -255,9 +255,13 @@ fn phone(c: &Captures, _: &str) -> String {
 static NATIONAL: LazyLock<Regex> =
     LazyLock::new(|| rules::pattern(r"(\d[ .,])?\b0\d{2,4}(?: \d{3,6}){1,2}\b", ""));
 
-/// « our 1-800 number ».
-static TOLL_FREE: LazyLock<Regex> =
-    LazyLock::new(|| rules::pattern(r"\b1-(8\d\d)( (?:number|line|hotline)s?\b)", ""));
+/// « our 1-800 number », « 1-800-FLOWERS ».
+static TOLL_FREE: LazyLock<Regex> = LazyLock::new(|| {
+    rules::pattern(
+        r"\b1-(8\d\d)(?:-(\p{L})|( (?:number|line|hotline)s?\b))",
+        "",
+    )
+});
 
 /// « call 911 », « a 911 operator » ; seul, « 911 » est aussi un nombre.
 static EMERGENCY: LazyLock<Regex> = LazyLock::new(|| {
@@ -463,14 +467,38 @@ fn on_a_day(c: &Captures, after: &str) -> String {
     }
 }
 
-/// « 3/5 of » : « three fifths of » ; les autres fractions ont leur signe.
-static PARTS: LazyLock<Regex> =
-    LazyLock::new(|| rules::pattern(r"(^|[^\d/\p{L}])([1-9])/([5-9]|10)\b", ""));
+/// « 1-1/2 cups » : un et demi, pas « de 1 à 1/2 » ; « 1/2-3/4 cup » est un
+/// intervalle.
+static WHOLE_AND_A_PART: LazyLock<Regex> =
+    LazyLock::new(|| rules::pattern(r"(/)?\b(\d{1,2})-([1-9]/(?:2|3|4|8|16))\b", ""));
+
+/// « 3/5 of », « 3/16 inch », « 2 5/8 inches » : « three fifths of », « three
+/// sixteenths inch », « 2 and five eighths inches » ; les autres fractions ont
+/// leur signe.
+static PARTS: LazyLock<Regex> = LazyLock::new(|| {
+    rules::pattern(
+        r"(^|[^\d/\p{L}])(?:(\d{1,2}) )?(1[1-5]|[1-9])/([5-9]|10|16)\b",
+        "",
+    )
+});
 
 fn part(c: &Captures, after: &str) -> String {
-    let part = after_a_part(after).then(|| part_of_a_whole(&ENGLISH, &c[2], &c[3], ""));
-    part.flatten()
-        .map_or_else(|| c[0].to_owned(), |part| format!("{}{part}", &c[1]))
+    let said = match &c[4] {
+        _ if !after_a_part(after) => None,
+        "16" if &c[3] == "1" => Some("one sixteenth".to_owned()),
+        "16" => c[3]
+            .parse()
+            .ok()
+            .map(|n| format!("{} sixteenths", cardinal(n))),
+        whole => part_of_a_whole(&ENGLISH, &c[3], whole, ""),
+    };
+    let Some(said) = said else {
+        return c[0].to_owned();
+    };
+    match c.get(2) {
+        Some(whole) => format!("{}{} and {said}", &c[1], whole.as_str()),
+        None => format!("{}{said}", &c[1]),
+    }
 }
 
 /// « 2⅜ inches ».
@@ -557,12 +585,16 @@ static MONEY: LazyLock<[Regex; 2]> = LazyLock::new(|| {
 });
 
 /// Ce qui se dit autour d'un montant, avant que sa monnaie ne passe derrière.
-static AROUND_MONEY: LazyLock<[(Regex, &str); 5]> = LazyLock::new(|| {
+static AROUND_MONEY: LazyLock<[(Regex, &str); 6]> = LazyLock::new(|| {
     let amount = &*AMOUNT;
     [
         // « A$5 », « HK$5 ».
         (r"\b(A|AU|C|CA|HK|NZ|S)\$~(\d)".to_owned(), "${1} $$${2}"),
-        // « £5-10 », puis « £5-£10 ».
+        // « $80k-100k », « £5-10 », puis « £5-£10 ».
+        (
+            format!(r"({SIGN})~(\d[\d,.]*(?:{SCALE}))~[-–]~(\d)"),
+            "${1}${2} to ${1}${3}",
+        ),
         (
             format!(r"({SIGN})~(\d[\d,.]*)~[-–]~(\d)"),
             "${2} to ${1}${3}",
@@ -699,7 +731,10 @@ pub(super) fn prepared(text: &str) -> String {
         Some(_) => c[0].to_owned(),
         None => phone(c, after),
     });
-    s = TOLL_FREE.replace_all(&s, "one ${1}${2}").into_owned();
+    s = replace(&TOLL_FREE, &s, |c, _| match c.get(2) {
+        Some(name) => format!("one {} {}", &c[1], name.as_str()),
+        None => format!("one {}{}", &c[1], &c[3]),
+    });
     s = replace(&NAMES, &s, |c, after| match after.starts_with('-') {
         true => c[0].to_owned(),
         false => format!("{} {}", &c[1], &c[2]),
@@ -718,6 +753,10 @@ pub(super) fn prepared(text: &str) -> String {
         format!("{} {}", &c[1], c[2].replace('.', " point "))
             .trim_start()
             .to_owned()
+    });
+    s = replace(&WHOLE_AND_A_PART, &s, |c, _| match c.get(1) {
+        Some(_) => c[0].to_owned(),
+        None => format!("{} {}", &c[2], &c[3]),
     });
     s = AND_A_PART.replace_all(&s, "${1} and ${2}").into_owned();
     s = SCORE.replace_all(&s, "${1} out of ${2}").into_owned();

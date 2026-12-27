@@ -401,10 +401,22 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         }),
         rule(rules::SERIES, |_, c| rules::series(c)),
         // Intervalles, avant que les heures et les milliers n'écrivent un des
-        // nombres en mots (« 7:30-9:30 », « 1.500-2.000 »).
-        rule(r"(\d)~[-–]~(\d)", |t, c| {
-            format!("{} {} {}", &c[1], t.range, &c[2])
-        }),
+        // nombres en mots (« 7:30-9:30 », « 1.500-2.000 ») ; entre deux
+        // espaces, seulement deux heures ou deux milliers : « at 7:30 – 30
+        // minutes before » n'en est pas un.
+        rule(
+            r"(\d)[-–](\d)|(\d:\d\d)[^\S\r\n][-–]~(\d{1,2}(?::\d\d| [ap]\.m))|\b(\d{3})[^\S\r\n][-–]~([1-9]\d{0,2}[. \u{a0}\u{202f}]\d{3}\b)",
+            |t, c| {
+                let mut ends = c.iter().skip(1).flatten().map(|m| m.as_str());
+                let (from, to) = (ends.next(), ends.next());
+                format!(
+                    "{} {} {}",
+                    from.unwrap_or_default(),
+                    t.range,
+                    to.unwrap_or_default()
+                )
+            },
+        ),
         // Heures « 15:30 », « 15.30 Uhr », « 15:30 uur ».
         rule(
             r"\b(\d{1,2}):(\d\d)(?::(\d\d))?(?:~(?:Uhr|uur|h)\b)?",
@@ -487,6 +499,10 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
                 thousands(t, None, &c[1], part(2), None, part(3))
             },
         ),
+        // « 5 – 12 », les heures et les milliers déjà en mots.
+        rule(r"(\d)~[-–]~(\d)", |t, c| {
+            format!("{} {} {}", &c[1], t.range, &c[2])
+        }),
         // « 100%ig », « 5%ige » : un seul mot, en allemand.
         rule(r"<N>~%(ig\p{L}*)", |t, c| {
             let percent = t.percent.to_lowercase();

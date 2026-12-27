@@ -564,3 +564,12 @@ fr|Au Ier siècle avant J.-C. César règne. → Au premier siècle avant Jésus
 fr|Alésia tombe en 52 av. J.-C. M. Dupont le raconte. → Alésia tombe en cinquante-deux avant Jésus-Christ. Monsieur Dupont le raconte.
 fr|Mr et Mme. Martin sont là, Mr. Dupont aussi. → Monsieur et Madame Martin sont là, Monsieur Dupont aussi.
 fr|Bonjour Mme. → Bonjour Madame.
+en|Add 1-1/2 cups of sugar, 1/2-3/4 cup of milk. → Add one and a half cups of sugar, one half to three quarters cup of milk.
+en|Cut a 2-1/2 inch strip, 10-20 times. → Cut a two and a half inch strip, ten to twenty times.
+en|Use a 3/16 inch drill bit. The hole is 2 5/8 inches wide, 24/7. → Use a three sixteenths inch drill bit. The hole is two and five eighths inches wide, twenty-four seven.
+en|Doors open at 7:30 – 30 minutes before the show. → Doors open at seven thirty, thirty minutes before the show.
+en|Saturday, June 14 – 7:30 pm → Saturday, June fourteen, seven thirty p.m.
+en|The plant employs 1,500 – 200 more than in 2019. → The plant employs one thousand five hundred, two hundred more than in twenty nineteen.
+en|Open 7:30 – 9 pm, 10:00 – 12:00, for 1,500 – 2,000 people. → Open seven thirty to nine p.m., ten o'clock to twelve o'clock, for one thousand five hundred to two thousand people.
+en|Call 1-800-FLOWERS today. → Call one eight hundred flowers today.
+en|A salary of $80k-100k a year, $5-10 a day. → A salary of eighty thousand dollars to one hundred thousand dollars a year, five to ten dollars a day.
