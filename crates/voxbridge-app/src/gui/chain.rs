@@ -112,11 +112,7 @@ pub(super) struct ChainState {
 impl ChainState {
     /// `pick` peut servir à `slot` tel quel (un secours, par exemple).
     pub(super) fn usable(&self, slot: Slot, pick: &Pick) -> bool {
-        let step = catalog::Step::new(slot, pick.clone());
-        self.world
-            .with(|cx| catalog::check_chain(self.activity, &[step], &self.langs, cx))
-            .first()
-            .is_some_and(Availability::usable)
+        self.availability(slot, pick).usable()
     }
 
     /// Ce que vaut `pick` à la place de `slot`, ici et maintenant.

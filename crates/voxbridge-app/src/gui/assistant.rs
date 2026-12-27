@@ -308,6 +308,8 @@ impl CalibrationRun {
             result,
         } = self.state();
         match (result, self.applied) {
+            // Arrêté par l'utilisateur : rien n'a échoué.
+            (Some(Err(_)), _) if self.cancel.load(Ordering::Relaxed) => None,
             (Some(Err(error)), _) => current.then_some(Tuning::Failed(error)),
             (Some(Ok(result)), Some(applied)) => (current || applied == Applied::ModelChanged)
                 .then_some(Tuning::Done { applied, result }),
@@ -710,6 +712,8 @@ mod tests {
         let failed = run(Some(Err("panne".into())), None);
         assert_eq!(failed.tuning(true), Some(Tuning::Failed("panne".into())));
         assert_eq!(failed.tuning(false), None);
+        failed.cancel.store(true, Ordering::Relaxed);
+        assert_eq!(failed.tuning(true), None);
         let written = run(Some(Ok(found.clone())), Some(Applied::Written));
         assert!(written.tuning(true).is_some() && written.tuning(false).is_none());
         let changed = run(Some(Ok(found)), Some(Applied::ModelChanged));
