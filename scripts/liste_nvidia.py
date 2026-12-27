@@ -8,7 +8,7 @@ les donne, retrouvées chez PyPI d'après la version que porte leur nom.
 
 Le sommaire de chaque archive de PyPI suffit à vérifier (taille, CRC-32) qu'elle
 contient les mêmes : rien d'autre n'en est téléchargé. Une liste déjà écrite pour
-ces bibliothèques est gardée, sans connexion."""
+ces bibliothèques, par ce même script, est gardée, sans connexion."""
 
 import hashlib
 import io
@@ -121,7 +121,12 @@ def wheel(package, libs, major):
 def main():
     out, paths = Path(sys.argv[1]), sorted(map(Path, sys.argv[2:]))
     listed, licence_out = out / "nvidia.txt", out / "nvidia-licence.txt"
-    known = listed.read_text() if listed.exists() and licence_out.exists() else ""
+    # Un script changé écrit peut-être une autre liste : la sienne porte son
+    # empreinte (les dates, git les change).
+    written_by = out / "liste_nvidia.sha256"
+    script = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    whole = all(file.exists() for file in (listed, licence_out, written_by))
+    known = listed.read_text() if whole and written_by.read_text() == script else ""
     digests = {hashlib.sha256(path.read_bytes()).hexdigest() for path in paths}
     words = [line.split(" ") for line in known.splitlines()]
     if digests == {w[3] for w in words if w[0] == "fichier" and ".so." in w[1]}:
@@ -145,6 +150,8 @@ def main():
     licence_out.write_bytes(text)
     # Dossier des bibliothèques téléchargées : un par version de CUDA.
     listed.write_text("\n".join([f"cuda-{version(cuda)}", *lines]) + "\n")
+    # En dernier : la liste et la licence sont écrites.
+    written_by.write_text(script)
 
 
 main()
