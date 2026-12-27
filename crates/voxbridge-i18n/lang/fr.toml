@@ -157,6 +157,7 @@ nothing_heard = "Rien entendu"
 loading = "Chargement…"
 not_ready = "Dictée pas prête"
 mic_lost = "Micro perdu : texte incomplet"
+too_slow = "Trop lent : texte incomplet"
 
 [dictation_keymap]
 xkb_missing_from_xwayland = "XKB absent de XWayland"

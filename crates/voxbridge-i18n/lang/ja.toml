@@ -159,6 +159,7 @@ nothing_heard = "何も聞こえませんでした"
 loading = "読み込み中…"
 not_ready = "準備中でした"
 mic_lost = "マイク切断：文章は途中まで"
+too_slow = "処理の遅れ：文章は途中まで"
 
 [dictation_keymap]
 xkb_missing_from_xwayland = "XWaylandにXKBがありません"

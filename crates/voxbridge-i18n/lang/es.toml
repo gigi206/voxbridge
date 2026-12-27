@@ -157,6 +157,7 @@ nothing_heard = "No se ha oído nada"
 loading = "Cargando…"
 not_ready = "Dictado no listo"
 mic_lost = "Micrófono perdido: falta texto"
+too_slow = "Demasiado lento: falta texto"
 
 [dictation_keymap]
 xkb_missing_from_xwayland = "XKB: falta en XWayland"

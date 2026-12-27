@@ -303,13 +303,15 @@ pub fn bubble_order(event: &DictationEvent) -> Option<Order> {
         DictationEvent::Correcting => Order::Correct,
         DictationEvent::Translating => Order::Translate,
         // Le texte n'est pas entier, ou rien n'a pu être entendu.
-        DictationEvent::Done(o) if o.mic_lost => Order::Error(tr!("bubble.mic_lost").into()),
-        DictationEvent::Done(o) if o.text.is_empty() => Order::Nothing,
-        DictationEvent::Done(o) if matches!(o.translation, TranslationResult::Skipped(_)) => {
-            Order::Error(tr!("dictation_service.not_translated").into())
-        }
-        DictationEvent::Done(o) if o.deliver == Some(DictationOutput::Copy) => Order::Copied,
-        DictationEvent::Done(_) => Order::Hide,
+        DictationEvent::Done(o) => match o.gap {
+            Some(gap) => Order::Error(gap.in_short().into()),
+            None if o.text.is_empty() => Order::Nothing,
+            None if matches!(o.translation, TranslationResult::Skipped(_)) => {
+                Order::Error(tr!("dictation_service.not_translated").into())
+            }
+            None if o.deliver == Some(DictationOutput::Copy) => Order::Copied,
+            None => Order::Hide,
+        },
         DictationEvent::Failed(e) | DictationEvent::Stopped(e) => Order::Error(e.clone()),
         DictationEvent::Ignored => Order::Error(tr!("bubble.not_ready").into()),
         DictationEvent::Loading | DictationEvent::Ready { .. } | DictationEvent::Notice(_) => {
@@ -516,7 +518,7 @@ mod tests {
     use voxbridge_core::catalog::{self, Activity};
     use voxbridge_core::config::AppConfig;
 
-    use crate::dictation::{CorrectionResult, Outcome};
+    use crate::dictation::{CorrectionResult, Gap, Outcome};
 
     /// Ce qui est sorti du service d'essai, dans l'ordre.
     #[derive(Debug, PartialEq)]
@@ -658,7 +660,7 @@ mod tests {
                 opened: now,
                 ended: now,
             },
-            mic_lost: false,
+            gap: None,
             mic_delay: None,
             deliver,
             profile: None,
@@ -669,17 +671,19 @@ mod tests {
         DictationEvent::Done(outcome(text, deliver))
     }
 
-    /// Micro parti en route : la bulle le dit, que quelque chose ait été
-    /// entendu ou non.
+    /// Micro parti en route, ordinateur en retard : la bulle le dit, que
+    /// quelque chose ait été entendu ou non.
     #[test]
-    fn the_bubble_says_when_the_microphone_was_lost() {
+    fn the_bubble_says_when_sound_is_missing() {
         for text in ["", "bonjour"] {
-            let lost = DictationEvent::Done(Outcome {
-                mic_lost: true,
-                ..outcome(text, Some(DictationOutput::Copy))
-            });
-            let said = bubble_order(&lost);
-            assert_eq!(said, Some(Order::Error(tr!("bubble.mic_lost").into())));
+            for gap in [Gap::MicLost, Gap::TooSlow] {
+                let done = DictationEvent::Done(Outcome {
+                    gap: Some(gap),
+                    ..outcome(text, Some(DictationOutput::Copy))
+                });
+                let said = Order::Error(gap.in_short().into());
+                assert_eq!(bubble_order(&done), Some(said));
+            }
         }
     }
 

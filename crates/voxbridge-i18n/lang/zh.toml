@@ -159,6 +159,7 @@ nothing_heard = "未听到声音"
 loading = "正在加载…"
 not_ready = "听写尚未就绪"
 mic_lost = "麦克风断开：文本不完整"
+too_slow = "处理太慢：文本不完整"
 
 [dictation_keymap]
 xkb_missing_from_xwayland = "XWayland 中没有 XKB"

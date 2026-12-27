@@ -18,7 +18,7 @@ mod presses;
 pub mod service;
 
 use std::collections::HashMap;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -160,15 +160,21 @@ impl DictationSettings {
         self.per_app.iter().find(takes).cloned()
     }
 
-    /// Un moteur demande la clé Gemini : l'écoute, un relais ou la correction.
+    /// Un moteur demande la clé Gemini : l'écoute, un relais ou la correction,
+    /// celle d'un profil comprise (il ne change pas ce qui écoute).
     pub fn uses_gemini(&self) -> bool {
         let listens = |l: &Listener| matches!(l, Listener::Gemini(_));
         self.listen.iter().chain(&self.relays).any(listens)
+            || self.corrects_with_gemini()
             || self
-                .correction
-                .as_ref()
-                .is_some_and(|c| matches!(c.pick.engine, EngineId::Gemini(_)))
-            || self.per_app.iter().any(|p| p.settings.uses_gemini())
+                .per_app
+                .iter()
+                .any(|p| p.settings.corrects_with_gemini())
+    }
+
+    fn corrects_with_gemini(&self) -> bool {
+        let gemini = |c: &Correction| matches!(c.pick.engine, EngineId::Gemini(_));
+        self.correction.as_ref().is_some_and(gemini)
     }
 
     /// Services dont l'écoute ou un relais envoie la clé.
@@ -241,8 +247,8 @@ pub struct Outcome {
     pub correction: CorrectionResult,
     pub translation: TranslationResult,
     pub said: Said,
-    /// Le micro a disparu en route : il manque ce qui a été dit alors.
-    pub mic_lost: bool,
+    /// Il manque du son, et pourquoi.
+    pub gap: Option<Gap>,
     /// De l'ouverture du micro au premier son reçu.
     pub mic_delay: Option<Duration>,
     /// Ce qu'il faut en faire : rien pour un essai, sinon le réglage de
@@ -250,6 +256,41 @@ pub struct Outcome {
     pub deliver: Option<DictationOutput>,
     /// Profil pris pour l'application active, s'il a remplacé les réglages.
     pub profile: Option<String>,
+}
+
+/// Pourquoi il manque une partie de ce qui a été dit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gap {
+    /// Le micro a disparu, ne serait-ce qu'un moment.
+    MicLost,
+    /// Le moteur n'a pas suivi : le tampon du micro a débordé.
+    TooSlow,
+}
+
+impl Gap {
+    fn of(mic: &CaptureStats, server_lost: bool) -> Option<Self> {
+        let read = |n: &AtomicU64| n.load(Ordering::Relaxed);
+        if server_lost || mic.unplugged.load(Ordering::Relaxed) || read(&mic.replugs) > 0 {
+            Some(Self::MicLost)
+        } else {
+            (read(&mic.overflow) > 0).then_some(Self::TooSlow)
+        }
+    }
+
+    fn told(self) -> &'static str {
+        match self {
+            Self::MicLost => tr!("dictation.the_microphone_went_away"),
+            Self::TooSlow => tr!("subtitles_listening.sound_lost_too_slow"),
+        }
+    }
+
+    /// Le même, pour la bulle.
+    pub fn in_short(self) -> &'static str {
+        match self {
+            Self::MicLost => tr!("bubble.mic_lost"),
+            Self::TooSlow => tr!("bubble.too_slow"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -435,9 +476,10 @@ impl OpenMic {
         })
     }
 
-    /// Rend le micro ; vrai s'il s'était perdu.
-    fn close(self) -> bool {
-        lock(&self.pw).is_lost() || went_away(&self.stats)
+    /// Rend le micro ; dit s'il en manque du son.
+    fn close(self) -> Option<Gap> {
+        let server_lost = lock(&self.pw).is_lost();
+        Gap::of(&self.stats, server_lost)
     }
 }
 
@@ -602,10 +644,13 @@ impl Worker {
             key,
             reread,
         } = update;
-        let reload = self.settings.reloads(&settings) || key != self.key;
-        if key != self.key {
+        let new_key = key != self.key;
+        if new_key {
             self.corrections_paused.clear();
         }
+        // La correction relit la clé à chaque texte : seule l'écoute la garde.
+        let listens = matches!(settings.listen, Some(Listener::Gemini(_)));
+        let reload = self.settings.reloads(&settings) || (new_key && listens);
         self.settings = settings;
         self.key = key;
         // Les mots ne rechargent rien : la session en marche les reçoit.
@@ -949,7 +994,7 @@ impl Worker {
     }
 
     fn deliver(&mut self, mut l: Listening) {
-        let mic_lost = l.mic.take().is_some_and(OpenMic::close);
+        let gap = l.mic.take().and_then(OpenMic::close);
         self.pump(&mut l);
         let released = l.released_at.unwrap_or_else(Instant::now);
         self.send(DictationEvent::Transcribing);
@@ -1005,10 +1050,8 @@ impl Worker {
         // La liste de l'utilisateur a le dernier mot, avant la traduction.
         text = words::replace(&text, &self.settings.words);
         let translation = self.translate(&mut text, l.translator.take());
-        if mic_lost {
-            self.send(DictationEvent::Notice(
-                tr!("dictation.the_microphone_went_away").into(),
-            ));
+        if let Some(gap) = gap {
+            self.send(DictationEvent::Notice(gap.told().into()));
         }
         self.send(DictationEvent::Done(Outcome {
             text,
@@ -1021,7 +1064,7 @@ impl Worker {
                 opened: l.opened,
                 ended: released,
             },
-            mic_lost,
+            gap,
             mic_delay: l.first_sound,
             deliver: l.to_deliver.then_some(self.settings.output),
             profile: l.profile.take(),
@@ -1131,11 +1174,6 @@ fn late_opening(lost: bool) -> &'static str {
     } else {
         tr!("dictation.start_of_the_press_lost_the")
     }
-}
-
-/// Le micro de cette capture a disparu, ne serait-ce qu'un moment.
-fn went_away(mic: &CaptureStats) -> bool {
-    mic.unplugged.load(Ordering::Relaxed) || mic.replugs.load(Ordering::Relaxed) > 0
 }
 
 /// Texte (ou échec) de l'énoncé que Gemini termine.
@@ -1299,7 +1337,7 @@ mod tests {
         assert_eq!(done.speech, Duration::from_millis(500));
         assert_eq!(done.deliver, Some(DictationOutput::Copy));
         assert_eq!(done.profile.as_deref(), Some("Mail"));
-        assert!(!done.mic_lost && done.mic_delay.is_some());
+        assert!(done.gap.is_none() && done.mic_delay.is_some());
         assert_eq!(worker.settings, before);
         let sent = sent.recv().unwrap();
         assert!(sent.body.len() > 2 * SPOKEN, "{}", sent.body.len());
@@ -1369,7 +1407,7 @@ mod tests {
         let events: Vec<_> = rx.try_iter().skip(3).collect();
         assert!(
             matches!(&events[..], [DictationEvent::Notice(gone), DictationEvent::Done(done)]
-                if gone == tr!("dictation.the_microphone_went_away") && done.mic_lost),
+                if gone == tr!("dictation.the_microphone_went_away") && done.gap == Some(Gap::MicLost)),
             "{events:?}"
         );
     }
@@ -1544,18 +1582,21 @@ mod tests {
         worker.load();
         assert!(worker.retry_loading());
         let mut next = settings(vec![whisper("whisper")]);
-        let mut take = |settings: &DictationSettings| {
+        let mut take = |settings: &DictationSettings, key: Option<&str>| {
             worker.apply_update(Update {
                 settings: settings.clone(),
-                key: None,
+                key: key.map(str::to_owned),
                 reread: true,
             })
         };
-        assert!(take(&next));
+        assert!(take(&next, None));
         next.output = DictationOutput::Copy;
-        assert!(!take(&next));
+        assert!(!take(&next, None));
         next.relays = vec![whisper("canary")];
-        assert!(take(&next));
+        assert!(take(&next, None));
+        // La clé Gemini ne sert pas à ce service.
+        assert!(!take(&next, Some("clé")));
+        assert_eq!(worker.key, Some("clé".to_owned()));
         assert_eq!(worker.settings, next);
         assert!(!worker.retry_loading());
         assert_eq!(worker.primary_name(), "whisper · Essai");
@@ -1636,12 +1677,18 @@ mod tests {
         settings.correction = None;
         assert!(!settings.uses_gemini());
         let mut mail = settings.clone();
+        // L'écoute reste celle de la page.
         mail.listen = Some(Listener::Gemini("m".into()));
         settings.per_app = vec![AppProfile {
             name: "Mail".into(),
             apps: vec!["thunderbird".into()],
             settings: mail,
         }];
+        assert!(!settings.uses_gemini());
+        settings.per_app[0].settings.correction = Some(Correction {
+            pick: Pick::gemini(GeminiFamily::Text, "m"),
+            timeout: Duration::ZERO,
+        });
         let picked = settings.profile_for("thunderbird");
         assert_eq!(picked.map(|p| p.name).as_deref(), Some("Mail"));
         assert!(settings.profile_for("code").is_none());
@@ -1777,16 +1824,20 @@ mod tests {
         );
     }
 
-    /// Un micro revenu pendant l'appui a manqué un moment, lui aussi.
+    /// Un moteur en retard perd du son ; un micro revenu pendant l'appui a
+    /// manqué un moment, lui aussi, et se dit d'abord.
     #[test]
-    fn a_microphone_that_came_back_was_lost_too() {
+    fn missing_sound_has_its_reason() {
         let mic = CaptureStats::default();
-        assert!(!went_away(&mic));
-        mic.unplugged.store(true, Ordering::Relaxed);
-        assert!(went_away(&mic));
-        mic.unplugged.store(false, Ordering::Relaxed);
+        assert_eq!(Gap::of(&mic, false), None);
+        assert_eq!(Gap::of(&mic, true), Some(Gap::MicLost));
+        mic.overflow.store(320, Ordering::Relaxed);
+        assert_eq!(Gap::of(&mic, false), Some(Gap::TooSlow));
         mic.replugs.store(1, Ordering::Relaxed);
-        assert!(went_away(&mic));
+        assert_eq!(Gap::of(&mic, false), Some(Gap::MicLost));
+        mic.replugs.store(0, Ordering::Relaxed);
+        mic.unplugged.store(true, Ordering::Relaxed);
+        assert_eq!(Gap::of(&mic, false), Some(Gap::MicLost));
     }
 
     #[test]
