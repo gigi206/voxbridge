@@ -391,26 +391,86 @@ fn ratio(c: &Captures, _: &str) -> String {
 static ORDINALS: LazyLock<Regex> =
     LazyLock::new(|| rules::pattern(r"\b(\d{1,3}(?:,\d{3}){1,4}|\d{1,15})(?:st|nd|rd|th)\b", ""));
 
-/// « 10s », « 0.5s », des secondes : les pluriels sont des décennies (« in her
-/// 20s and 30s ») ou des siècles (« the late 800s ») ; « two 747s », « 0s and
-/// 1s », « iPhone 5s » comptent autre chose.
-static SECONDS: LazyLock<Regex> = LazyLock::new(|| {
-    rules::pattern(
-        r#"(^|\b(?:[iI]n the|[eE]arly|[lL]ate|iPhone) |[\s(`"“])(\d{1,2}\.\d+|\d{1,3})s\b"#,
-        "",
-    )
-});
+/// « 10s », « 0.5s » : des secondes, ou un pluriel ([`lasts`]).
+static SECONDS: LazyLock<Regex> =
+    LazyLock::new(|| rules::pattern(r#"(^|[\s(`"“])(\d{1,2}\.\d+|\d{1,3})s\b"#, ""));
 
-/// L'espace que [`LETTERS`] attend devant l'unité.
-fn seconds(c: &Captures, after: &str) -> String {
-    let counts = match c[2].parse::<u16>() {
-        Ok(n) if c[1].starts_with(char::is_alphabetic) && (n < 10 || n % 100 == 0) => false,
-        Ok(10 | 100) => first_word(after) != "of",
-        Ok(n) => (2..100).contains(&n) && !(n >= 20 && n % 10 == 0) || n > 100 && n % 10 == 0,
-        Err(_) => true,
-    };
-    let space = if counts { " " } else { "" };
-    format!("{}{}{space}s", &c[1], &c[2])
+/// Ce qui annonce une durée (« the timeout is 30s », « the last 40s »), si rien
+/// n'y est compté ensuite (« for 90s kids »).
+const BEFORE_A_DURATION: [&str; 24] = [
+    "about",
+    "after",
+    "around",
+    "at",
+    "every",
+    "first",
+    "for",
+    "in",
+    "is",
+    "last",
+    "lasts",
+    "least",
+    "most",
+    "next",
+    "of",
+    "per",
+    "preceding",
+    "takes",
+    "than",
+    "to",
+    "took",
+    "until",
+    "wait",
+    "within",
+];
+const AFTER_A_DURATION: [&str; 14] = [
+    "ago", "average", "break", "delay", "each", "interval", "later", "latency", "limit", "long",
+    "max", "pause", "timeout", "window",
+];
+
+/// « Ns », entre `before` et `after`, compte des secondes. Pas après un nom ou un
+/// nombre (« two iPhone 15s », « Tesla Model 3s », « three 15s »), ni un âge
+/// (« the over 65s »), ni un siècle (« the 800s and 900s »). Une dizaine ronde
+/// est une décennie, sauf preuve du contraire.
+fn lasts(before: &str, n: u16, after: &str) -> bool {
+    let mut words = before.split_whitespace().rev();
+    let (last, previous) = (
+        words.next().unwrap_or_default(),
+        words.next().unwrap_or_default(),
+    );
+    let lower = last.to_lowercase();
+    let capital = last.starts_with(char::is_uppercase);
+    let inside = !previous.is_empty() && !previous.ends_with(['.', '!', '?', ':']);
+    let age = ["under", "over"].contains(&&*lower)
+        && (capital || ["all", "for", "the"].contains(&&*previous.to_lowercase()));
+    if last == "iPhone" || capital && inside || age || counts(&lower) && !lower.is_empty() {
+        return false;
+    }
+    // « 2s, 10s and 40s », « the 80s and 90s ».
+    let twin = ["and", "or", "to"]
+        .contains(&&*lower)
+        .then(|| previous.trim_end_matches(',').strip_suffix('s'))
+        .flatten()
+        .and_then(|n| n.parse::<u16>().ok());
+    let round = |n: u16| n % 10 == 0 && n >= 20;
+    let next = first_word(after);
+    let alone = !after.starts_with(' ')
+        || BEFORE_A_DURATION.contains(&next)
+        || ["and", "before", "if", "on", "or", "when", "which", "with"].contains(&next);
+    let proven = AFTER_A_DURATION.contains(&next)
+        || alone && BEFORE_A_DURATION.contains(&&*lower)
+        // « 5min 20s ».
+        || last.starts_with(|c: char| c.is_ascii_digit()) && last.ends_with(['m', 'n', 'h'])
+        || twin.is_some_and(|n| !round(n));
+    let century = ["early", "high", "late", "low", "mid"].contains(&&*lower)
+        || lower == "the" && previous.eq_ignore_ascii_case("in");
+    match n {
+        10 | 100 if next == "of" => false,
+        0 | 1 | 20..100 if n < 2 || round(n) => proven && n > 0,
+        _ if n < 10 => !century,
+        _ if n % 100 == 0 => !century && twin.is_none_or(|n| n % 100 != 0),
+        _ => n < 100 || n % 10 == 0,
+    }
 }
 
 /// « 10s of », « 1000s of ».
@@ -751,7 +811,17 @@ pub(super) fn prepared(text: &str) -> String {
         c[0].replace([' ', '\u{a0}', '\u{202f}'], ",")
     });
     s = replace(&EMERGENCY, &s, emergency);
-    s = replace(&SECONDS, &s, seconds);
+    s = replace(&SECONDS, &s, |c, after| {
+        let before = &s[..c.get(0).map_or(0, |m| m.start())];
+        let number = c[2].parse::<u16>().ok();
+        // « Tesla Model 3s » ; l'« iPhone 5s » s'appelle ainsi.
+        if let Some(n) = number.filter(|_| before.ends_with("Model")) {
+            return format!("{}{}", &c[1], plural(n.into()));
+        }
+        let duration = number.is_none_or(|n| lasts(before, n, after));
+        // L'espace que [`LETTERS`] attend devant l'unité.
+        format!("{}{}{}s", &c[1], &c[2], if duration { " " } else { "" })
+    });
     s = replace(&LETTERS, &s, letter_unit);
     s = UNITS.in_full(&s, "per", " of a");
     // « 6 l/100 km » : l'unité seule depuis que l'autre est lue.

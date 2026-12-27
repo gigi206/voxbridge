@@ -580,3 +580,8 @@ en|As shown in [12], argv[0] is set. → As shown in, twelve, argv, zero, is set
 fr|Comptez 10‑15 minutes, un porte‑monnaie. → Comptez dix à quinze minutes, un porte-monnaie.
 fr|La police a arrêté Karim M. Il est jugé demain. → La police a arrêté Karim emme. Il est jugé demain.
 fr|Selon Paris M. Le Goff et M. d'Ormesson sont là. → Selon Paris Monsieur Le Goff et Monsieur d'Ormesson sont là.
+en|Under 18s must be accompanied. The over 65s will get a booster. → Under eighteens must be accompanied. The over sixty-fives will get a booster.
+en|Tesla Model 3s are everywhere. They sold two iPhone 15s. → Tesla Model threes are everywhere. They sold two iPhone fifteens.
+en|In the 800s and 900s, Vikings raided. Highs in the low 100s on Friday. → In the eight hundreds and nine hundreds, Vikings raided. Highs in the low one hundreds on Friday.
+en|The timeout is 30s. Wait 5min 20s, then 90s timeout, over the last 40s. → The timeout is thirty seconds. Wait five minutes twenty seconds, then ninety seconds timeout, over the last forty seconds.
+en|Toys for 90s kids, in the 80s and 90s; 2s, 10s and 40s. → Toys for nineties kids, in the eighties and nineties, two seconds, ten seconds and forty seconds.
