@@ -88,19 +88,37 @@ jobs:
     permissions:
       contents: write # créer la publication
     steps:
+      # L'action du cache déballe par `tar -P` : piégée pendant la construction,
+      # l'archive écrirait où elle veut, à la place de `gh` par exemple. Ce
+      # `tar`-ci n'écrit que le contenu de l'AppImage, au nom tiré du tag. Si
+      # l'action ne l'appelle plus, il n'y a rien à publier et la suite échoue.
+      - name: Ne sortir du cache que l'AppImage
+        run: |
+          mkdir "$RUNNER_TEMP/bin" "$RUNNER_TEMP/publier"
+          cat >"$RUNNER_TEMP/bin/tar" <<'FIN'
+          #!/bin/sh
+          name=voxbridge-${GITHUB_REF_NAME#v}-x86_64.AppImage
+          exec /usr/bin/tar "$@" --to-stdout "dist/$name" >"$RUNNER_TEMP/publier/$name"
+          FIN
+          chmod +x "$RUNNER_TEMP/bin/tar"
+          echo "$RUNNER_TEMP/bin" >>"$GITHUB_PATH"
+
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: dist
           key: ${{ needs.appimage.outputs.cache }}
           fail-on-cache-miss: true
 
-      # Rien de ce qui a été construit n'est lancé ici.
+      # Rien de ce qui a été construit n'est lancé ici. L'AppImage, elle, est ce
+      # que la construction en a fait : à essayer avant de la rendre visible.
       - name: Publier
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          (cd dist && sha256sum ./*.AppImage >SHA256SUMS)
+          cd "$RUNNER_TEMP/publier"
+          test -s ./*.AppImage
+          sha256sum ./*.AppImage >SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes \
             --title "voxbridge ${GITHUB_REF_NAME#v}" \
-            dist/*.AppImage dist/SHA256SUMS
+            ./*.AppImage SHA256SUMS
