@@ -733,7 +733,8 @@ impl Worker {
     }
 
     /// Traduit jusqu'à la fin de la voie. Un serveur perdu après avoir bien
-    /// servi, ou qu'un autre remplace, est relancé (`serve`) ; sinon le reste passe sans traduction.
+    /// servi, ou qu'un autre remplace, est relancé (`serve`) ; sinon le reste
+    /// passe sans traduction.
     fn run(mut self, mut serve: impl FnMut(&mut Self) -> Option<Lost>) {
         while let Some(lost) = serve(&mut self) {
             // Rien n'a été demandé à celui-ci : tout attend le suivant.
