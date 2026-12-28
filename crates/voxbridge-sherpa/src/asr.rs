@@ -691,8 +691,9 @@ const VAD_WINDOW: usize = 512;
 /// Durée à partir de laquelle un son est de la parole (s) : plus court, un
 /// bruit passerait pour un mot.
 const MIN_SPEECH: f32 = 0.25;
-/// De même, pour un mot seul ([`Vad::hears_a_word`]).
-const MIN_WORD: f32 = 0.1;
+/// De même, pour un mot seul ([`Vad::hears_a_word`]) : trois fenêtres de suite.
+/// À cinq (0,1 s), Silero 6.3 perd des « stop » dits à voix basse.
+const MIN_WORD: f32 = 0.06;
 
 impl Vad {
     /// `min_silence` : pause qui termine un segment (s) ; `max_speech` :
@@ -791,8 +792,9 @@ impl Vad {
     }
 
     /// `samples`, où ce détecteur n'a rien entendu, tient pourtant un mot très
-    /// court (« non », « ok »). Une touche, un ronflement n'en sont pas ; un
-    /// souffle peut l'être, mais il ne donne aucun texte. Dans le doute, oui.
+    /// court (« non », « ok »). Une touche, un ronflement n'en sont pas ; pour
+    /// Silero 4, un souffle en est souvent un, qui donne rarement du texte.
+    /// Dans le doute, oui.
     pub fn hears_a_word(&self, samples: &[f32]) -> bool {
         let longest = samples.len() as f32 / STT_RATE as f32;
         let Ok(mut vad) = Self::create(&self.model, MIN_WORD, MIN_SPEECH, longest.max(1.0)) else {

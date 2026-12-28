@@ -31,6 +31,7 @@ voxbridge-sherpa asr::tests::listeners_share_one_nemotron
 voxbridge-sherpa piper::tests::speaks_sentence_by_sentence
 voxbridge-sherpa stt::tests::local_subtitles_write_each_sentence_at_its_time
 voxbridge-sherpa stt::tests::local_subtitles_are_cut_where_the_voice_changes
+voxbridge-sherpa stt::tests::a_very_short_word_is_heard_every_time
 voxbridge-sherpa stt::tests::a_local_dictation_gives_its_whole_text
 voxbridge-hibiki weights::tests::local_files_match_pinned_hashes
 "

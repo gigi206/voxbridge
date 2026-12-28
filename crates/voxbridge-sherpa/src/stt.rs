@@ -1339,6 +1339,35 @@ mod tests {
         assert!((written[0].3 - seconds(change)).abs() < 1e-6);
     }
 
+    /// Une pièce calme : −46 dBFS, plus que ce que la dictée écarte.
+    fn calm_room(samples: usize) -> Vec<f32> {
+        let mut seed = 1_u32;
+        let noise = std::iter::repeat_with(|| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed as f32 / u32::MAX as f32 - 0.5) * 0.017
+        });
+        noise.take(samples).collect()
+    }
+
+    /// Un mot très court s'entend à chaque prise, même dit à voix basse et
+    /// coupé net par le relâchement ; la pièce calme, non.
+    #[test]
+    #[ignore = "modèle Silero, voix siwis"]
+    fn a_very_short_word_is_heard_every_time() {
+        needs(&[AsrModel::Silero]);
+        let vad = vad(DICTATION_SILENCE, DICTATION_MAX_SPEECH);
+        assert!(!vad.hears_a_word(&calm_room(2 * RATE)), "la pièce calme");
+        let takes = said(["Stop"; 40]);
+        for level in [1.0, 0.05] {
+            let lost = takes.iter().filter(|word| {
+                let word = word.iter().map(|s| s * level);
+                let heard: Vec<f32> = std::iter::repeat_n(0.0, RATE).chain(word).collect();
+                !vad.hears_a_word(&heard)
+            });
+            assert_eq!(lost.count(), 0, "perdus, voix à {level}");
+        }
+    }
+
     /// Une dictée d'un seul appui, pause comprise : tout son texte, dans
     /// l'ordre. Un appui sans parole, que Cohere reçoit en entier, n'en donne
     /// aucun.
@@ -1358,26 +1387,18 @@ mod tests {
         let sentences: Vec<String> = text.split('.').map(plain).collect();
         assert_eq!(sentences, [SENTENCES[0], SENTENCES[1], ""], "{text}");
 
-        // Un mot trop court pour le détecteur, dit après une pause.
+        // Un mot très court, dit après une pause.
         let [sentence, word] = said(["Je viendrai demain matin", "Stop"]);
         let mut dictation = CohereDictation::new(worker.clone(), vad(), "fr");
         for block in [sentence, vec![0.0; RATE], word].concat().chunks(RATE / 10) {
             dictation.push(block);
         }
-        assert!(!dictation.speech, "le détecteur suffit");
         let text = dictation.finish().unwrap();
         let said = plain(&text);
         assert!(said.starts_with("je viendrai demain matin"), "{text}");
         assert!(said.ends_with("stop"), "{text}");
 
-        // Une pièce calme : −46 dBFS, plus que ce que la dictée écarte.
-        let mut seed = 1_u32;
-        let noise = std::iter::repeat_with(|| {
-            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            (seed as f32 / u32::MAX as f32 - 0.5) * 0.017
-        });
-        let noise: Vec<f32> = noise.take(2 * RATE).collect();
-        for quiet in [vec![0.0; 2 * RATE], noise] {
+        for quiet in [vec![0.0; 2 * RATE], calm_room(2 * RATE)] {
             let mut dictation = CohereDictation::new(worker.clone(), vad(), "fr");
             quiet.chunks(RATE / 10).for_each(|b| dictation.push(b));
             assert!(dictation.jobs.is_empty(), "de la parole entendue");
