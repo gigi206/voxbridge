@@ -6,9 +6,9 @@
 # OpenGL/Wayland, glibc au moins aussi récente que celle de la compilation,
 # et une police chinoise (Noto Sans CJK) pour l'interface en chinois.
 #
-# La bibliothèque statique de sherpa-onnx doit déjà se trouver dans
-# $SHERPA_ONNX_ARCHIVE_DIR (mise.toml), avec l'empreinte attendue ; elle n'est
-# téléchargée que si VOXBRIDGE_APPIMAGE_FETCH est défini.
+# La bibliothèque statique de sherpa-onnx doit déjà se trouver sur la machine
+# (scripts/sherpa_onnx.sh) ; elle n'est téléchargée que si
+# VOXBRIDGE_APPIMAGE_FETCH est défini.
 # La liste des bibliothèques CUDA se lit chez PyPI (quelques Ko), puis se garde
 # tant que leur version ne change pas.
 #
@@ -36,20 +36,7 @@ VOXBRIDGE_VERSION=${VOXBRIDGE_VERSION:-$(scripts/version.sh)}
 export VOXBRIDGE_VERSION
 echo "version : $VOXBRIDGE_VERSION"
 
-# Sans elle, la compilation de sherpa-onnx-sys la téléchargerait sur GitHub.
-SHERPA_ARCHIVE=${SHERPA_ONNX_ARCHIVE_DIR:?à lancer par mise run appimage}/sherpa-onnx-v1.13.8-linux-x64-static-lib.tar.bz2
-SHERPA_URL=https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-v1.13.8-linux-x64-static-lib.tar.bz2
-SHERPA_SHA256=e1fdc5b67530e15741ef897fa5ffff297056f3bf0c6d829a27af9225a4c4b5a6
-if [[ ! -s $SHERPA_ARCHIVE && -n ${VOXBRIDGE_APPIMAGE_FETCH:-} ]]; then
-    curl -fsSL --retry 3 --create-dirs -o "$SHERPA_ARCHIVE" "$SHERPA_URL"
-fi
-if [[ ! -s $SHERPA_ARCHIVE ]]; then
-    echo "bibliothèque sherpa-onnx absente : $SHERPA_ARCHIVE" >&2
-    echo "la télécharger : curl -fL --create-dirs -o '$SHERPA_ARCHIVE' $SHERPA_URL" >&2
-    exit 1
-fi
-echo "$SHERPA_SHA256  $SHERPA_ARCHIVE" | sha256sum --check --quiet - ||
-    { echo "empreinte de sherpa-onnx inattendue : $SHERPA_ARCHIVE" >&2; exit 1; }
+scripts/sherpa_onnx.sh ${VOXBRIDGE_APPIMAGE_FETCH:+--telecharger}
 
 rm -rf "$APPDIR"
 mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/doc/voxbridge" "$APPDIR/usr/share/voxbridge"

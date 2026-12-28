@@ -1,0 +1,57 @@
+# Ce que `mise run lint` et `mise run test` disent d'une demande de fusion
+# (celles de Renovate surtout), puis de main. Sans CUDA, sans modèle et sans
+# son : l'AppImage et Hibiki restent à essayer à part.
+name: Vérifier
+
+on:
+  # Pas `pull_request_target`, qui donnerait des droits au code proposé.
+  pull_request:
+  push:
+    branches: [main]
+
+permissions: {}
+
+concurrency:
+  group: verifier-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verifier:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    # Le code proposé tourne ici : aucun secret, aucun droit d'écrire.
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Installer les paquets nécessaires
+        run: |
+          sudo rm -rf /usr/local/lib/android
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends \
+            libpipewire-0.3-dev libspa-0.2-dev pkg-config
+
+      - uses: jdx/mise-action@c722c743dbd892aaee8cd40b27c07c71f159aa28 # v5.7.0
+        with:
+          version: 2026.12.16 # mise
+          cache: false
+
+      - name: Télécharger la bibliothèque sherpa-onnx
+        run: mise exec -- scripts/sherpa_onnx.sh --telecharger
+
+      - name: Contrôler Cargo.lock
+        run: mise exec -- cargo fetch --locked
+
+      - name: Contrôler l'écriture
+        run: mise run lint
+
+      # Même si le contrôle d'avant a échoué : un avertissement ne dit pas si
+      # tout marche encore.
+      - name: Lancer les essais
+        if: ${{ !cancelled() }}
+        run: |
+          mise run test
+          df -h /

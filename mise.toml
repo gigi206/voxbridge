@@ -15,8 +15,8 @@ BINDGEN_EXTRA_CLANG_ARGS = "-isystem {{ exec(command='gcc -print-file-name=inclu
 RUST_LOG = { default = "info,voxbridge=debug" }
 # Bibliothèque statique de sherpa-onnx (voix et reconnaissance locales) : lue
 # dans ce dossier au lieu d'être téléchargée à chaque compilation, et vérifiée
-# (SHA-256) par la rustine vendor/sherpa-onnx-sys. À y placer une fois :
-# https://github.com/k2-fsa/sherpa-onnx/releases/download/v1.13.8/sherpa-onnx-v1.13.8-linux-x64-static-lib.tar.bz2
+# (SHA-256) par la rustine vendor/sherpa-onnx-sys. À y placer une fois, par
+# `mise exec -- scripts/sherpa_onnx.sh --telecharger`.
 SHERPA_ONNX_ARCHIVE_DIR = "{{ env.HOME }}/.cache/voxbridge/sherpa-onnx"
 
 [tasks.build]
