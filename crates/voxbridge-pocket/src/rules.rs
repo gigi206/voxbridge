@@ -448,6 +448,19 @@ pub(crate) fn announces(word: &str, language: Language) -> bool {
     known.contains(&word) || links(word, language)
 }
 
+/// `text` finit par un article ou une préposition : la phrase continue.
+pub(crate) fn unfinished(text: &str, language: Language) -> bool {
+    let known: &[&str] = match language {
+        Language::French => &["au", "aux", "de", "des", "du", "la", "le", "les"],
+        Language::English => &["an", "of", "the"],
+        Language::German => &["am", "dem", "den", "der", "des", "im", "vom", "zum", "zur"],
+        _ => &[],
+    };
+    text.rsplit(' ')
+        .next()
+        .is_some_and(|word| known.contains(&word))
+}
+
 /// `text` commence une phrase : « Elle est », « L'équipe » ; pas « Le Goff ».
 pub(crate) fn a_sentence_opens(text: &str, language: Language) -> bool {
     let mut words = text.split_whitespace();

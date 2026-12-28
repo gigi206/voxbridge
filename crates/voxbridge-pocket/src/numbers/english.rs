@@ -428,30 +428,61 @@ const AFTER_A_DURATION: [&str; 14] = [
     "max", "pause", "timeout", "window",
 ];
 
+/// « kids under 5s », « the over 65s ».
+const BEFORE_AN_AGE: [&str; 7] = ["all", "children", "for", "kids", "most", "our", "the"];
+
+/// Rien n'est compté dans `after`, qui suit « Ns ».
+fn counts_nothing(after: &str) -> bool {
+    let next = first_word(after);
+    !after.starts_with(' ')
+        || BEFORE_A_DURATION.contains(&next)
+        || ["and", "before", "if", "on", "or", "when", "which", "with"].contains(&next)
+}
+
+/// « Under 5s eat free », « the over 65s » : un âge. `last` : le mot d'avant,
+/// `previous` : celui qui le précède.
+fn an_age(previous: &str, last: &str) -> bool {
+    let capital = last.starts_with(char::is_uppercase);
+    ["under", "over"].contains(&&*last.to_lowercase())
+        && (capital || BEFORE_AN_AGE.contains(&&*previous.to_lowercase()))
+}
+
+/// Les deux derniers mots de `text`, le dernier d'abord ; vides s'ils manquent.
+fn last_words(text: &str) -> (&str, &str) {
+    let mut words = text.split_whitespace().rev();
+    let mut word = || words.next().unwrap_or_default();
+    (word(), word())
+}
+
+/// Un chiffre seul au pluriel : « Tesla Model 3s », « He rolled two 6s. »,
+/// « kids under 5s » ; l'« iPhone 5s » s'appelle ainsi.
+fn several_digits(before: &str, n: u16, after: &str) -> bool {
+    let (last, previous) = last_words(before);
+    let number = last.to_lowercase();
+    // « Step two 8s » : une étape, puis sa durée.
+    let counted = !["", "one"].contains(&&*number)
+        && previous.to_lowercase() != "step"
+        && counts(&number)
+        && counts_nothing(after);
+    before.ends_with("Model") || n < 10 && (counted || an_age(previous, last))
+}
+
 /// « Ns », entre `before` et `after`, compte des secondes. Pas après un nom ou un
 /// nombre (« two iPhone 15s », « Tesla Model 3s », « three 15s »), ni un âge
 /// (« the over 65s »), ni un siècle (« the 800s and 900s »). Une dizaine ronde
 /// est une décennie, sauf preuve du contraire.
 fn lasts(before: &str, n: u16, after: &str) -> bool {
-    let mut words = before.split_whitespace().rev();
-    let (last, previous) = (
-        words.next().unwrap_or_default(),
-        words.next().unwrap_or_default(),
-    );
+    let (last, previous) = last_words(before);
     let lower = last.to_lowercase();
-    // « Tesla 3s », pas « The HTTP 15s timeout ».
+    let next = first_word(after);
+    // « Tesla 3s », pas « The HTTP 15s timeout » ni « a YouTube 15s ad ».
     let capital = last.starts_with(char::is_uppercase) && last.contains(char::is_lowercase);
     let inside = !previous.is_empty() && !previous.ends_with(['.', '!', '?', ':']);
-    let age = ["under", "over"].contains(&&*lower)
-        && (capital || ["all", "for", "the"].contains(&&*previous.to_lowercase()));
-    let next = first_word(after);
-    // Rien n'y est compté ensuite.
-    let alone = !after.starts_with(' ')
-        || BEFORE_A_DURATION.contains(&next)
-        || ["and", "before", "if", "on", "or", "when", "which", "with"].contains(&next);
+    let name = capital && inside && !CARRIES_SECONDS.contains(&next);
+    let alone = counts_nothing(after);
     // « I bought three 15s. », pas « three 45s rounds ».
     let several = n >= 10 && counts(&lower) && !lower.is_empty() && alone;
-    if last == "iPhone" || capital && inside || age || several {
+    if last == "iPhone" || name || an_age(previous, last) || several {
         return false;
     }
     // « 2s, 10s and 40s », « the 80s and 90s ».
@@ -600,6 +631,17 @@ const AFTER_A_LENGTH: [&str; 14] = [
     "was",
 ];
 
+/// Noms qu'une durée qualifie, même sans article.
+const CARRIES_SECONDS: [&str; 7] = [
+    "ad",
+    "ads",
+    "clips",
+    "interval",
+    "intervals",
+    "timeout",
+    "window",
+];
+
 /// La mesure, après « a » ou « this », se rapporte au nom qui la suit : au
 /// singulier.
 fn carried(after: &str) -> bool {
@@ -629,7 +671,9 @@ fn letter_unit(c: &Captures, after: &str) -> String {
     if c.get(6).is_some() || longer || name == "second" && (year || numbered) {
         return c[0].to_owned();
     }
-    let carried = c.get(1).is_some() && carried(after);
+    // « YouTube 15s ad ».
+    let noun = name == "second" && CARRIES_SECONDS.contains(&first_word(after));
+    let carried = noun || c.get(1).is_some() && carried(after);
     let article = c
         .get(1)
         .map_or_else(String::new, |m| format!("{} ", m.as_str()));
@@ -833,8 +877,7 @@ pub(super) fn prepared(text: &str) -> String {
     s = replace(&SECONDS, &s, |c, after| {
         let before = &s[..c.get(0).map_or(0, |m| m.start())];
         let number = c[2].parse::<u16>().ok();
-        // « Tesla Model 3s » ; l'« iPhone 5s » s'appelle ainsi.
-        if let Some(n) = number.filter(|_| before.ends_with("Model")) {
+        if let Some(n) = number.filter(|&n| several_digits(before, n, after)) {
             return format!("{}{}", &c[1], plural(n.into()));
         }
         let duration = number.is_none_or(|n| lasts(before, n, after));

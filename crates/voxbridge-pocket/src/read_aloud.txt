@@ -583,7 +583,7 @@ fr|Selon Paris M. Le Goff et M. d'Ormesson sont là. → Selon Paris Monsieur Le
 en|Under 18s must be accompanied. The over 65s will get a booster. → Under eighteens must be accompanied. The over sixty-fives will get a booster.
 en|Tesla Model 3s are everywhere. They sold two iPhone 15s. → Tesla Model threes are everywhere. They sold two iPhone fifteens.
 en|In the 800s and 900s, Vikings raided. Highs in the low 100s on Friday. → In the eight hundreds and nine hundreds, Vikings raided. Highs in the low one hundreds on Friday.
-en|The timeout is 30s. Wait 5min 20s, then 90s timeout, over the last 40s. → The timeout is thirty seconds. Wait five minutes twenty seconds, then ninety seconds timeout, over the last forty seconds.
+en|The timeout is 30s. Wait 5min 20s, then 90s timeout, over the last 40s. → The timeout is thirty seconds. Wait five minutes twenty seconds, then ninety second timeout, over the last forty seconds.
 en|Toys for 90s kids, in the 80s and 90s; 2s, 10s and 40s. → Toys for nineties kids, in the eighties and nineties, two seconds, ten seconds and forty seconds.
 fr|Le bus 21 part à 8 heures, le groupe 1 part en premier. → Le bus vingt et un part à huit heures, le groupe un part en premier.
 fr|1 part de sucre, 21 parts, 1 place, au 21 place Bellecour. → Une part de sucre, vingt et une parts, une place, au vingt et un place Bellecour.
@@ -623,8 +623,15 @@ fr|Il est arrivé avant J.-C. Dupont. → Il est arrivé avant J.-C. Dupont.
 fr|argv[1] contient le nom du fichier [2]. → Argv, un, contient le nom du fichier, deux.
 fr|Le réseau 10.0.0.0/20. → Le réseau dix point zéro point zéro point zéro vingt.
 en|Your order number #4521 has shipped. → Your order number four thousand five hundred twenty-one has shipped.
-en|Do three 45s rounds. The HTTP 15s timeout. → Do three forty-five seconds rounds. The HTTP fifteen seconds timeout.
+en|Do three 45s rounds. The HTTP 15s timeout. → Do three forty-five seconds rounds. The HTTP fifteen second timeout.
 en|She scored three 10s in gymnastics. → She scored three tens in gymnastics.
 en|Raised $5m - 10 investors joined. → Raised five million dollars - ten investors joined.
 en|From 10:00 – 12 noon. See paragraph(e). → From ten o'clock to twelve noon. See paragraph, e.
 de|Geöffnet 8:30 – 12 Uhr. → Geöffnet acht Uhr dreißig bis zwölf Uhr.
+fr|Paris·le 12 mai, des professionnel·le·s. Le log(e) de 10. → Paris le douze mai, des professionnels. Le log, e, de dix.
+fr|Le 5 mai/jour de fête, 100 €/jour. Il en reste sept. 2000 ans plus tard, rien. → Le cinq mai, jour de fête, cent euros par jour. Il en reste sept. deux mille ans plus tard, rien.
+fr|Mme. Bon arrive. J'ai vu Mme. Bon matin. Le 2-1 part mal. → Madame Bon arrive. J'ai vu Madame. Bon matin. Le deux à un part mal.
+en|He rolled two 6s. Kids under 5s play here, in under 5s. A YouTube 15s ad. → He rolled two sixes. Kids under fives play here, in under five seconds. A YouTube fifteen second ad.
+en|Three 5s intervals, one 5s pause. → Three five second intervals, one five seconds pause.
+de|Geöffnet 9.00 – 12.00 Uhr, 8.30-12 Uhr. → Geöffnet neun Uhr bis zwölf Uhr, acht Uhr dreißig bis zwölf Uhr.
+nl|Open van 9.00 – 12.00 uur. → Open van negen uur tot twaalf uur.

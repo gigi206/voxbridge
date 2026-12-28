@@ -424,6 +424,8 @@ fn another_word(language: Language, found: &str, before: &str, after: &str) -> b
         // « Une galerie d'art. 5 tableaux ».
         (Language::German, "art") => ANOTHER_KIND.contains(&&*lower),
         (_, "art") => ["d'", "d’"].contains(&&*lower),
+        // « Il en reste sept. 2000 ans plus tard ».
+        (Language::French, "sept") => rules::first_word(after) == "ans",
         // « Martin et al. 2020 ».
         (Language::French, "al") => word == "et",
         // « Un vol. 3 personnes arrêtées. »

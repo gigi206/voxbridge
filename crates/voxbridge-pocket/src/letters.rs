@@ -787,7 +787,15 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         // choix.
         rule(
             r"(\d~\p{L}+)/(jour|nuit|heure|semaine|mois|an|personne)($|[^/\p{L}])",
-            |c| format!("{} par {}{}", &c[1], &c[2], &c[3]),
+            |c| {
+                // « le 5 mai/jour de fête ».
+                let month = c[1]
+                    .split_whitespace()
+                    .last()
+                    .is_some_and(|m| MONTHS.contains(&m));
+                let link = if month { "," } else { " par" };
+                format!("{}{link} {}{}", &c[1], &c[2], &c[3])
+            },
         ),
         // Heures (féminin, zéro de tête muet).
         rule(r"\b24~h~/~24\b", |_| {
@@ -1045,22 +1053,24 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             },
         ),
         // « Mr Dupont », « Mme. Dupont » : deux fautes répandues ; « Merci Mme.
-        // Bonne journée » finit une phrase.
-        rule_before(r"\b(?:(Mr)|(Mme)|Mlle)\b(\.)?", |c, after| {
+        // Bonne journée » finit une phrase, qui ne commence pas par ce titre
+        // (« Mme. Bon arrive »).
+        rule_before(r"(^|[.!?…]~)?\b(?:(Mr)|(Mme)|Mlle)\b(\.)?", |c, after| {
             let next = rules::first_word(after);
             let name = after.starts_with(char::is_whitespace) && next.starts_with(char::is_uppercase);
-            let title = match (c.get(1), c.get(2)) {
+            let title = match (c.get(2), c.get(3)) {
                 (Some(_), _) if !name && next != "et" => return c[0].into(),
                 (Some(_), _) => "Monsieur",
                 (_, Some(_)) => "Madame",
                 _ => "Mademoiselle",
             };
-            let dot = match c.get(3) {
+            let dot = match c.get(4) {
+                Some(_) if name && c.get(1).is_some() => "",
                 Some(_) if name => stop(after),
                 Some(_) if next != "et" => ".",
                 _ => "",
             };
-            format!("{title}{dot}")
+            format!("{}{title}{dot}", c.get(1).map_or("", |m| m.as_str()))
         }),
         rule(r"\bMM\.", |_| "Messieurs".into()),
         rule(r"\bMmes\b", |_| "Mesdames".into()),
@@ -1098,9 +1108,9 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
                 _ => c[0].into(),
             }),
         // « 1 part de tarte », « dans le verre 1 part de rhum » ; « le bus 1 part »
-        // est un verbe, « 2,1 part » une décimale.
+        // est un verbe, « 2,1 part » une décimale, « le 2-1 part » un score.
         rule(
-            r"(\d,|\b(?:[lL]e|avion|bateau|[bB]us|coureur|[éÉ]quipe|[gG]roupe|métro|navette|numéro|[tT]rain|tram|vol)~)?\b1 part\b",
+            r"(\d(?:,|~à~)|\b(?:[lL]e|avion|bateau|[bB]us|coureur|[éÉ]quipe|[gG]roupe|métro|navette|numéro|[tT]rain|tram|vol)~)?\b1 part\b",
             |c| c.get(1).map_or("une part", |_| &c[0]).to_owned(),
         ),
         // Ce qui reste : nombres, même collés à des lettres (« MP3 », « GPT-5 »).

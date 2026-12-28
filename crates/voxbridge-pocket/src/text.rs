@@ -187,6 +187,12 @@ fn one_ending(text: &str, language: Language) -> String {
         return said;
     }
     rules::replace(&FEMININE, &said, |c, _| {
+        // « Paris·le 12 mai » : un article ; « log(e) » : une fonction.
+        let ending = c[0][c[1].len()..].trim_start_matches(['·', '•', '‧', '⋅']);
+        let article = ending.starts_with("le") && !c[1].ends_with('l');
+        if article || ending.starts_with('(') && ["ln", "og", "xp"].contains(&&c[1]) {
+            return c[0].to_owned();
+        }
         let several = (2..=4).any(|i| c.get(i).is_some());
         // « tous·tes ».
         let plural = if several && !c[1].ends_with(['s', 'x']) {
@@ -338,6 +344,13 @@ fn lines(text: &str, language: Language) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     // Ce qui joint une ligne à la précédente, si leur phrase continue.
     let mut joint = None;
+    // « Pour :⏎+ Rapide⏎+ Simple » : des puces ; pas « 500 €⏎+ charges ».
+    let mut plus: Vec<bool> = Vec::with_capacity(raw.len());
+    for (i, line) in raw.iter().enumerate() {
+        let listed = i > 0 && (plus[i - 1] || raw[i - 1].ends_with(':'));
+        let item = line.strip_prefix("+ ");
+        plus.push(listed && item.is_some_and(|item| item.starts_with(char::is_alphabetic)));
+    }
     // Le dernier nombre et la dernière lettre d'une liste.
     let mut last = [0, 0];
     for (i, line) in raw.iter().enumerate() {
@@ -355,6 +368,8 @@ fn lines(text: &str, language: Language) -> Vec<String> {
             || line.strip_prefix('#').is_some_and(|rest| sign(rest, ""));
         let unmarked = if said {
             line
+        } else if plus[i] {
+            &line[2..]
         } else {
             line.trim_start_matches(bullet)
                 .trim_start()
@@ -367,9 +382,14 @@ fn lines(text: &str, language: Language) -> Vec<String> {
         let next = raw.get(i + 1).copied().unwrap_or_default();
         // « (s'il y en⏎a) est vérifié » : la parenthèse d'avant se ferme.
         let inside = body.matches('(').count() > body.matches(')').count();
-        let numbered = rank(next).filter(|rank| rank.dot || !inside);
+        // « un code de retour de⏎2. », « findet am⏎3. Oktober statt ».
+        // La fin d'un mot coupé (« wer-⏎den ») n'est pas un article.
+        let word_end = joint == Some("") && !body.contains(' ');
+        let unfinished = !word_end && rules::unfinished(body, language);
+        let numbered = rank(next).filter(|rank| (rank.dot || !inside) && !unfinished);
         let item = next.starts_with(bullet)
             || next.starts_with("- ")
+            || plus.get(i + 1) == Some(&true)
             || numbered.as_ref().is_some_and(|rank| {
                 let first = rank.n == 1 && !(rank.dot && language == Language::German);
                 // Un compte à rebours, des ex æquo, un numéro sauté ; pas
@@ -391,6 +411,7 @@ fn lines(text: &str, language: Language) -> Vec<String> {
             });
         // « la visite de M.⏎Dupont » n'en est pas un.
         let title = body.chars().count() < SHORT_LINE
+            && !unfinished
             && (signed(body) || !abbreviated(body, next, language))
             && (numbered.is_some()
                 || next.starts_with(|c: char| c.is_uppercase() || c.is_ascii_digit()));
@@ -699,6 +720,31 @@ mod tests {
             cut.iter().all(|p| words(p) <= 30 && p.ends_with('.')),
             "{cut:?}"
         );
+    }
+
+    /// Une ligne qui finit par un article n'est ni un titre ni un élément ;
+    /// « + » n'est une puce qu'après « : ».
+    #[test]
+    fn a_line_that_goes_on_is_not_an_item() {
+        for (language, text, read) in [
+            (
+                Language::French,
+                "1. Ouvrir\n2. Fermer\nIl renvoie un code de\n2. Rien. Le retour de\nPaul.",
+                "un. Ouvrir. deux. Fermer. Il renvoie un code de deux. Rien. Le retour de Paul.",
+            ),
+            (
+                Language::German,
+                "1. Ofen\n2. Mehl\nDie Sitzung findet am\n3. Oktober statt.",
+                "eins. Ofen. zwei. Mehl. Die Sitzung findet am dritten Oktober statt.",
+            ),
+            (
+                Language::French,
+                "Pour :\n+ Rapide\n+ Simple\n\nLoyer\n+ charges",
+                "Pour, Rapide. Simple. Loyer plus charges.",
+            ),
+        ] {
+            assert_eq!(readable(text, language), read, "{text}");
+        }
     }
 
     /// Un numéro, une séparation, un émoji finissent la ligne d'avant.

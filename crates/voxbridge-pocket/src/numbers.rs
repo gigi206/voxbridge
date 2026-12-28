@@ -414,16 +414,15 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         // espaces, seulement deux heures (« 8:30 – 12 Uhr ») ou deux milliers :
         // « at 7:30 – 30 minutes before » n'en est pas un.
         rule(
-            r"(\d)[-–](\d)|(\d:\d\d)[^\S\r\n][-–]~(\d{1,2}(?::\d\d| [ap]\.m|~(?:Uhr|uur|horas?|ore|h|noon)\b))|(\d\.\d\d)[^\S\r\n][-–]~(\d{1,2}(?:\.\d\d)?~(?:Uhr|uur)\b)|\b(\d{3})[^\S\r\n][-–]~([1-9]\d{0,2}[. \u{a0}\u{202f}]\d{3}\b)",
+            r"(\d)[-–](\d)|(\d:\d\d)[^\S\r\n][-–]~(\d{1,2}(?::\d\d| [ap]\.m|~(?:Uhr|uur|horas?|ore|h|noon)\b))|(\d\.\d\d)~[-–]~(\d{1,2}(?:\.\d\d)?~(Uhr|uur)\b)|\b(\d{3})[^\S\r\n][-–]~([1-9]\d{0,2}[. \u{a0}\u{202f}]\d{3}\b)",
             |t, c| {
                 let mut ends = c.iter().skip(1).flatten().map(|m| m.as_str());
-                let (from, to) = (ends.next(), ends.next());
-                format!(
-                    "{} {} {}",
-                    from.unwrap_or_default(),
-                    t.range,
-                    to.unwrap_or_default()
-                )
+                let mut end = || ends.next().unwrap_or_default();
+                let (from, to) = (end(), end());
+                // « 9.00 – 12.00 Uhr » : le premier est aussi une heure.
+                let hour = end();
+                let space = if hour.is_empty() { "" } else { " " };
+                format!("{from}{space}{hour} {} {to}", t.range)
             },
         ),
         // Heures « 15:30 », « 15.30 Uhr », « 15:30 uur ».
