@@ -439,12 +439,23 @@ fn counts_nothing(after: &str) -> bool {
         || ["and", "before", "if", "on", "or", "when", "which", "with"].contains(&next)
 }
 
-/// « Under 5s eat free », « the over 65s » : un âge. `last` : le mot d'avant,
-/// `previous` : celui qui le précède.
-fn an_age(previous: &str, last: &str) -> bool {
-    let capital = last.starts_with(char::is_uppercase);
+/// « It ran for under 5s » : une durée, pas un âge.
+const TAKES_TIME: [&str; 12] = [
+    "hold", "holds", "last", "lasted", "lasts", "ran", "run", "running", "runs", "wait", "waited",
+    "waits",
+];
+
+/// « Under 5s eat free », « the over 65s » : un âge, entre `before` et `after`.
+fn an_age(before: &str, after: &str) -> bool {
+    let mut words = before.split_whitespace().rev();
+    let mut word = || words.next().unwrap_or_default();
+    let (last, previous, earlier) = (word(), word(), word().to_lowercase());
+    // « It loads in under 3s, all under 5s. »
+    let time = previous == "for" && TAKES_TIME.contains(&&*earlier)
+        || previous == "all" && !after.starts_with(' ');
     ["under", "over"].contains(&&*last.to_lowercase())
-        && (capital || BEFORE_AN_AGE.contains(&&*previous.to_lowercase()))
+        && (last.starts_with(char::is_uppercase)
+            || BEFORE_AN_AGE.contains(&&*previous.to_lowercase()) && !time)
 }
 
 /// Les deux derniers mots de `text`, le dernier d'abord ; vides s'ils manquent.
@@ -464,7 +475,7 @@ fn several_digits(before: &str, n: u16, after: &str) -> bool {
         && previous.to_lowercase() != "step"
         && counts(&number)
         && counts_nothing(after);
-    before.ends_with("Model") || n < 10 && (counted || an_age(previous, last))
+    before.ends_with("Model") || n < 10 && (counted || an_age(before, after))
 }
 
 /// « Ns », entre `before` et `after`, compte des secondes. Pas après un nom ou un
@@ -482,7 +493,7 @@ fn lasts(before: &str, n: u16, after: &str) -> bool {
     let alone = counts_nothing(after);
     // « I bought three 15s. », pas « three 45s rounds ».
     let several = n >= 10 && counts(&lower) && !lower.is_empty() && alone;
-    if last == "iPhone" || name || an_age(previous, last) || several {
+    if last == "iPhone" || name || an_age(before, after) || several {
         return false;
     }
     // « 2s, 10s and 40s », « the 80s and 90s ».
