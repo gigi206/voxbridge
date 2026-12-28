@@ -22,7 +22,7 @@ use crate::gpu::{Asked, asked};
 use crate::i18n::tr;
 
 /// Dossier des bibliothèques téléchargées, sous celui de voxbridge ; un
-/// dossier par version de CUDA dedans.
+/// dossier par version dedans.
 const FOLDER: &str = "nvidia";
 
 /// Dans l'AppImage (`scripts/build_appimage.sh`) : ses deux programmes, la
@@ -84,15 +84,18 @@ pub fn licence() -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|e| crate::i18n::io_reason(&e))
 }
 
-/// Leurs dossiers : un par version de CUDA.
+/// Leurs dossiers : un par version.
 pub fn place() -> Option<Place> {
     let release = release()?;
     let dir = voxbridge_paths::cache_dir(format!("{FOLDER}/{}", release.folder))?;
     let files = voxbridge_fetch::zip_files(&release.wheels);
-    Some(Place::alone(dir, files, |folder| {
-        let version = version_of(folder);
-        Some((format!("CUDA {version}"), voxbridge_fetch::rank(version)?))
-    }))
+    Some(Place::alone(dir, files, named))
+}
+
+/// Nom et rang d'un dossier : les autres bibliothèques comptent dans son rang.
+fn named(folder: &str) -> Option<(String, Vec<u32>)> {
+    let rank = voxbridge_fetch::rank(folder)?;
+    Some((format!("CUDA {}", version_of(folder)), rank))
 }
 
 /// Téléchargées par voxbridge, complètes.
@@ -126,9 +129,11 @@ pub fn download(
     Ok(())
 }
 
-/// `cuda-12.4.127` : sa version.
+/// Version de CUDA d'un dossier, suivie dans son nom de celles des autres
+/// bibliothèques : `cuda-12.4.127+12.4.5.8+10.3.5.147`.
 fn version_of(folder: &str) -> &str {
-    folder.strip_prefix("cuda-").unwrap_or(folder)
+    let versions = folder.strip_prefix("cuda-").unwrap_or(folder);
+    versions.split('+').next().unwrap_or(versions)
 }
 
 /// Version de CUDA que le programme de cette AppImage attend.
@@ -440,6 +445,23 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!([there, deleted], [truth.clone(), truth]);
         assert_eq!(real(&own), own);
+    }
+
+    /// Une autre bibliothèque change sans CUDA : un autre dossier, et le premier
+    /// est l'ancien.
+    #[test]
+    fn a_folder_counts_every_library() {
+        let folder = "cuda-12.4.127+12.4.5.8+10.3.5.147";
+        let (name, rank) = named(folder).unwrap();
+        assert_eq!(name, "CUDA 12.4.127");
+        for older in [
+            "cuda-12.4.127",
+            "cuda-12.4.127+12.4.5.8+10.3.5.119",
+            "cuda-12.3.99+12.9.1.4+10.4.0.1",
+        ] {
+            assert!(named(older).unwrap().1 < rank, "{older}");
+        }
+        assert!(named("autre").is_none());
     }
 
     #[test]

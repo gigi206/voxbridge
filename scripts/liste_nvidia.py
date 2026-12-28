@@ -148,8 +148,11 @@ def main():
             sys.exit(f"{package} : autre licence que les précédentes")
     out.mkdir(parents=True, exist_ok=True)
     licence_out.write_bytes(text)
-    # Dossier des bibliothèques téléchargées : un par version de CUDA.
-    listed.write_text("\n".join([f"cuda-{version(cuda)}", *lines]) + "\n")
+    # Dossier des bibliothèques téléchargées : la version de CUDA, puis celle de
+    # chaque autre paquet, qui peut changer sans elle.
+    others = [version(libs[0]) for libs in packages.values() if cuda not in libs]
+    folder = "cuda-" + "+".join([version(cuda), *others])
+    listed.write_text("\n".join([folder, *lines]) + "\n")
     # En dernier : la liste et la licence sont écrites.
     written_by.write_text(script)
 
