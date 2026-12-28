@@ -27,7 +27,7 @@ use voxbridge_core::config::{AppConfig, Lang, LocalVoice, ServiceConfig};
 use voxbridge_core::sync::LockExt as _;
 use voxbridge_core::words::{self, Word};
 use voxbridge_gemini::models;
-use voxbridge_gemini::quota::{Pacer, QuotaPeriod};
+use voxbridge_gemini::quota::{Pacer, Quota, QuotaPeriod};
 use voxbridge_gemini::tts::{self, TTS_RATE, TtsError};
 
 use crate::flows::SharedPw;
@@ -45,8 +45,19 @@ const AHEAD: Duration = Duration::from_secs(60);
 const QUOTA_ATTEMPTS: u32 = 4;
 /// Attente minimale après un refus pour quota.
 const QUOTA_MIN_WAIT: Duration = Duration::from_secs(5);
-/// Modèle épuisé sans délai annoncé : réessayé le lendemain (secondes).
-const DAY_FALLBACK: u64 = 24 * 3600;
+/// Modèle épuisé sans délai annoncé : réessayé le lendemain.
+const DAY_FALLBACK: Duration = Duration::from_secs(24 * 3600);
+/// Un quota par minute se libère en une minute : un délai plus long, marge
+/// comprise, est celui d'un autre, même si le refus ne dit pas lequel.
+const LONGEST_MINUTE: Duration = Duration::from_secs(120);
+
+/// Temps pendant lequel ce refus écarte le modèle ; aucun : un quota par
+/// minute, qui s'attend.
+fn exhausted_for(quota: Option<Quota>, retry_after: Option<Duration>) -> Option<Duration> {
+    let day = matches!(quota, Some((_, QuotaPeriod::Day)));
+    let long = retry_after.is_some_and(|delay| delay > LONGEST_MINUTE);
+    (day || long).then(|| retry_after.unwrap_or(DAY_FALLBACK))
+}
 
 /// Rythme des requêtes TTS par modèle, commun à toutes les lectures du
 /// processus (le quota est par minute glissante).
@@ -952,13 +963,13 @@ impl GeminiVoice<'_> {
         announce: &impl Fn(),
     ) -> Gemini {
         let model = self.model;
-        let daily = |until: Duration| {
+        let used_up = |until: Duration| {
             let (name, back) = (models::label(model), hours_minutes(until));
-            Gemini::Unavailable(tr!("reader.daily_quota_for_used_up_back"))
+            Gemini::Unavailable(tr!("reader.quota_for_used_up_back"))
         };
         let back = exhausted.remaining(model, unix_now());
         if !back.is_zero() {
-            return daily(back);
+            return used_up(back);
         }
         let mut attempt = 1;
         // À attendre d'abord, après un refus.
@@ -988,14 +999,11 @@ impl GeminiVoice<'_> {
                 Err(TtsError::Cancelled) => return Gemini::Cancelled,
                 // Quota du jour : au relais, sans attendre.
                 Err(TtsError::RateLimited {
-                    retry_after,
-                    quota: Some((_, QuotaPeriod::Day)),
-                    ..
-                }) => {
-                    let until = retry_after.map_or(DAY_FALLBACK, |d| d.as_secs());
-                    exhausted.mark(model, unix_now() + until);
+                    retry_after, quota, ..
+                }) if let Some(until) = exhausted_for(quota, retry_after) => {
+                    exhausted.mark(model, unix_now() + until.as_secs());
                     exhausted.save();
-                    return daily(Duration::from_secs(until));
+                    return used_up(until);
                 }
                 // Quota par minute : le régulateur apprend la limite et règle
                 // l'attente ; le délai annoncé par le serveur sert de plancher.
@@ -1418,6 +1426,27 @@ mod tests {
             shared.cancel.store(true, Ordering::Relaxed);
             assert_eq!(synth.join().expect("synthèse"), Ok(()));
         });
+    }
+
+    /// Un délai de plusieurs heures n'est pas celui d'un quota par minute : le
+    /// relais lit, au lieu d'un long silence.
+    #[test]
+    fn a_long_delay_hands_over_even_when_the_period_is_unknown() {
+        let s = Duration::from_secs;
+        let (minute, day) = (Some((3, QuotaPeriod::Minute)), Some((10, QuotaPeriod::Day)));
+        for (quota, delay, expected) in [
+            (minute, Some(s(28)), None),
+            (minute, None, None),
+            (None, Some(s(28)), None),
+            (None, None, None),
+            (None, Some(s(36_000)), Some(s(36_000))),
+            (day, Some(s(38_389)), Some(s(38_389))),
+            // Le jour finit dans une minute.
+            (day, Some(s(60)), Some(s(60))),
+            (day, None, Some(DAY_FALLBACK)),
+        ] {
+            assert_eq!(exhausted_for(quota, delay), expected, "{quota:?} {delay:?}");
+        }
     }
 
     #[test]
