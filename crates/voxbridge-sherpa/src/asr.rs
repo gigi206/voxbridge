@@ -158,6 +158,20 @@ impl AsrModel {
         }
     }
 
+    /// Version que ses auteurs lui donnent, lue dans le nom de son dossier ;
+    /// aucune pour TitaNet, qui n'en a pas, ni pour le suivi des voix, dont le
+    /// nom la dit déjà (Nemotron 3 Diarization).
+    pub fn version(self) -> Option<&'static str> {
+        let before = match self {
+            AsrModel::Nemotron => "nemotron-",
+            AsrModel::Cohere | AsrModel::CohereNano => "cohere-transcribe-",
+            AsrModel::Silero => "silero-vad-",
+            AsrModel::Speakers | AsrModel::Diarizer => return None,
+        };
+        let (_, version) = self.folder().split_once(before)?;
+        version.split('-').next()
+    }
+
     /// Ses dossiers sous `root` (par défaut
     /// `~/.cache/voxbridge/models/sherpa`).
     pub fn place_in(self, root: &Path) -> Place {
@@ -854,6 +868,17 @@ mod tests {
                 ("nemotron-3-diarization-Q8_0", "8bb6dbb3"),
             ]
         );
+        assert_eq!(
+            AsrModel::ALL.map(AsrModel::version),
+            [
+                Some("3.5"),
+                Some("2.0"),
+                Some("2.0"),
+                Some("6.3"),
+                None,
+                None
+            ]
+        );
     }
 
     /// Le nouveau détecteur installé, l'ancien part ; les autres modèles du
@@ -866,10 +891,13 @@ mod tests {
             std::fs::write(root.join(folder).join(SILERO.0), vec![0; size]).unwrap();
         };
         let new = AsrModel::Silero.folder();
+        let place = AsrModel::Silero.place_in(&root);
         write("silero-vad", 643_854);
         write(AsrModel::Speakers.folder(), 5);
+        let (_, replaced_by) = place.old().and_then(|old| old.names).unwrap();
+        let version = AsrModel::Silero.version().unwrap();
+        assert_eq!(replaced_by, format!("Silero {version}"));
         write(new, SILERO.1 as usize);
-        let place = AsrModel::Silero.place_in(&root);
         assert_eq!(installed(&place), root.join(new));
         let there = ["silero-vad", AsrModel::Speakers.folder(), new].map(|f| root.join(f).exists());
         std::fs::remove_dir_all(&root).unwrap();

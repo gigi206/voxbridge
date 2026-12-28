@@ -38,7 +38,7 @@ use crate::text::{
 pub const GGUF_NAME: &str = "Hy-MT3-1.8B-Q4_K_M.gguf";
 pub const GGUF_SIZE: u64 = 1_348_432_160;
 pub const GGUF_SHA256: &str = "bae6e591103654ff43ef0de7d1492f6e6df1f955505f6bb2cc52e86fc399a942";
-const GGUF_REVISION: &str = "02969629feae5b30a9c084179517a5de188f8862";
+pub const GGUF_REVISION: &str = "02969629feae5b30a9c084179517a5de188f8862";
 
 /// Adresse de téléchargement, à la version épinglée.
 pub fn gguf_url() -> String {

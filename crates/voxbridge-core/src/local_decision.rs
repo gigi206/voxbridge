@@ -21,7 +21,7 @@ use crate::offers::LOCAL_DECISION_MODEL;
 pub const GGUF_NAME: &str = "vllm-d3-mini-Q4_K_M.gguf";
 pub const GGUF_SIZE: u64 = 3_707_523_552;
 pub const GGUF_SHA256: &str = "ab3d4378c268f7f3238a63607af40c0cb516e4482278b01c2f48e9d0698ce522";
-const GGUF_REVISION: &str = "e7230e2309c186c80182fbeed6fef70680b20c64";
+pub const GGUF_REVISION: &str = "e7230e2309c186c80182fbeed6fef70680b20c64";
 /// Tailles des versions publiées : un fichier d'un autre programme à l'une
 /// d'elles est réutilisé tel quel.
 pub const KNOWN_GGUF_SIZES: [u64; 2] = [GGUF_SIZE, 3_707_523_520];

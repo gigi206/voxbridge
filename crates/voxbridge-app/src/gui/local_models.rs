@@ -20,9 +20,11 @@ use voxbridge_core::config::{
 };
 use voxbridge_core::usages::{self, LocalPart};
 use voxbridge_core::workflow::{Kind, Workflow};
+use voxbridge_core::{local_decision, local_translation};
 use voxbridge_fetch::{DownloadProgress, EXTRACTING, Old, Place};
 use voxbridge_pocket::Language;
 use voxbridge_sherpa::asr::AsrModel;
+use voxbridge_sherpa::piper;
 
 use super::VoxApp;
 use super::chain::card_trouble;
@@ -123,6 +125,42 @@ impl LocalModel {
                 tr!("local_models.pocket_voice_2")
             }
         }
+    }
+
+    /// Version que voxbridge télécharge, telle que ses auteurs la donnent ;
+    /// aucune s'ils n'en donnent pas ([`LocalModel::revision`]) ou si son nom
+    /// la dit déjà.
+    pub(super) fn version(self) -> Option<&'static str> {
+        match self {
+            LocalModel::Asr(m) => m.version(),
+            LocalModel::Voice(LocalVoice::Siwis) => piper::version(),
+            LocalModel::LlamaCpp => Some(llama::version()),
+            LocalModel::Hibiki(_)
+            | LocalModel::Voice(LocalVoice::Pocket)
+            | LocalModel::D3Mini
+            | LocalModel::NvidiaLibraries
+            | LocalModel::HyMt3
+            | LocalModel::PocketLanguage(_)
+            | LocalModel::PocketVoice(..) => None,
+        }
+    }
+
+    /// Révision de son dépôt Hugging Face, abrégée comme là-bas, pour ceux que
+    /// leurs auteurs ne numérotent pas.
+    fn revision(self) -> Option<&'static str> {
+        let revision = match self {
+            LocalModel::Hibiki(w) => weights_dl::revision(w)?,
+            LocalModel::D3Mini => local_decision::GGUF_REVISION,
+            LocalModel::HyMt3 => local_translation::GGUF_REVISION,
+            LocalModel::Voice(LocalVoice::Pocket)
+            | LocalModel::PocketLanguage(_)
+            | LocalModel::PocketVoice(..) => voxbridge_pocket::REVISION,
+            LocalModel::Voice(LocalVoice::Siwis)
+            | LocalModel::Asr(_)
+            | LocalModel::LlamaCpp
+            | LocalModel::NvidiaLibraries => return None,
+        };
+        revision.get(..7)
     }
 
     /// Il a sa place ici : les bibliothèques de NVIDIA ne servent qu'à
@@ -324,13 +362,20 @@ impl LocalModel {
         }
     }
 
-    /// D'où vient le téléchargement, quand ce n'est pas dit ailleurs.
+    /// D'où vient le téléchargement, quand ce n'est pas dit ailleurs, et la
+    /// révision de ceux que rien d'autre ne distingue d'une mise à jour.
     pub(super) fn source(self) -> Option<Cow<'static, str>> {
         if self == LocalModel::LlamaCpp {
             let version = llama::version();
             return Some(tr!("local_models.github_official_llama_cpp").into());
         }
         let source = match self {
+            LocalModel::Hibiki(HibikiWeights::Q8) => {
+                Some("Hugging Face, kyutai/hibiki-1b-rs-q8 (CC-BY 4.0)")
+            }
+            LocalModel::Hibiki(HibikiWeights::Q6k) => {
+                Some("Hugging Face, kyutai/hibiki-1b-rs-q6k (CC-BY 4.0)")
+            }
             LocalModel::Asr(AsrModel::Cohere) => {
                 Some("Hugging Face, handy-computer/cohere-transcribe-2.0-gguf (Apache-2.0)")
             }
@@ -343,12 +388,17 @@ impl LocalModel {
             LocalModel::D3Mini => Some("Hugging Face, ggml-org/vllm-d3-mini-GGUF (Apache-2.0)"),
             LocalModel::NvidiaLibraries => Some("PyPI, NVIDIA CUDA (NVIDIA EULA)"),
             LocalModel::HyMt3 => Some("Hugging Face, tencent/Hy-MT3-1.8B-GGUF (Apache-2.0)"),
-            LocalModel::PocketLanguage(_) | LocalModel::PocketVoice(..) => {
+            LocalModel::Voice(LocalVoice::Pocket)
+            | LocalModel::PocketLanguage(_)
+            | LocalModel::PocketVoice(..) => {
                 Some("Hugging Face, kyutai/pocket-tts-without-voice-cloning (CC-BY 4.0)")
             }
             _ => None,
-        };
-        source.map(Cow::Borrowed)
+        }?;
+        Some(match self.revision() {
+            Some(revision) => tr!("local_models.at_revision").into(),
+            None => source.into(),
+        })
     }
 
     /// Fichier d'un autre programme réutilisé tel quel, quand voxbridge n'a
@@ -1289,6 +1339,27 @@ mod tests {
     use voxbridge_core::workflow::{Source, Step};
 
     use super::*;
+
+    /// Sans version de ses auteurs, un modèle dit au survol d'où il vient et à
+    /// quelle révision ; jamais les deux.
+    #[test]
+    fn a_model_without_a_version_gives_its_revision() {
+        for (model, revision) in [
+            (LocalModel::D3Mini, "e7230e2"),
+            (LocalModel::HyMt3, "0296962"),
+            (LocalModel::Voice(LocalVoice::Pocket), "0fc1853"),
+        ] {
+            assert_eq!(model.version(), None);
+            assert!(model.source().unwrap().contains(revision), "{model:?}");
+        }
+        for (model, version) in [
+            (LocalModel::Voice(LocalVoice::Siwis), "2026-11"),
+            (LocalModel::LlamaCpp, llama::version()),
+            (LocalModel::Asr(AsrModel::Silero), "6.3"),
+        ] {
+            assert_eq!((model.version(), model.revision()), (Some(version), None));
+        }
+    }
 
     /// Un téléchargement dont il reste `left` octets à écrire.
     fn running(left: u64) -> Download {

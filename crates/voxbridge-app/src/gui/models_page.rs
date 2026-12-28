@@ -4,6 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
+use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{self, Align, Layout, Margin, RichText, Ui, vec2};
 use voxbridge_core::catalog::Activity;
 use voxbridge_core::config::{HibikiWeights, LocalVoice};
@@ -920,6 +921,18 @@ impl LineView {
         self.old.as_ref().is_some_and(|old| old.serves)
     }
 
+    /// Ce qui sert, ou se téléchargerait, est la version attendue : ni une
+    /// précédente, ni la copie d'un autre programme.
+    fn is_expected(&self) -> bool {
+        self.foreign.is_none() && !self.outdated()
+    }
+
+    /// Il vient, ou viendrait, d'un téléchargement ; les bibliothèques de
+    /// NVIDIA se téléchargent même quand celles du système servent.
+    fn is_downloaded(&self, model: LocalModel) -> bool {
+        self.foreign.is_none() || model == LocalModel::NvidiaLibraries
+    }
+
     /// La version précédente encore sur le disque, et ce qu'elle devient.
     fn old_version(&self) -> Option<String> {
         let Old {
@@ -969,10 +982,17 @@ fn line_text(ui: &mut Ui, model: LocalModel, view: &LineView, depth: u8, width: 
         if single {
             ui.add_space(5.0);
         }
-        let font = regular(if nested { 14.0 } else { 15.0 });
-        let name = ui.label(RichText::new(name(model)).font(font).color(p.text));
-        if let Some(source) = model.source() {
-            name.on_hover_text(tr!("models_page.downloaded_from"));
+        let mut title = LayoutJob::default();
+        let format = |size, color| TextFormat::simple(regular(size), color);
+        let size = if nested { 14.0 } else { 15.0 };
+        title.append(&name(model), 0.0, format(size, p.text));
+        if let Some(version) = model.version().filter(|_| view.is_expected()) {
+            let version = tr!("models_page.version");
+            title.append(&version, 8.0, format(12.8, p.faint));
+        }
+        let title = ui.label(title);
+        if let Some(source) = model.source().filter(|_| view.is_downloaded(model)) {
+            title.on_hover_text(tr!("models_page.downloaded_from"));
         }
         if !about(model).is_empty() {
             line(ui, about(model), p.sub);
@@ -1159,6 +1179,8 @@ mod tests {
             foreign: Some((PathBuf::from("/ailleurs"), true)),
             ..view(absent(), page())
         };
+        // Sa version n'est pas celle que voxbridge télécharge.
+        assert!(!elsewhere.is_expected());
         assert_eq!(served(elsewhere, false), Some(("Dictée".into(), p.faint)));
     }
 
@@ -1182,6 +1204,8 @@ mod tests {
                 error: None,
                 notice: None,
             };
+            // Une seule version par ligne : la précédente est nommée dessous.
+            assert_eq!(view.is_expected(), !serves);
             (view.outdated(), view.old_version().unwrap())
         };
         let absent = || Fetch::Absent {

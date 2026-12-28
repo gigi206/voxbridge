@@ -77,6 +77,11 @@ fn pinned(weights: HibikiWeights) -> Pinned {
     }
 }
 
+/// Révision de leur dépôt.
+pub fn revision(weights: HibikiWeights) -> &'static str {
+    pinned(weights).revision
+}
+
 /// Dossiers de ces poids : un par révision du dépôt. Mimi et le tokenizer,
 /// s'ils sont partagés (liens physiques) avec l'autre variante, ne comptent pas
 /// et lui restent.

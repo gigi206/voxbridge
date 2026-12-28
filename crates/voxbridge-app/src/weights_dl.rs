@@ -37,6 +37,19 @@ pub fn to_write(weights: HibikiWeights) -> Option<u64> {
     }
 }
 
+/// Révision de leur dépôt ; aucune sans Hibiki dans le programme.
+pub fn revision(weights: HibikiWeights) -> Option<&'static str> {
+    #[cfg(feature = "hibiki")]
+    {
+        Some(voxbridge_hibiki::weights::revision(weights))
+    }
+    #[cfg(not(feature = "hibiki"))]
+    {
+        let _ = weights;
+        None
+    }
+}
+
 /// Dossiers de ces poids ; aucun sans Hibiki dans le programme.
 pub fn place(weights: HibikiWeights) -> Option<Place> {
     #[cfg(feature = "hibiki")]

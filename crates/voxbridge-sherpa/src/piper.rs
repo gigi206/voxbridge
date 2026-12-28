@@ -112,6 +112,12 @@ pub const DOWNLOAD_SIZE: u64 = VOICE.file.1 + MODEL.1;
 /// Place occupée une fois installée, en octets.
 pub const DISK_SIZE: u64 = VOICE.installed;
 
+/// Mois où ses auteurs l'ont réentraînée (« 2026-11 »), lu dans le nom de son
+/// dossier : ils ne lui donnent pas d'autre version.
+pub fn version() -> Option<&'static str> {
+    FOLDER.split_once("-medium-").map(|(_, month)| month)
+}
+
 /// Dossiers de la voix.
 pub fn place() -> Option<Place> {
     let dir = voxbridge_paths::models_dir("sherpa")?.join(FOLDER);
@@ -271,6 +277,7 @@ mod tests {
             (FOLDER, &MODEL.2[..8], &VOICE.file.2[..8]),
             ("piper-fr_FR-siwis-medium-2026-11", "b1d946fd", "4135ccf8")
         );
+        assert_eq!(version(), Some("2026-11"));
     }
     use std::sync::{Arc, Mutex};
 

@@ -24,7 +24,7 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
 
 pub use model::PocketVoice;
-pub use pins::VOICES;
+pub use pins::{REVISION, VOICES};
 use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedFile, Place};
 use voxbridge_i18n::tr;
 

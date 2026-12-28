@@ -3,7 +3,7 @@
 //! publiés ; vocabulaires : SHA-256 des fichiers téléchargés, oid git vérifié).
 //! Généré à partir de l'API Hugging Face, ne pas modifier à la main.
 
-pub(crate) const REVISION: &str = "0fc18535ef60b43603130f82832a2b6dbbe6b04b";
+pub const REVISION: &str = "0fc18535ef60b43603130f82832a2b6dbbe6b04b";
 
 /// Voix publiées pour chaque langue (mêmes noms, fichiers propres à chaque langue).
 pub const VOICES: [&str; 27] = [
