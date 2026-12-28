@@ -10,7 +10,9 @@ publish.workspace = true
 voxbridge-paths.workspace = true
 voxbridge-core.workspace = true
 voxbridge-fetch.workspace = true
-sherpa-onnx = "=1.13.8"
+sherpa-onnx = "=2.0.4"
+# Phonèmes d'espeak-ng pour la voix siwis (rustine de vendor/sherpa-onnx-sys).
+sherpa-onnx-sys = { version = "=2.0.4", default-features = false }
 regex.workspace = true
 # Cohere Transcribe 2.0 (CPU) et Nemotron 3 Diarization (ggml) ; compilé avec cmake, voir .cargo/config.toml.
 transcribe-cpp = { version = "=0.6.0", default-features = false }

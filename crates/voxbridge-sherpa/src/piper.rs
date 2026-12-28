@@ -3,8 +3,10 @@
 //! dans son dépôt (les archives de sherpa-onnx ont encore l'ancienne) et
 //! convertie ici : métadonnées attendues par sherpa-onnx ajoutées au modèle,
 //! liste de phonèmes fournie. Données SIWIS et Hi-Fi TTS sous CC-BY 4.0 ;
-//! phonémiseur espeak-ng (GPL-3.0) lié statiquement par sherpa-onnx.
+//! phonémiseur espeak-ng (GPL-3.0) lié statiquement, dans la version que
+//! sherpa-onnx embarquait avant sa 2.0 (`vendor/sherpa-onnx-sys`).
 
+use std::ffi::{CStr, CString};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -13,6 +15,7 @@ use sherpa_onnx::{
     GenerationConfig, OfflineTts, OfflineTtsConfig, OfflineTtsModelConfig,
     OfflineTtsVitsModelConfig,
 };
+use sherpa_onnx_sys::phonemes::phonemes;
 use voxbridge_core::i18n::tr;
 use voxbridge_fetch::{DownloadProgress, FetchLimits, PinnedArchive, PinnedFile, Place, Previous};
 
@@ -200,7 +203,12 @@ fn metadata_bytes() -> Vec<u8> {
 /// utiliser dans le même thread.
 pub struct PiperVoice {
     tts: Gated<OfflineTts>,
+    /// Données d'espeak-ng.
+    data: CString,
 }
+
+/// Voix d'espeak-ng dont siwis lit les phonèmes.
+const ESPEAK_VOICE: &CStr = c"fr";
 
 impl PiperVoice {
     /// Charge la voix (≈ 0,5 s).
@@ -210,7 +218,6 @@ impl PiperVoice {
             vits: OfflineTtsVitsModelConfig {
                 model: path(MODEL.0),
                 tokens: path(TOKENS_FILE),
-                data_dir: Some(dir.to_string_lossy().into_owned()),
                 // Réglages de la configuration Piper de cette version.
                 noise_scale: 0.5,
                 noise_scale_w: 0.333,
@@ -227,11 +234,14 @@ impl PiperVoice {
         };
         let _busy = gate::enter();
         voxbridge_fetch::is_intact(dir, VOICE.check)
-            .then(|| OfflineTts::create(&config))
-            .flatten()
-            .map(|tts| Self {
-                tts: Gated::new(tts),
+            .then(|| {
+                let data = CString::new(dir.to_string_lossy().into_owned()).ok()?;
+                // Ouvre espeak-ng dès maintenant : la première phrase ne l'attend pas.
+                phonemes(&data, ESPEAK_VOICE, "")?;
+                let tts = Gated::new(OfflineTts::create(&config)?);
+                Some(Self { tts, data })
             })
+            .flatten()
             .ok_or_else(|| {
                 let dir = dir.display();
                 tr!("sherpa_piper.voice_unreadable")
@@ -253,15 +263,23 @@ impl PiperVoice {
         let mut on_audio = on_audio;
         // Un caractère nul ferait échouer la conversion en chaîne C.
         let text = spoken::french(&text.replace('\0', " "));
+        let failed = || tr!("sherpa_piper.local_speech_synthesis_failed").to_owned();
         let _busy = gate::enter();
+        let mut sentences = phonemes(&self.data, ESPEAK_VOICE, &text).ok_or_else(failed)?;
+        // « … » seul ne se prononce pas ; sherpa-onnx refuserait tout le texte.
+        sentences.retain(|sentence| !sentence.is_empty());
+        if sentences.is_empty() {
+            return Ok(());
+        }
+        let config = GenerationConfig {
+            phoneme_codepoints: Some(sentences),
+            ..Default::default()
+        };
+        let on_audio = move |samples: &[f32], _progress: f32| on_audio(samples);
         self.tts
-            .generate_with_config(
-                &text,
-                &GenerationConfig::default(),
-                Some(move |samples: &[f32], _progress: f32| on_audio(samples)),
-            )
+            .generate_with_config("", &config, Some(on_audio))
             .map(|_| ())
-            .ok_or_else(|| tr!("sherpa_piper.local_speech_synthesis_failed").to_owned())
+            .ok_or_else(failed)
     }
 }
 
@@ -374,16 +392,24 @@ mod tests {
     fn speaks_sentence_by_sentence() {
         let voice = PiperVoice::load(&local_dir().expect("voix absente")).unwrap();
         assert_eq!(voice.sample_rate(), 22_050);
-        let blocks: Arc<Mutex<Vec<usize>>> = Arc::default();
-        let b = blocks.clone();
-        voice
-            .speak("Bonjour.\0 Voici une deuxième phrase.", move |s| {
+        let blocks = |text: &str, go_on: bool| {
+            let blocks: Arc<Mutex<Vec<usize>>> = Arc::default();
+            let b = blocks.clone();
+            let keep = move |s: &[f32]| {
                 b.lock().unwrap().push(s.len());
-                true
-            })
-            .unwrap();
-        let blocks = blocks.lock().unwrap();
-        assert_eq!(blocks.len(), 2, "{blocks:?}");
-        assert!(blocks.iter().all(|&n| n > 5_000), "{blocks:?}");
+                go_on
+            };
+            voice.speak(text, keep).unwrap();
+            blocks.lock().unwrap().clone()
+        };
+        let two = "Bonjour.\0 Voici une deuxième phrase.";
+        let heard = blocks(two, true);
+        assert_eq!(heard.len(), 2, "{heard:?}");
+        assert!(heard.iter().all(|&n| n > 5_000), "{heard:?}");
+        assert_eq!(blocks(two, false).len(), 1, "arrêtée à la première");
+        // Rien à prononcer : ni son, ni refus de ce qui l'entoure.
+        assert!(blocks("…", true).is_empty());
+        assert!(blocks("", true).is_empty());
+        assert_eq!(blocks("Bonjour. ?! Au revoir.", true).len(), 2);
     }
 }

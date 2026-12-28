@@ -4471,9 +4471,9 @@ dependencies = [
 
 [[package]]
 name = "sherpa-onnx"
-version = "1.13.8"
+version = "2.0.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "efaa98d5f08380f3d47026e00f60fed182f6edaf4c0af290d88ac0e08d6e3b90"
+checksum = "94bbe65b8f630a618f47a4dd3a38719059723ea11a7500cb92348f76dc491b85"
 dependencies = [
  "serde",
  "serde_json",
@@ -4482,7 +4482,7 @@ dependencies = [
 
 [[package]]
 name = "sherpa-onnx-sys"
-version = "1.13.8"
+version = "2.0.4"
 dependencies = [
  "bzip2",
  "cc",
@@ -5761,6 +5761,7 @@ version = "0.1.0"
 dependencies = [
  "regex",
  "sherpa-onnx",
+ "sherpa-onnx-sys",
  "transcribe-cpp",
  "voxbridge-core",
  "voxbridge-fetch",

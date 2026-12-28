@@ -6,8 +6,8 @@
 # OpenGL/Wayland, glibc au moins aussi récente que celle de la compilation,
 # et une police chinoise (Noto Sans CJK) pour l'interface en chinois.
 #
-# La bibliothèque statique de sherpa-onnx doit déjà se trouver sur la machine
-# (scripts/sherpa_onnx.sh) ; elle n'est téléchargée que si
+# Les bibliothèques statiques de sherpa-onnx doivent déjà se trouver sur la machine
+# (scripts/sherpa_onnx.sh) ; elles ne sont téléchargées que si
 # VOXBRIDGE_APPIMAGE_FETCH est défini.
 # La liste des bibliothèques CUDA se lit chez PyPI (quelques Ko), puis se garde
 # tant que leur version ne change pas.

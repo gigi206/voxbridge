@@ -377,6 +377,9 @@ impl NemotronStream {
         let _busy = gate::enter();
         let stream = model.recognizer.create_stream();
         stream.set_option("language", lang);
+        // Sans quoi sherpa-onnx ôte le signe qui ouvre le texte, même une
+        // apostrophe ou un guillemet (`RemoveLeadingPunct`).
+        stream.set_option("keep_leading_punct", "1");
         Self {
             stream: Gated::new(stream),
             model,

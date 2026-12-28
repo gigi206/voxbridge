@@ -6,23 +6,37 @@ les polices qu'elles embarquent), COPYRIGHT-RUST.html (bibliothèque standard de
 Rust), et les textes GPL-3.0.txt, LGPL-3.0.txt, LGPL-2.1.txt, Apache-2.0.txt et
 MIT.txt. Ci-dessous, ce que ces listes ne disent pas.
 
-Voix locale siwis et reconnaissance vocale : sherpa-onnx v1.13.8, bibliothèque statique
-https://github.com/k2-fsa/sherpa-onnx/releases/tag/v1.13.8
-Elle embarque (licences relevées sur les dépôts le 2026-10-16) :
+Voix locale siwis et reconnaissance vocale : sherpa-onnx v2.0.4, bibliothèque statique
+https://github.com/k2-fsa/sherpa-onnx/releases/tag/v2.0.4
+Elle embarque (licences relevées sur les dépôts le 2026-12-28) :
 
 - sherpa-onnx ............ Apache-2.0    https://github.com/k2-fsa/sherpa-onnx
 - ONNX Runtime ........... MIT           https://github.com/microsoft/onnxruntime
-- espeak-ng .............. GPL-3.0       https://github.com/espeak-ng/espeak-ng
-- piper-phonemize ........ GPL-3.0       https://github.com/csukuangfj/piper-phonemize
 - kaldi-native-fbank ..... Apache-2.0    https://github.com/csukuangfj/kaldi-native-fbank
+- kaldi-hmm-gmm .......... Apache-2.0    https://github.com/csukuangfj/kaldi-hmm-gmm
+- kaldi_native_io ........ Apache-2.0    https://github.com/csukuangfj/kaldi_native_io
 - kaldi-decoder .......... Apache-2.0    https://github.com/k2-fsa/kaldi-decoder
 - kaldifst (OpenFst) ..... Apache-2.0    https://github.com/k2-fsa/kaldifst
 - KISS FFT ............... BSD-3-Clause  https://github.com/mborgerding/kissfft
 - simple-sentencepiece ... Apache-2.0    https://github.com/pkufool/simple-sentencepiece
+- Eigen .................. MPL-2.0       https://gitlab.com/libeigen/eigen
+- JSON for Modern C++ .... MIT           https://github.com/nlohmann/json
+- hclust-cpp ............. BSD-2-Clause  https://github.com/csukuangfj/hclust-cpp
+- utf8proc ............... MIT (et Unicode pour ses données)
+  https://github.com/JuliaStrings/utf8proc
 
-espeak-ng et piper-phonemize sont sous GPL-3.0 : qui distribue ces binaires
-doit respecter la GPL-3.0 (code source correspondant, mêmes droits).
-L'archive de sherpa-onnx ne fournit aucun texte : les avis de droits de chacun
+Phonèmes de la voix siwis : bibliothèques statiques prises dans l'archive de
+sherpa-onnx v1.13.8, la 2.0 ne les ayant plus
+https://github.com/k2-fsa/sherpa-onnx/releases/tag/v1.13.8
+
+- espeak-ng .............. GPL-3.0       https://github.com/espeak-ng/espeak-ng
+- piper-phonemize ........ MIT           https://github.com/csukuangfj/piper-phonemize
+  Copyright (c) 2023 Michael Hansen. MIT au commit f3ff95a, celui de cette
+  archive ; GPL-3.0 dans les versions suivantes.
+
+espeak-ng est sous GPL-3.0 : qui distribue ces binaires doit respecter la
+GPL-3.0 (code source correspondant, mêmes droits).
+Les archives de sherpa-onnx ne fournissent aucun texte : les avis de droits de chacun
 de ces composants sont sur son dépôt.
 
 Reconnaissance vocale Cohere et suivi des voix : transcribe.cpp v0.6.0, bibliothèque statique

@@ -100,10 +100,10 @@ all = { level = "warn", priority = -1 }
 # qui accepte zip 9.
 [patch.crates-io]
 candle-core = { path = "vendor/candle-core" }
-# sherpa-onnx-sys 1.13.8 exige zip ^2 (retiré de crates.io, seulement pour les
-# archives iOS) et télécharge sa bibliothèque statique sans la vérifier. Copie
-# locale : zip retiré (iOS refusé), bzip2 0.6 (pur Rust), empreinte SHA-256 de
-# l'archive vérifiée, garde C++ des créations qui lisent un modèle
-# (`guard/guard.cc`). À supprimer quand sherpa-onnx-sys n'utilise plus zip 2 ;
-# avant : la garde et l'empreinte n'existent pas dans l'original.
+# sherpa-onnx-sys 2.0.4 télécharge sa bibliothèque statique sans la vérifier et
+# n'embarque plus espeak-ng, dont la voix siwis a besoin. Copie locale :
+# empreinte SHA-256 de l'archive vérifiée, garde C++ des créations qui lisent un
+# modèle (`guard/guard.cc`), phonèmes par l'espeak-ng de la 1.13.8
+# (`phonemes/phonemes.cc`), zip retiré (archives iOS, refusées), bzip2 0.6 (pur
+# Rust).
 sherpa-onnx-sys = { path = "vendor/sherpa-onnx-sys" }

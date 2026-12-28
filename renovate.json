@@ -64,6 +64,7 @@
         "ptts",
         "safetensors",
         "sherpa-onnx",
+        "sherpa-onnx-sys",
         "transcribe-cpp",
         "xn"
       ],

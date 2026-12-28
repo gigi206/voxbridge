@@ -16,17 +16,19 @@ const XCFRAMEWORK_RELEASE_URL: &str =
 const SHERPA_ONNX_STATIC_LIBS: &[&str] = &[
     "sherpa-onnx-c-api",
     "sherpa-onnx-core",
+    "kaldi-hmm-gmm-core",
+    "kaldi-native-io-core",
     "kaldi-decoder-core",
     "sherpa-onnx-kaldifst-core",
     "sherpa-onnx-fstfar",
+    "sherpa-onnx-fstlookahead",
+    "sherpa-onnx-fstngram",
     "sherpa-onnx-fst",
     "kaldi-native-fbank-core",
     "kissfft-float",
-    "piper_phonemize",
-    "espeak-ng",
-    "ucd",
     "onnxruntime",
     "ssentencepiece_core",
+    "utf8proc",
 ];
 
 type DynError = Box<dyn Error>;
@@ -85,6 +87,7 @@ fn try_main() -> Result<(), DynError> {
 
     // voxbridge : avant les bibliothèques de sherpa-onnx, que la garde appelle.
     build_guard();
+    build_phonemes()?;
 
     match link_mode {
         LinkMode::Static => emit_static_link_directives(&target_os),
@@ -104,6 +107,54 @@ fn build_guard() {
         .cpp_link_stdlib(None)
         .file("guard/guard.cc")
         .compile("voxbridge_guard");
+}
+
+/// voxbridge : espeak-ng et piper-phonemize, retirés de sherpa-onnx 2.0 et pris
+/// dans l'archive de la 1.13.8, avec le pont qui les appelle.
+fn build_phonemes() -> Result<(), DynError> {
+    const VERSION: &str = "1.13.8";
+    const LIBS: &[&str] = &["piper_phonemize", "espeak-ng", "ucd"];
+
+    println!("cargo:rerun-if-changed=phonemes/phonemes.cc");
+    cc::Build::new()
+        .cpp(true)
+        .std("c++17")
+        .cpp_link_stdlib(None)
+        // Ces bibliothèques ont l'ancienne `std::string` de libstdc++.
+        .define("_GLIBCXX_USE_CXX11_ABI", "0")
+        .file("phonemes/phonemes.cc")
+        .compile("voxbridge_phonemes");
+
+    let out_dir = PathBuf::from(env::var("OUT_DIR")?);
+    let archive_name = format!("sherpa-onnx-v{VERSION}-linux-x64-static-lib.tar.bz2");
+    let archive_path = out_dir.join(&archive_name);
+    fetch_archive(
+        &archive_name,
+        &format!("{RELEASE_BASE_URL}/v{VERSION}/{archive_name}"),
+        &archive_path,
+    )?;
+    // Ces trois fichiers seulement : les autres portent les noms de ceux de la
+    // version liée.
+    let wanted: Vec<OsString> = LIBS.iter().map(|lib| format!("lib{lib}.a").into()).collect();
+    let mut found = 0;
+    for entry in Archive::new(BzDecoder::new(File::open(&archive_path)?)).entries()? {
+        let mut entry = entry?;
+        let name = entry.path()?.file_name().map(OsStr::to_owned);
+        if let Some(name) = name.filter(|name| wanted.contains(name)) {
+            entry.unpack(out_dir.join(name))?;
+            found += 1;
+        }
+    }
+    if found != LIBS.len() {
+        return Err(format!("{archive_name} : bibliothèques d'espeak-ng absentes").into());
+    }
+    fs::remove_file(&archive_path)?;
+
+    println!("cargo:rustc-link-search=native={}", out_dir.display());
+    for lib in LIBS {
+        println!("cargo:rustc-link-lib=static={lib}");
+    }
+    Ok(())
 }
 
 fn resolve_link_mode(target_os: &str) -> Result<LinkMode, DynError> {
@@ -140,7 +191,6 @@ fn resolve_lib_dir(
         }
         return Ok((path, None));
     }
-
     download_prebuilt_libs(link_mode, target_os, target_arch).map(|(p, s)| (p, Some(s)))
 }
 
@@ -188,46 +238,26 @@ fn download_prebuilt_libs(
     // have a top-level directory while others extract directly into cache_root.
     let android_lib_dir = extracted_dir.join("jniLibs").join(android_abi(target_arch));
     let android_lib_dir_alt = cache_root.join("jniLibs").join(android_abi(target_arch));
-    if android_lib_dir.is_dir() {
+    // Only Android uses jniLibs/<abi>: iOS aarch64 maps to the same `arm64-v8a` name and would
+    // otherwise pick up a cached Android build's libraries.
+    if target_os == "android" && android_lib_dir.is_dir() {
         return Ok((android_lib_dir, archive_stem.to_string()));
     }
-    if android_lib_dir_alt.is_dir() {
+    if target_os == "android" && android_lib_dir_alt.is_dir() {
         return Ok((android_lib_dir_alt, archive_stem.to_string()));
+    }
+    // Reuse an already extracted xcframework: re-extracting to add this target's lib dir would
+    // delete the other target's (device `lib/` vs simulator `lib-sim/`), breaking its build.
+    if target_os == "ios" {
+        if let Some(ios_lib) = setup_ios_lib_dir(&extracted_dir)? {
+            return Ok((ios_lib, archive_stem.to_string()));
+        }
     }
 
     fs::create_dir_all(&cache_root)?;
 
     let archive_path = cache_root.join(&archive_name);
-    if !archive_path.is_file() {
-        if let Some(local_archive_dir) = env::var_os("SHERPA_ONNX_ARCHIVE_DIR") {
-            let local_archive_path = PathBuf::from(local_archive_dir).join(&archive_name);
-            if !local_archive_path.is_file() {
-                return Err(format!(
-                    "SHERPA_ONNX_ARCHIVE_DIR does not contain expected archive: {}",
-                    local_archive_path.display()
-                )
-                .into());
-            }
-
-            copy_file_atomically(&local_archive_path, &archive_path)?;
-        } else {
-            let url = download_url(&archive_name);
-            eprintln!("Downloading sherpa-onnx libs from {url}");
-
-            let response = ureq::builder()
-                .try_proxy_from_env(true)
-                .build()
-                .get(&url)
-                .call()
-                .map_err(|e| format!("Failed to download sherpa-onnx archive from {url}: {e}"))?;
-            let mut reader = response.into_reader();
-            write_reader_atomically(&mut reader, &archive_path)?;
-        }
-    }
-
-    // Rustine voxbridge : archive vérifiée avant extraction (empreinte de la
-    // release GitHub, contrôlée le 2026-10-16) ; l'original ne vérifie rien.
-    verify_archive(&archive_name, &archive_path)?;
+    fetch_archive(&archive_name, &download_url(&archive_name), &archive_path)?;
 
     if extracted_dir.exists() {
         fs::remove_dir_all(&extracted_dir)?;
@@ -267,7 +297,9 @@ fn download_prebuilt_libs(
         let android_lib_dir_alt = cache_root
             .join("jniLibs")
             .join(android_abi(target_arch));
-        let android_lib_dir = if android_lib_dir.is_dir() {
+        let android_lib_dir = if target_os != "android" {
+            None // jniLibs is Android-only, see above
+        } else if android_lib_dir.is_dir() {
             Some(android_lib_dir)
         } else if android_lib_dir_alt.is_dir() {
             Some(android_lib_dir_alt)
@@ -301,6 +333,37 @@ fn download_prebuilt_libs(
     Ok((lib_dir, archive_stem.to_string()))
 }
 
+
+/// Rustine voxbridge : la récupération de l'original, à part pour servir aux
+/// deux archives, chacune vérifiée avant extraction ; l'original ne vérifie rien.
+fn fetch_archive(archive_name: &str, url: &str, archive_path: &Path) -> Result<(), DynError> {
+    if !archive_path.is_file() {
+        if let Some(local_archive_dir) = env::var_os("SHERPA_ONNX_ARCHIVE_DIR") {
+            let local_archive_path = PathBuf::from(local_archive_dir).join(archive_name);
+            if !local_archive_path.is_file() {
+                return Err(format!(
+                    "SHERPA_ONNX_ARCHIVE_DIR does not contain expected archive: {}",
+                    local_archive_path.display()
+                )
+                .into());
+            }
+
+            copy_file_atomically(&local_archive_path, archive_path)?;
+        } else {
+            eprintln!("Downloading sherpa-onnx libs from {url}");
+
+            let response = ureq::builder()
+                .try_proxy_from_env(true)
+                .build()
+                .get(url)
+                .call()
+                .map_err(|e| format!("Failed to download sherpa-onnx archive from {url}: {e}"))?;
+            let mut reader = response.into_reader();
+            write_reader_atomically(&mut reader, archive_path)?;
+        }
+    }
+    verify_archive(archive_name, archive_path)
+}
 
 /// Map a Rust target architecture to the Android ABI directory name used
 /// in the prebuilt jniLibs/ layout.
@@ -376,10 +439,18 @@ fn setup_ios_lib_dir(extracted_dir: &Path) -> Result<Option<PathBuf>, DynError> 
 }
 
 /// Empreintes SHA-256 des archives acceptées (rustine voxbridge).
-const ARCHIVE_SHA256: &[(&str, &str)] = &[(
-    "sherpa-onnx-v1.13.8-linux-x64-static-lib.tar.bz2",
-    "e1fdc5b67530e15741ef897fa5ffff297056f3bf0c6d829a27af9225a4c4b5a6",
-)];
+/// Celles des releases GitHub, contrôlées le 2026-10-16 et le 2026-12-28.
+const ARCHIVE_SHA256: &[(&str, &str)] = &[
+    (
+        "sherpa-onnx-v2.0.4-linux-x64-static-lib.tar.bz2",
+        "26b2dcc7d07885bf3d0662c656bd6f8bdd24f83dad024fead68b1571aba052ed",
+    ),
+    // Pour espeak-ng (`build_phonemes`).
+    (
+        "sherpa-onnx-v1.13.8-linux-x64-static-lib.tar.bz2",
+        "e1fdc5b67530e15741ef897fa5ffff297056f3bf0c6d829a27af9225a4c4b5a6",
+    ),
+];
 
 /// Refuse une archive inconnue ou dont l'empreinte diffère (rustine voxbridge).
 fn verify_archive(archive_name: &str, archive_path: &Path) -> Result<(), DynError> {
@@ -548,9 +619,13 @@ fn emit_relative_rpath(target_os: &str) {
 fn profile_output_dirs() -> Result<[PathBuf; 2], DynError> {
     let out_dir = PathBuf::from(env::var("OUT_DIR")?);
     let profile = env::var("PROFILE")?;
+    // Custom profiles (e.g. `[profile.android-dev] inherits = "dev"`) build into a directory named
+    // after the profile while Cargo sets PROFILE=debug/release, so the name match fails. Fall back
+    // to Cargo's fixed layout: <profile-dir>/build/<pkg>-<hash>/out.
     let profile_dir = out_dir
         .ancestors()
         .find(|path| path.file_name() == Some(OsStr::new(&profile)))
+        .or_else(|| out_dir.ancestors().nth(3))
         .ok_or_else(|| {
             format!(
                 "Could not locate Cargo profile directory from {}",
@@ -594,7 +669,7 @@ fn copy_to_tauri_android_jnilibs(
     let tauri_jni_base = candidates.iter().find(|p| {
         // Check that the parent (main/) exists, meaning
         // `tauri android init` has been run.
-        p.parent().map_or(false, |p| p.exists())
+        p.parent().is_some_and(|p| p.exists())
     });
 
     let tauri_jni_base = match tauri_jni_base {
@@ -630,7 +705,7 @@ fn copy_to_tauri_android_jnilibs(
                         e.path()
                             .file_name()
                             .and_then(OsStr::to_str)
-                            .map_or(false, |n| n.contains(".so"))
+                            .is_some_and(|n| n.contains(".so"))
                     });
                 if has_so {
                     eprintln!("Skipping Tauri Android .so copy: no archive stem but .so files present");
@@ -690,7 +765,7 @@ fn copy_xcframework_to_tauri_project(
     archive_stem: Option<&str>,
 ) -> Result<(), DynError> {
     // lib_dir is something like
-    //   target/.../sherpa-onnx-prebuilt/sherpa-onnx-v1.13.8-ios-shared-onnxruntime-static/lib
+    //   target/.../sherpa-onnx-prebuilt/sherpa-onnx-v2.0.4-ios-shared-onnxruntime-static/lib
     // The xcframework sits next to lib/:
     //   .../sherpa-onnx.xcframework/
     let extracted_dir = lib_dir.parent().unwrap_or(lib_dir);
