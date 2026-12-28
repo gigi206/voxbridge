@@ -21,7 +21,7 @@ use voxbridge_core::local_decision::{
 use voxbridge_core::sync::LockExt as _;
 
 use crate::i18n::tr;
-use crate::llama::{self, Launched, Loading, OwnGguf, last_log_line, launch};
+use crate::llama::{self, Launched, Loading, OwnGguf, Trial, last_log_line, launch};
 
 /// Attente de `/health` avant de le dire en retard (chargement mesuré :
 /// quelques secondes).
@@ -99,8 +99,22 @@ pub fn start(port: u16) -> Start {
     }
 }
 
+/// Le serveur prêt sur `port` connaît l'adresse du tri : une version trop
+/// ancienne de llama.cpp charge peut-être le modèle sans savoir juger.
+fn decides(agent: &ureq::Agent, port: u16, key: &str) -> bool {
+    let url = format!("http://127.0.0.1:{port}/v1/systemone");
+    let asked = agent
+        .post(&url)
+        .header("Authorization", format!("Bearer {key}"))
+        .content_type("application/json")
+        .send("{}");
+    // Une question vide se refuse autrement (400).
+    asked.map_or(true, |answer| answer.status() != 404)
+}
+
 /// d3-mini lancé par voxbridge ; arrêté quand il est lâché.
 pub struct LocalServer {
+    trial: Trial,
     child: Child,
     port: u16,
     /// `/health` a répondu : le serveur peut juger.
@@ -120,15 +134,17 @@ pub struct LocalServer {
 impl LocalServer {
     fn watch(server: Launched, port: u16) -> Self {
         let Launched {
+            trial,
             child,
             log,
+            key,
             loading,
-            ..
         } = server;
         let ready = Arc::new(AtomicBool::new(false));
         let done = Arc::new(AtomicBool::new(false));
         let loading = Arc::new(Mutex::new(Some(loading)));
         let (r, d, held) = (ready.clone(), done.clone(), loading.clone());
+        let (tried, pid) = (trial.clone(), child.id());
         let spawned = std::thread::Builder::new()
             .name("d3-mini-pret".into())
             .spawn(move || {
@@ -143,6 +159,10 @@ impl LocalServer {
                 while !d.load(Ordering::Relaxed) {
                     if agent.get(&url).call().is_ok_and(|r| r.status() == 200) {
                         held.locked().take();
+                        // Un autre programme a pu prendre le port.
+                        if llama::port::listens(pid, port) {
+                            tried.judged(decides(&agent, port, &key));
+                        }
                         r.store(true, Ordering::Relaxed);
                         return;
                     }
@@ -155,6 +175,7 @@ impl LocalServer {
             ready.store(true, Ordering::Relaxed);
         }
         Self {
+            trial,
             child,
             port,
             ready,
@@ -182,6 +203,9 @@ impl LocalServer {
             self.ended = true;
             self.done.store(true, Ordering::Relaxed);
             self.loading.locked().take();
+            if !self.ready.load(Ordering::Relaxed) {
+                self.trial.exited(status);
+            }
             // Plus d'attente : jugé comme un autre serveur (pause après trois
             // échecs ; un autre serveur qui prend le port sert).
             self.ready.store(true, Ordering::Relaxed);
@@ -235,6 +259,7 @@ mod tests {
 
     use super::*;
     use crate::llama::{download_server, own_server};
+    use crate::services::http::testing::{http, serve};
 
     /// Lâché avant d'avoir répondu : sa mémoire est rendue aussitôt, le
     /// suivant peut se lancer.
@@ -246,16 +271,40 @@ mod tests {
             .unwrap()
             .port();
         let child = std::process::Command::new("sleep").arg("30").spawn();
+        let loading = Loading::for_test();
+        let held = loading.held();
         let server = Launched {
+            trial: Trial::new("d3-mini", "sleep".into()),
             child: child.unwrap(),
             log: None,
             key: String::new(),
-            loading: Loading::for_test(),
+            loading,
         };
         let server = LocalServer::watch(server, port);
-        assert!(Loading::test_is_held());
+        assert!(held());
         drop(server);
-        assert!(!Loading::test_is_held());
+        assert!(!held());
+    }
+
+    /// Un llama.cpp d'avant le tri ne connaît pas son adresse ; un autre refuse
+    /// la question vide.
+    #[test]
+    fn a_server_older_than_the_triage_is_told_apart() {
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .build()
+            .into();
+        for (status, knows) in [("404 Not Found", false), ("400 Bad Request", true)] {
+            let (url, asked) = serve(vec![http(status, "", "{}")]);
+            let port = url.rsplit(':').next().unwrap();
+            let port = port.trim_end_matches("/v1").parse().unwrap();
+            assert_eq!(decides(&agent, port, "cle"), knows, "{status}");
+            let asked = asked.recv().unwrap();
+            assert!(asked.head.starts_with("POST /v1/systemone "));
+            assert_eq!(asked.body_text(), "{}");
+        }
+        // Sans réponse, rien n'est dit.
+        assert!(decides(&agent, 1, "cle"));
     }
 
     /// Essai réel des boutons Télécharger : `VOXBRIDGE_TEST_D3_DOWNLOAD=

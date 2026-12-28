@@ -22,6 +22,7 @@ use crate::i18n::tr;
 use crate::icons;
 use crate::kit::{self, Badge, Button};
 use crate::language_names::pocket_title;
+use crate::llama::{Foreign, foreign_server_now};
 use crate::nvidia::{self, Copies, Libraries};
 use crate::theme::{pal, regular, semibold};
 
@@ -774,7 +775,12 @@ impl VoxApp {
                 self.delete_leftover_button(ui, model, view.removable());
             }
             (Some((path, checked)), _) => {
-                let text = if *checked {
+                let aside = matches!(foreign_server_now(), Foreign::Aside(_));
+                let text = if model == LocalModel::LlamaCpp && aside {
+                    let size = model.sizes().map(|(download, _)| download);
+                    self.get_button(ui, ctx, model, view, size, model.unusable());
+                    tr!("models_page.another_programs_copy_failed")
+                } else if *checked {
                     tr!("models_page.another_programs_copy_reused")
                 } else {
                     tr!("models_page.checking")

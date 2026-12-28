@@ -8,8 +8,9 @@ pub mod port;
 
 use std::collections::HashMap;
 use std::fs::File;
+use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
@@ -168,30 +169,105 @@ pub fn foreign_servers() -> Vec<PathBuf> {
     found
 }
 
-/// `llama-server` dans l'ordre essayé : ceux d'autres programmes (une
-/// version CUDA y est plus rapide), puis celui de voxbridge.
-pub fn find_servers() -> Vec<PathBuf> {
-    let mut found = foreign_servers();
-    found.extend(own_server());
-    found
-}
-
-/// `llama-server` d'un autre programme, vu de l'interface.
-pub enum Foreign {
-    /// Le premier, dans l'ordre essayé, qui voit la carte NVIDIA.
-    Usable(PathBuf),
-    /// Vérification en cours (`--list-devices`, en arrière-plan).
-    Checking(PathBuf),
-    /// Aucun, ou aucun ne voit la carte NVIDIA.
-    None,
-}
-
 /// Fichier inchangé depuis la vérification : date et taille.
 type Stamp = (SystemTime, u64);
 
 fn stamp(path: &Path) -> Option<Stamp> {
     let m = path.metadata().ok()?;
     Some((m.modified().ok()?, m.len()))
+}
+
+/// Un serveur lancé pour un modèle, à juger sur ce qu'il en fait.
+#[derive(Clone)]
+pub struct Trial {
+    /// Le modèle : `name` de [`launch`].
+    model: &'static str,
+    server: PathBuf,
+}
+
+/// Serveurs qui voient la carte, mais n'ont pas su servir ce modèle depuis le
+/// lancement de voxbridge : trop anciens pour lui, ou la carte prise un moment.
+/// Dans le doute, ils passent derrière les autres sans être écartés.
+static ASIDE: Mutex<Vec<(&'static str, PathBuf, Stamp)>> = Mutex::new(Vec::new());
+
+impl Trial {
+    pub fn new(model: &'static str, server: PathBuf) -> Self {
+        Self { model, server }
+    }
+
+    pub fn is_aside(&self) -> bool {
+        is_aside(Some(self.model), &self.server)
+    }
+
+    /// Le serveur a su servir le modèle (`well`), ou non.
+    pub fn judged(&self, well: bool) {
+        if self.is_aside() != well {
+            return;
+        }
+        let mut aside = ASIDE.locked();
+        aside.retain(|(model, server, _)| *model != self.model || *server != self.server);
+        if !well && let Some(stamp) = stamp(&self.server) {
+            aside.push((self.model, self.server.clone(), stamp));
+        }
+        drop(aside);
+        gpu::checked();
+    }
+
+    /// Sorti avant d'avoir servi : en erreur ou planté, il est mis de côté ;
+    /// arrêté du dehors (SIGHUP, SIGINT, SIGKILL, SIGTERM), il n'y est pour
+    /// rien.
+    pub fn exited(&self, status: ExitStatus) {
+        if !status.success() && !matches!(status.signal(), Some(1 | 2 | 9 | 15)) {
+            self.judged(false);
+        }
+    }
+
+    /// Mis de côté, et un autre serveur, qui voit la carte et n'a pas échoué,
+    /// prendrait sa place.
+    pub fn has_successor(&self) -> bool {
+        self.replaced_among(find_servers(self.model))
+    }
+
+    fn replaced_among(&self, servers: Vec<PathBuf>) -> bool {
+        let next = servers.iter().find(|s| device_of(s, false).is_some());
+        self.is_aside() && next.is_some_and(|server| !is_aside(Some(self.model), server))
+    }
+}
+
+/// `server` n'a pas su servir `model` (aucun : l'un d'eux).
+fn is_aside(model: Option<&str>, server: &Path) -> bool {
+    let known = |stamp| {
+        let aside = ASIDE.locked();
+        aside.iter().any(|(of, path, s)| {
+            model.is_none_or(|model| model == *of) && path == server && *s == stamp
+        })
+    };
+    stamp(server).is_some_and(known)
+}
+
+/// `llama-server` dans l'ordre essayé pour `model` : ceux d'autres programmes
+/// (une version CUDA y est plus rapide), celui de voxbridge, puis ceux mis de
+/// côté.
+fn find_servers(model: &str) -> Vec<PathBuf> {
+    in_order(Some(model), all_servers())
+}
+
+fn in_order(model: Option<&str>, mut servers: Vec<PathBuf>) -> Vec<PathBuf> {
+    servers.sort_by_key(|server| is_aside(model, server));
+    servers
+}
+
+/// `llama-server` d'un autre programme, vu de l'interface.
+pub enum Foreign {
+    /// Le premier, dans l'ordre essayé, qui voit la carte NVIDIA.
+    Usable(PathBuf),
+    /// Le même, mais il n'a pas su servir un modèle ([`Trial`]) : celui de
+    /// voxbridge serait pris avant lui.
+    Aside(PathBuf),
+    /// Vérification en cours (`--list-devices`, en arrière-plan).
+    Checking(PathBuf),
+    /// Aucun, ou aucun ne voit la carte NVIDIA.
+    None,
 }
 
 enum Seen {
@@ -234,7 +310,7 @@ fn seen_as(answer: Option<Option<String>>) -> Seen {
 /// `llama-server` d'un autre programme qui voit la carte, sans attendre :
 /// une vérification manquante part en arrière-plan.
 pub fn foreign_server_now() -> Foreign {
-    first_usable_now(foreign_servers())
+    first_usable_now(in_order(None, foreign_servers()))
 }
 
 fn first_usable_now(servers: Vec<PathBuf>) -> Foreign {
@@ -246,7 +322,14 @@ fn first_usable_now(servers: Vec<PathBuf>) -> Foreign {
             return Foreign::None;
         };
         match map.get(&server) {
-            Some((s, Seen::Device(Some(_)))) if *s == stamp => return Foreign::Usable(server),
+            Some((s, Seen::Device(Some(_)))) if *s == stamp => {
+                let aside = is_aside(None, &server);
+                return if aside {
+                    Foreign::Aside(server)
+                } else {
+                    Foreign::Usable(server)
+                };
+            }
             Some((s, Seen::Device(None))) if *s == stamp => continue,
             Some((s, Seen::Checking)) if *s == stamp => return Foreign::Checking(server),
             Some((s, Seen::Silent(at))) if *s == stamp && at.elapsed() < SMI_RETRY => continue,
@@ -267,16 +350,20 @@ fn first_usable_now(servers: Vec<PathBuf>) -> Foreign {
     Foreign::None
 }
 
+fn all_servers() -> Vec<PathBuf> {
+    foreign_servers().into_iter().chain(own_server()).collect()
+}
+
 /// Un `llama-server` voit la carte NVIDIA, en attendant la vérification si
 /// besoin (jamais dans le fil de l'interface).
 pub fn usable_server_exists() -> bool {
-    find_servers().iter().any(|s| device_of(s, false).is_some())
+    all_servers().iter().any(|s| device_of(s, false).is_some())
 }
 
 /// La même question vue de l'interface, sans attendre : une vérification en
 /// cours, lancée en arrière-plan, ne dit pas encore non.
 pub fn usable_server_now() -> bool {
-    !matches!(first_usable_now(find_servers()), Foreign::None)
+    !matches!(first_usable_now(all_servers()), Foreign::None)
 }
 
 /// Réponse de `llama-server --list-devices` attendue au plus : CUDA peut
@@ -312,7 +399,6 @@ impl Loading {
     /// chargés. `nvidia-smi` est lu sous le verrou : deux lancements ne
     /// comptent pas la même mémoire.
     fn reserve(needed: u64) -> Result<Self, String> {
-        static NEXT: AtomicU64 = AtomicU64::new(0);
         let mut loading = LOADING.locked();
         let free = left_for_another(free_vram()?, &loading);
         if free < needed {
@@ -320,9 +406,15 @@ impl Loading {
             let needed = crate::i18n::size(needed * 1024 * 1024);
             return Err(tr!("assistant_local_server.not_enough_free_memory_on_the"));
         }
+        Ok(Self::hold(&mut loading, free - needed))
+    }
+
+    /// Note qu'il restera `left` Mio.
+    fn hold(loading: &mut Vec<(u64, u64)>, left: u64) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        loading.push((id, free - needed));
-        Ok(Self(id))
+        loading.push((id, left));
+        Self(id)
     }
 }
 
@@ -336,12 +428,13 @@ impl Drop for Loading {
 impl Loading {
     /// Réservation d'essai, qui ne prend rien aux autres.
     pub fn for_test() -> Self {
-        LOADING.locked().push((u64::MAX, u64::MAX));
-        Self(u64::MAX)
+        Self::hold(&mut LOADING.locked(), u64::MAX)
     }
 
-    pub fn test_is_held() -> bool {
-        LOADING.locked().iter().any(|(id, _)| *id == u64::MAX)
+    /// Dit ensuite si elle est encore tenue.
+    pub fn held(&self) -> impl Fn() -> bool + use<> {
+        let id = self.0;
+        move || LOADING.locked().iter().any(|(held, _)| *held == id)
     }
 }
 
@@ -354,6 +447,7 @@ fn left_for_another(free: u64, loading: &[(u64, u64)]) -> u64 {
 
 /// Serveur lancé par [`launch`].
 pub struct Launched {
+    pub trial: Trial,
     pub child: Child,
     pub log: Option<PathBuf>,
     /// Clé sans laquelle il ne répond pas.
@@ -366,12 +460,12 @@ pub struct Launched {
 /// Journal : `~/.local/state/voxbridge/<name>.log`. Le serveur meurt avec le
 /// fil appelant (`setpriv --pdeathsig`) et n'accepte que la clé rendue.
 pub fn launch(
-    name: &str,
+    name: &'static str,
     vram_needed: u64,
     purpose: &str,
     args: impl FnOnce(&str) -> Vec<std::ffi::OsString>,
 ) -> Result<Launched, String> {
-    let servers = find_servers();
+    let servers = find_servers(name);
     if servers.is_empty() {
         return Err(tr!("assistant_local_server.llama_cpp_llama_server_not_found").into());
     }
@@ -395,23 +489,27 @@ pub fn launch(
     };
     let key = port::random_key().map_err(|e| e.to_string())?;
     let mut cmd = tied_to_caller(&server);
-    cmd.args(args(&device))
+    let spawned = cmd
+        .args(args(&device))
         // Pas en argument : `ps` les montre à tous.
         .env("LLAMA_API_KEY", &key)
         .stdin(Stdio::null())
         .stdout(stdout)
         .stderr(stderr)
-        .spawn()
-        .map(|child| Launched {
+        .spawn();
+    match spawned {
+        Ok(child) => Ok(Launched {
+            trial: Trial::new(name, server),
             child,
             log,
             key,
             loading,
-        })
-        .map_err(|e| {
+        }),
+        Err(e) => {
             let server = server.display();
-            tr!("assistant_local_server.starting")
-        })
+            Err(tr!("assistant_local_server.starting"))
+        }
+    }
 }
 
 /// `server`, qui meurt avec le fil appelant : `setpriv` pose le signal puis
@@ -548,6 +646,62 @@ mod tests {
         tied_to_caller(&server).status().unwrap();
         assert_eq!(std::fs::read_to_string(&note).unwrap(), "/\n", "lancement");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Un serveur qui voit la carte, mais n'a pas su servir un modèle, passe
+    /// derrière les autres pour lui seul ; seul, il est encore essayé.
+    #[test]
+    fn a_server_that_failed_a_model_comes_after_the_others() {
+        let dir = std::env::temp_dir().join(format!("voxbridge-côté-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let card = "  CUDA0: NVIDIA GeForce\\n";
+        let (first, _) = fake_server(&dir, "ancien", card);
+        let (second, _) = fake_server(&dir, "suivant", card);
+        let (blind, _) = fake_server(&dir, "aveugle", "  CPU: processeur\\n");
+        for server in [&first, &second, &blind] {
+            device_of(server, false);
+        }
+        let both = || vec![first.clone(), second.clone()];
+        let order = |model| in_order(Some(model), both());
+        let shown = |servers| match first_usable_now(servers) {
+            Foreign::Usable(_) => "sert",
+            Foreign::Aside(_) => "a échoué",
+            Foreign::Checking(_) | Foreign::None => "rien",
+        };
+        let trial = Trial::new("essai-a", first.clone());
+        let code = |code: i32| ExitStatus::from_raw(code << 8);
+        // Sorti sans erreur, ou arrêté du dehors : rien ne change.
+        for status in [code(0), ExitStatus::from_raw(9), ExitStatus::from_raw(15)] {
+            trial.exited(status);
+            assert_eq!(order("essai-a"), both());
+        }
+        assert!(!trial.replaced_among(order("essai-a")));
+        assert_eq!(shown(both()), "sert");
+        for status in [code(1), ExitStatus::from_raw(6)] {
+            trial.exited(status);
+            assert_eq!(order("essai-a"), [second.clone(), first.clone()]);
+            assert_eq!(order("essai-b"), both());
+            assert_eq!(shown(both()), "a échoué");
+            assert_eq!(shown(in_order(None, both())), "sert");
+            // Un autre prend sa place, s'il voit la carte.
+            assert!(trial.replaced_among(order("essai-a")));
+            assert!(!trial.replaced_among(vec![blind.clone(), first.clone()]));
+            // Il a servi un autre modèle, puis celui-ci.
+            Trial::new("essai-b", first.clone()).judged(true);
+            assert_eq!(shown(both()), "a échoué");
+            trial.judged(true);
+            assert_eq!(order("essai-a"), both());
+        }
+        // Les deux ont échoué : le premier est encore essayé, sans fin non plus.
+        trial.judged(false);
+        let other = Trial::new("essai-a", second.clone());
+        other.judged(false);
+        assert_eq!(order("essai-a"), both());
+        assert!(!trial.replaced_among(both()) && !other.replaced_among(both()));
+        // Mis à jour, il n'est plus celui qui a échoué.
+        std::fs::write(&first, "#!/bin/sh\n").unwrap();
+        assert!(!trial.is_aside() && other.is_aside());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

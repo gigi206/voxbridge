@@ -362,7 +362,7 @@ impl LocalModel {
             }
             LocalModel::LlamaCpp if llama::own_server().is_none() => {
                 match llama::foreign_server_now() {
-                    llama::Foreign::Usable(p) => Some((p, true)),
+                    llama::Foreign::Usable(p) | llama::Foreign::Aside(p) => Some((p, true)),
                     llama::Foreign::Checking(p) => Some((p, false)),
                     llama::Foreign::None => None,
                 }

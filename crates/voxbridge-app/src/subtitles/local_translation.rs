@@ -29,7 +29,7 @@ use voxbridge_fetch::network_cause;
 use crate::gpu;
 use crate::guarded::crash_of;
 use crate::i18n::{self, tr};
-use crate::llama::{self, Loading, OwnGguf};
+use crate::llama::{self, Loading, OwnGguf, Trial};
 use crate::shared::{Held, OnDemand};
 
 /// Modèle téléchargé par voxbridge.
@@ -426,6 +426,7 @@ static SERVER: OnDemand<Hosting> = OnDemand::new();
 /// mourrait avec le fil du traducteur qui l'a lancé, même si d'autres s'en
 /// servent encore.
 struct Hosting {
+    trial: Trial,
     port: u16,
     /// Le serveur lancé, et sa clé.
     pid: u32,
@@ -433,7 +434,7 @@ struct Hosting {
     /// Mémoire de la carte qui lui est promise tant qu'il se charge.
     loading: Mutex<Option<Loading>>,
     /// Prêt depuis, pour le premier qui l'a vu l'être.
-    ready: OnceLock<Instant>,
+    ready: Arc<OnceLock<Instant>>,
     /// Pourquoi le serveur s'est arrêté, s'il l'a fait.
     exit: Arc<Mutex<Option<String>>>,
     /// Lâché : le fil arrête le serveur.
@@ -466,15 +467,17 @@ impl Hosting {
         let (quit, stopped) = mpsc::channel::<()>();
         let (launched_tx, launched) = mpsc::channel();
         let exit = Arc::new(Mutex::new(None));
-        let watched = exit.clone();
+        let ready = Arc::new(OnceLock::new());
+        let (watched, served) = (exit.clone(), ready.clone());
         let join = std::thread::Builder::new()
             .name("serveur-hy-mt3".into())
             .spawn(move || {
-                let (mut child, log) = match start() {
+                let (trial, mut child, log) = match start() {
                     Ok(server) => {
                         let id = server.child.id();
-                        let _ = launched_tx.send(Ok((id, server.key, server.loading)));
-                        (server.child, server.log)
+                        let trial = server.trial.clone();
+                        let _ = launched_tx.send(Ok((trial, id, server.key, server.loading)));
+                        (server.trial, server.child, server.log)
                     }
                     Err(why) => {
                         let _ = launched_tx.send(Err(why));
@@ -485,6 +488,9 @@ impl Hosting {
                     stopped.recv_timeout(Duration::from_millis(200))
                 {
                     if let Ok(Some(status)) = child.try_wait() {
+                        if served.get().is_none() {
+                            trial.exited(status);
+                        }
                         let why =
                             llama::last_log_line(log.as_deref()).unwrap_or(status.to_string());
                         *watched.locked() = Some(why);
@@ -495,12 +501,13 @@ impl Hosting {
             })
             .map_err(|e| e.to_string())?;
         match launched.recv() {
-            Ok(Ok((pid, key, loading))) => Ok(Self {
+            Ok(Ok((trial, pid, key, loading))) => Ok(Self {
+                trial,
                 port,
                 pid,
                 key,
                 loading: Mutex::new(Some(loading)),
-                ready: OnceLock::new(),
+                ready,
                 exit,
                 stop: Some(quit),
                 join: Some(join),
@@ -560,6 +567,23 @@ struct Lost {
     why: String,
     /// Temps pendant lequel il a bien servi ([`Hosting::served`]).
     served: Duration,
+    /// Il n'a jamais servi, et un autre `llama-server` prend sa place.
+    another: bool,
+}
+
+impl Lost {
+    /// Aucun autre ne le remplace.
+    fn new(why: String, served: Duration) -> Self {
+        Self {
+            why,
+            served,
+            another: false,
+        }
+    }
+
+    fn relaunches(&self) -> bool {
+        self.another || self.served >= RELAUNCH_AFTER
+    }
 }
 
 struct Worker {
@@ -709,9 +733,14 @@ impl Worker {
     }
 
     /// Traduit jusqu'à la fin de la voie. Un serveur perdu après avoir bien
-    /// servi est relancé (`serve`) ; sinon le reste passe sans traduction.
+    /// servi, ou qu'un autre remplace, est relancé (`serve`) ; sinon le reste passe sans traduction.
     fn run(mut self, mut serve: impl FnMut(&mut Self) -> Option<Lost>) {
         while let Some(lost) = serve(&mut self) {
+            // Rien n'a été demandé à celui-ci : tout attend le suivant.
+            if lost.another {
+                self.relaunching(&lost.why);
+                continue;
+            }
             // Le texte en attente part tel quel.
             while let Some(job) = self.streaming.next_job() {
                 self.leave(&job, &lost.why);
@@ -719,16 +748,19 @@ impl Worker {
             if self.closed {
                 return;
             }
-            if lost.served < RELAUNCH_AFTER {
+            if !lost.relaunches() {
                 self.mark_untranslated(&lost.why);
                 self.gone.store(true, Ordering::Relaxed);
                 return self.pass_through();
             }
-            let why = lost.why;
-            self.notice(tr!(
-                "subtitles_local_translation.local_translation_stopped_relaunching"
-            ));
+            self.relaunching(&lost.why);
         }
+    }
+
+    fn relaunching(&self, why: &str) {
+        self.notice(tr!(
+            "subtitles_local_translation.local_translation_stopped_relaunching"
+        ));
     }
 
     /// Un serveur, de son chargement à la fin de la voie ; `Some` : il
@@ -741,10 +773,7 @@ impl Worker {
                 self.notice(tr!(
                     "subtitles_local_translation.local_translation_unavailable_subtitles_without"
                 ));
-                return Some(Lost {
-                    why,
-                    served: Duration::ZERO,
-                });
+                return Some(Lost::new(why, Duration::ZERO));
             }
         };
         let server = Server::new(&hosting);
@@ -757,13 +786,17 @@ impl Worker {
                 break;
             }
             if let Some(why) = hosting.exited() {
-                let served = hosting.served();
-                if served < RELAUNCH_AFTER {
+                let lost = Lost {
+                    another: hosting.trial.has_successor(),
+                    ..Lost::new(why, hosting.served())
+                };
+                if !lost.relaunches() {
+                    let why = &lost.why;
                     self.notice(tr!(
                         "subtitles_local_translation.local_translation_stopped_subtitles_without"
                     ));
                 }
-                return Some(Lost { why, served });
+                return Some(lost);
             }
             if started.elapsed() > READY_WAIT {
                 // Il a pu bien servir un autre avant de se bloquer.
@@ -776,7 +809,7 @@ impl Worker {
                 }
                 let why = tr!("subtitles_local_translation.not_ready_after_2_min").to_owned();
                 hosting.condemn(&why);
-                return Some(Lost { why, served });
+                return Some(Lost::new(why, served));
             }
             self.receive(Duration::from_millis(200));
         }
@@ -786,6 +819,7 @@ impl Worker {
         ));
         hosting.loading.locked().take();
         hosting.ready.get_or_init(Instant::now);
+        hosting.trial.judged(true);
         let before = hosting.served();
         let mut lost = self.translate(
             |target, to, job| server.translate(target, to, job),
@@ -816,7 +850,7 @@ impl Worker {
         let (mut misses, mut since) = (0, ready);
         let lost = |why, until: Instant| {
             let served = until.duration_since(ready);
-            Some(Lost { why, served })
+            Some(Lost::new(why, served))
         };
         while !self.abandoned() {
             if let Some(why) = stopped() {
@@ -1188,18 +1222,43 @@ mod tests {
         let mut launched = 0;
         worker.run(|_| {
             launched += 1;
-            let served = served.pop()?;
-            Some(Lost {
-                why: "arrêté".into(),
-                served,
-            })
+            Some(Lost::new("arrêté".into(), served.pop()?))
         });
         assert_eq!(launched, 2);
-        let given: Vec<SttEvent> = output
+        assert_eq!(given(&output), fin(0, "Deux.").untranslated());
+    }
+
+    /// Celui qui n'a jamais servi laisse sa place : le suivant traduit ce qui
+    /// l'attendait, même une fois tout reçu.
+    #[test]
+    fn the_next_server_translates_what_was_waiting() {
+        let (input, worker, output) = worker();
+        input.send(fin(0, "Deux.")).unwrap();
+        drop(input);
+        let mut launched = 0;
+        worker.run(|w| {
+            launched += 1;
+            if launched == 1 {
+                w.receive(Duration::from_millis(1));
+                w.receive(Duration::from_millis(1));
+                assert!(w.closed);
+                return Some(Lost {
+                    another: true,
+                    ..Lost::new("trop ancien".into(), Duration::ZERO)
+                });
+            }
+            w.translate(|_, _, _| Ok("Two.".into()), || None)
+        });
+        assert_eq!(launched, 2);
+        let given = given(&output);
+        assert!(given.contains(&fin(0, "Two.")) && !given.contains(&fin(0, "Deux.")));
+    }
+
+    fn given(output: &Receiver<SttEvent>) -> Vec<SttEvent> {
+        output
             .try_iter()
             .filter(|e| !matches!(e, SttEvent::Notice(_)))
-            .collect();
-        assert_eq!(given, fin(0, "Deux.").untranslated());
+            .collect()
     }
 
     /// Un serveur bloqué que deux traducteurs tiennent : perdu pour l'un, il
@@ -1211,6 +1270,7 @@ mod tests {
             let start = || {
                 let child = std::process::Command::new("sleep").arg("60").spawn();
                 Ok(llama::Launched {
+                    trial: Trial::new("hy-mt3", "sleep".into()),
                     child: child.map_err(|e| e.to_string())?,
                     log: None,
                     key: String::new(),
@@ -1234,6 +1294,41 @@ mod tests {
         let running = |pid: u32| std::path::Path::new(&format!("/proc/{pid}")).exists();
         assert!(!running(first.pid) && running(third.pid));
         assert_eq!(third.exited(), None);
+    }
+
+    /// Un serveur qui sort en erreur sans avoir servi est mis de côté avant
+    /// que son arrêt se sache ; après avoir servi, il ne l'est pas.
+    #[test]
+    fn a_server_that_never_served_is_put_aside() {
+        let file = std::env::temp_dir().join(format!("voxbridge-hôte-{}", std::process::id()));
+        std::fs::write(&file, "").unwrap();
+        for has_served in [true, false] {
+            let trial = Trial::new("essai-hôte", file.clone());
+            let launched = trial.clone();
+            let start = move || {
+                let child = std::process::Command::new("sh")
+                    .args(["-c", "sleep 0.3; exit 1"])
+                    .spawn();
+                Ok(llama::Launched {
+                    trial: launched,
+                    child: child.map_err(|e| e.to_string())?,
+                    log: None,
+                    key: String::new(),
+                    loading: Loading::for_test(),
+                })
+            };
+            let hosting = Hosting::host(1, start).unwrap();
+            if has_served {
+                hosting.ready.set(Instant::now()).unwrap();
+            }
+            let started = Instant::now();
+            while hosting.exited().is_none() {
+                assert!(started.elapsed() < Duration::from_secs(10));
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(trial.is_aside(), !has_served);
+        }
+        std::fs::remove_file(file).unwrap();
     }
 
     /// Traducteur muet, en retard ou mort : chaque phrase donnée revient.
