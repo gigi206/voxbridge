@@ -21,6 +21,7 @@ voxbridge-audio-pw thread::tests::every_stream_opens_and_closes_again_and_again
 voxbridge-audio-pw thread::tests::a_frozen_server_does_not_hold_the_exit
 voxbridge-app dictation::tests::a_crash_gives_the_microphone_back
 voxbridge-app dictation::tests::a_sentence_ends_when_the_shortcut_says_so
+voxbridge-app dictation::hands_free::tests::a_short_word_puts_the_stop_off
 voxbridge-app flows::tests::a_crashed_flow_gives_the_sound_back
 voxbridge-app subtitles::listening::tests::pages_that_hear_the_same_app_share_one_listening
 voxbridge-app subtitles::listening::run::tests::a_failure_does_not_lose_the_voices

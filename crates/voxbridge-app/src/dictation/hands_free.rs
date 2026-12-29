@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use voxbridge_core::stt::STT_RATE;
 use voxbridge_sherpa::asr::{self, AsrModel, Vad};
-use voxbridge_sherpa::stt::{LIVE_MAX_SPEECH, SUBTITLE_SILENCE};
+use voxbridge_sherpa::stt::{SUBTITLE_SILENCE, subtitle_vad};
 
 use crate::listen_setup::installed;
 
@@ -29,7 +29,8 @@ pub(crate) fn longest_minutes() -> u64 {
 
 /// Surveillance d'une dictée mains libres.
 pub(super) struct HandsFree {
-    /// Détecteur de parole ; sans lui, le silence n'arrête pas.
+    /// Détecteur de parole, qui entend un mot dit seul ; sans lui, le silence
+    /// n'arrête pas.
     detector: Option<Vad>,
     /// Dernière fois que de la parole a été entendue.
     spoke: Option<Instant>,
@@ -41,7 +42,7 @@ impl HandsFree {
     pub(super) fn new() -> (Self, Option<String>) {
         let loaded = installed(AsrModel::Silero)
             .ok()
-            .map(|dir| Vad::load(&dir.join(asr::SILERO.0), SUBTITLE_SILENCE, LIVE_MAX_SPEECH));
+            .map(|dir| subtitle_vad(&dir.join(asr::SILERO.0)));
         let (detector, error) = match loaded {
             Some(Ok(vad)) => (Some(vad), None),
             Some(Err(e)) => (None, Some(e)),
@@ -85,6 +86,7 @@ fn over(detector: bool, spoke: Option<Instant>, opened: Instant, now: Instant) -
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::local_voice::siwis_says;
 
     #[test]
     fn stops_after_a_pause_or_silence_from_the_start() {
@@ -96,6 +98,32 @@ mod tests {
         // Après de la parole : seule la pause compte, même passé ce délai.
         assert!(!over(true, Some(at(12.0)), opened, at(14.4)));
         assert!(over(true, Some(at(12.0)), opened, at(14.5)));
+    }
+
+    /// Un mot court dit seul repousse l'arrêt : sinon, la dictée se ferme avant
+    /// la phrase d'après.
+    #[test]
+    #[ignore = "modèle Silero, voix siwis"]
+    fn a_short_word_puts_the_stop_off() {
+        AsrModel::Silero.local_dir().expect("modèle absent");
+        let quiet = vec![0.0; STT_RATE as usize * 3 / 2];
+        let [sentence] = siwis_says(["Il faut prévenir les autres."]);
+        // Avec le détecteur ordinaire, presque aucun n'est entendu.
+        let words = siwis_says(["Stop."; 12]);
+        let (mut hands_free, error) = HandsFree::new();
+        assert_eq!(error, None);
+        hands_free.hear(&quiet);
+        assert!(hands_free.spoke.is_none(), "le silence");
+        hands_free.hear(&sentence);
+        hands_free.hear(&quiet);
+        let heard = words.iter().filter(|word| {
+            hands_free.spoke = None;
+            hands_free.hear(word);
+            hands_free.hear(&quiet);
+            hands_free.spoke.is_some()
+        });
+        let heard = heard.count();
+        assert!(heard >= 10, "{heard} mots entendus sur {}", words.len());
     }
 
     /// Sans détecteur, seule la durée maximale arrête.

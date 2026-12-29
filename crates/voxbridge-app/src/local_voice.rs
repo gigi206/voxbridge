@@ -138,6 +138,27 @@ impl Voice {
     }
 }
 
+/// Essais : `texts` dits par siwis, à la fréquence de la reconnaissance.
+#[cfg(test)]
+pub fn siwis_says<const N: usize>(texts: [&str; N]) -> [Vec<f32>; N] {
+    use voxbridge_core::stt::STT_RATE;
+    use voxbridge_media::Resampler;
+
+    let voice = PiperVoice::load(&piper::local_dir().expect("voix absente")).unwrap();
+    texts.map(|text| {
+        let (say, said) = std::sync::mpsc::channel();
+        let keep = move |samples: &[f32]| say.send(samples.to_vec()).is_ok();
+        voice.speak(text, keep).unwrap();
+        let mut resampler = Resampler::new(piper::SAMPLE_RATE, STT_RATE).unwrap();
+        let mut spoken = Vec::new();
+        for samples in said.try_iter() {
+            resampler.push(&samples, &mut spoken).unwrap();
+        }
+        resampler.finish(&mut spoken).unwrap();
+        spoken
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

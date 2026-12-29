@@ -66,7 +66,7 @@ const PAUSE: usize = RATE / 4;
 const PAUSE_POWER: f32 = 0.02;
 
 /// Un mot dit seul (« non », « stop ») dure souvent moins que [`MIN_SPEECH`] :
-/// les sous-titres détectent la parole cinq fenêtres plus tôt, après 0,09 s.
+/// [`subtitle_vad`] détecte la parole cinq fenêtres plus tôt, après 0,09 s.
 /// 960 mots dits à la suite, Silero 4 : un tiers entendus après 0,25 s, trois
 /// quarts après 0,15 s, 97 % après 0,09 s. Les bruits et les pauses retenus en
 /// plus ne donnent aucun texte ; de petites musiques, un peu plus souvent
@@ -82,9 +82,10 @@ pub const SUBTITLE_SILENCE: f32 = 0.5;
 /// Limite de secours : [`LocalSubtitles`] coupe lui-même les longues phrases.
 /// passé sa limite, Silero coupe à la première micro-pause (0,1 s), au milieu
 /// des phrases, et peut attendre 40 s si elle ne vient pas.
-pub const LIVE_MAX_SPEECH: f32 = 45.0;
+const LIVE_MAX_SPEECH: f32 = 45.0;
 
-/// Détecteur des sous-titres et des enregistrements (`silero` : son fichier).
+/// Détecteur qui entend un mot dit seul : sous-titres, enregistrements, arrêt des
+/// mains libres (`silero` : son fichier).
 pub fn subtitle_vad(silero: &Path) -> Result<Vad, String> {
     Vad::create(silero, SUBTITLE_SPEECH, SUBTITLE_SILENCE, LIVE_MAX_SPEECH)
 }

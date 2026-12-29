@@ -959,28 +959,20 @@ mod tests {
     fn a_failure_does_not_lose_the_voices() {
         use voxbridge_core::config::SpeakerEngine;
         use voxbridge_core::sync::LockExt as _;
-        use voxbridge_media::Resampler;
         use voxbridge_sherpa::asr::AsrModel;
-        use voxbridge_sherpa::piper::{self, PiperVoice};
         use voxbridge_sherpa::speakers::VoicePrint;
 
+        use crate::local_voice::siwis_says;
         use crate::subtitles::lane::LaneSetup;
 
         for model in [AsrModel::Silero, AsrModel::Diarizer, AsrModel::Speakers] {
             model.local_dir().expect("modèle absent");
         }
-        let mut spoken = Vec::new();
-        let (say, said) = mpsc::channel();
-        let voice = PiperVoice::load(&piper::local_dir().expect("voix absente")).unwrap();
-        let text = "Bonjour à toutes et à tous, nous allons commencer la réunion de ce matin. \
-                    Le premier point concerne le calendrier des travaux de la gare, \
-                    et le second les horaires d'ouverture de la bibliothèque.";
-        let keep = move |samples: &[f32]| say.send(samples.to_vec()).is_ok();
-        voice.speak(text, keep).unwrap();
-        let mut resampler = Resampler::new(piper::SAMPLE_RATE, RATE as u32).unwrap();
-        for samples in said.try_iter() {
-            resampler.push(&samples, &mut spoken).unwrap();
-        }
+        let [spoken] = siwis_says([
+            "Bonjour à toutes et à tous, nous allons commencer la réunion de ce matin. \
+             Le premier point concerne le calendrier des travaux de la gare, \
+             et le second les horaires d'ouverture de la bibliothèque.",
+        ]);
 
         let (mut core, heard, mut outside) = tapped();
         let (events, _said) = mpsc::channel();
