@@ -342,6 +342,7 @@ impl Nemotron {
         // Les fins d'énoncé viennent du détecteur de parole ou du relâchement :
         // celles de Nemotron coupent au milieu des phrases (spike S-h §13).
         config.enable_endpoint = false;
+        config.blank_penalty = BLANK_PENALTY;
         let _busy = gate::enter();
         voxbridge_fetch::is_intact(dir, NEMOTRON.check)
             .then(|| OnlineRecognizer::create(&config))
@@ -357,6 +358,14 @@ impl Nemotron {
             })
     }
 }
+
+/// Ce qui retient Nemotron de se taire. À 0, sa valeur d'origine, il n'écrit
+/// presque aucun mot dit seul et oublie des bouts de phrase. Une heure de parole
+/// comparée au texte de Cohere (7 657 mots) : 342 oubliés à 0, 141 à 1,5, pour
+/// 1 030 et 948 erreurs en tout ; à 2, il se trompe davantage. Une lecture y perd
+/// quelques accords. Des bruits, des pauses et des musiques ne lui font rien
+/// écrire.
+const BLANK_PENALTY: f32 = 1.5;
 
 /// Énoncé en cours de Nemotron.
 pub struct NemotronStream {

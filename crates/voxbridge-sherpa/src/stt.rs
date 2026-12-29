@@ -1270,10 +1270,10 @@ mod tests {
 
     /// Le texte sans casse ni ponctuation.
     fn plain(text: &str) -> String {
+        let bare = |w: &str| w.trim_matches(|c: char| !c.is_alphanumeric()).to_owned();
         let words = text.to_lowercase();
-        words
-            .trim_matches(|c: char| !c.is_alphanumeric())
-            .to_owned()
+        let words: Vec<String> = words.split_whitespace().map(bare).collect();
+        words.join(" ").trim().to_owned()
     }
 
     /// Phrases définitives : numéro, texte, début et fin.
@@ -1431,6 +1431,24 @@ mod tests {
         let count = |w| written.iter().filter(|(_, text, ..)| text == w).count();
         let counts = words.map(count);
         assert!(counts.iter().sum::<usize>() >= 26, "{counts:?} {events:?}");
+    }
+
+    /// Nemotron écrit la plupart des « bon » dits seuls ; la pièce calme, non.
+    #[test]
+    #[ignore = "modèle Nemotron, voix siwis"]
+    fn nemotron_writes_a_word_said_alone() {
+        needs(&[AsrModel::Nemotron]);
+        let model = Nemotron::load(&installed(AsrModel::Nemotron)).unwrap();
+        let write = |sound: &[f32]| {
+            let mut stream = NemotronStream::new(model.clone(), "fr");
+            stream.accept(&vec![0.0; LEAD]);
+            stream.accept(sound);
+            plain(&stream.finish())
+        };
+        assert_eq!(write(&calm_room(5 * RATE)), "", "la pièce calme");
+        let texts = said(["Bon"; 20]).map(|word| write(&word));
+        let written = texts.iter().filter(|text| *text == "bon").count();
+        assert!(written >= 12, "{texts:?}");
     }
 
     /// Une dictée d'un seul appui, pause comprise : tout son texte, dans
