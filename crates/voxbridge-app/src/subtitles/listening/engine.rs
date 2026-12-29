@@ -201,7 +201,7 @@ pub(super) enum Trouble {
 
 fn subtitle_vad() -> Result<Vad, String> {
     let silero = installed(AsrModel::Silero)?.join(asr::SILERO.0);
-    Vad::load(&silero, local::SUBTITLE_SILENCE, local::LIVE_MAX_SPEECH)
+    local::subtitle_vad(&silero)
 }
 
 /// Moteur d'une écoute.

@@ -181,11 +181,10 @@ fn cohere(args: &TranscribeArgs) -> Result<CohereWorker> {
     Ok(worker)
 }
 
-/// Le détecteur de parole, cherché à chaque chargement : une mise à jour l'a
-/// peut-être changé de dossier.
-fn detector(args: &TranscribeArgs, silence: f32, max: f32) -> Result<Vad> {
-    let silero = model_dir(args, AsrModel::Silero)?.join(asr::SILERO.0);
-    Vad::load(&silero, silence, max).map_err(anyhow::Error::msg)
+/// Fichier du détecteur de parole, cherché à chaque chargement : une mise à
+/// jour l'a peut-être changé de dossier.
+fn silero(args: &TranscribeArgs) -> Result<PathBuf> {
+    Ok(model_dir(args, AsrModel::Silero)?.join(asr::SILERO.0))
 }
 
 pub fn run(args: TranscribeArgs) -> Result<()> {
@@ -252,7 +251,8 @@ fn dictation(args: &TranscribeArgs) -> Result<()> {
             }
             EngineArg::Cohere => {
                 let worker = cohere_worker.as_ref().expect("Cohere chargé");
-                let vad = detector(args, args.vad_silence, args.vad_max)?;
+                let vad = Vad::load(&silero(args)?, args.vad_silence, args.vad_max)
+                    .map_err(anyhow::Error::msg)?;
                 let mut dictation =
                     CohereDictation::new(worker.clone(), vad, &local_lang(args, LocalAsr::Cohere)?);
                 paced(&samples, |chunk| dictation.push(chunk));
@@ -332,7 +332,7 @@ fn subtitles(args: &TranscribeArgs) -> Result<()> {
         EngineArg::Nemotron => {
             let nemotron = Nemotron::load(&model_dir(args, AsrModel::Nemotron)?)
                 .map_err(anyhow::Error::msg)?;
-            let vad = detector(args, local::SUBTITLE_SILENCE, local::LIVE_MAX_SPEECH)?;
+            let vad = local::subtitle_vad(&silero(args)?).map_err(anyhow::Error::msg)?;
             Runner::Local(Box::new(LocalSubtitles::new(
                 SubtitleModels::Nemotron(nemotron),
                 vad,
@@ -350,7 +350,7 @@ fn subtitles(args: &TranscribeArgs) -> Result<()> {
                 .recv()
                 .context("Cohere Nano arrêté")?
                 .map_err(anyhow::Error::msg)?;
-            let vad = detector(args, local::SUBTITLE_SILENCE, local::LIVE_MAX_SPEECH)?;
+            let vad = local::subtitle_vad(&silero(args)?).map_err(anyhow::Error::msg)?;
             Runner::Local(Box::new(LocalSubtitles::new(
                 SubtitleModels::Cohere { nano, last },
                 vad,

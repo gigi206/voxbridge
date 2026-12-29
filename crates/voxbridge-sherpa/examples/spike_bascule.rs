@@ -12,10 +12,9 @@
 use std::ops::Range;
 
 use voxbridge_core::stt::SttEvent;
-use voxbridge_sherpa::asr::{Nemotron, Vad, read_wav_16k};
+use voxbridge_sherpa::asr::{Nemotron, read_wav_16k};
 use voxbridge_sherpa::stt::{
-    LIVE_MAX_SPEECH, LocalSubtitles, SUBTITLE_LIMITS, SUBTITLE_SILENCE, SubtitleModels,
-    VOICE_LIMITS, Voices,
+    LocalSubtitles, SUBTITLE_LIMITS, SubtitleModels, VOICE_LIMITS, Voices, subtitle_vad,
 };
 
 const RATE: usize = 16_000;
@@ -57,11 +56,7 @@ fn main() -> Result<(), String> {
         ("par voix", "fr"),
     ];
     for (pass, lang) in passes {
-        let vad = Vad::load(
-            std::path::Path::new(silero),
-            SUBTITLE_SILENCE,
-            LIVE_MAX_SPEECH,
-        )?;
+        let vad = subtitle_vad(std::path::Path::new(silero))?;
         let mut subs = LocalSubtitles::new(SubtitleModels::Nemotron(model.clone()), vad, lang);
         let mut out = Vec::new();
         let mut voice = false;

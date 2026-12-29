@@ -18,7 +18,7 @@ use voxbridge_core::speakers::{Settled, Turns};
 use voxbridge_core::stt::{STT_RATE, SttEvent};
 use voxbridge_core::transcript::{Transcript, Voice, clock};
 use voxbridge_media::ReadError;
-use voxbridge_sherpa::asr::{self, AsrModel, Vad, VadEvent};
+use voxbridge_sherpa::asr::{self, AsrModel, VadEvent};
 use voxbridge_sherpa::diarize::{Diarizer, Source};
 use voxbridge_sherpa::speakers::VoicePrint;
 use voxbridge_sherpa::stt as local;
@@ -142,7 +142,7 @@ const CUT_BLOCK: usize = 10 * STT_RATE as usize;
 /// échantillons ; aucune une fois `cancelled`.
 fn phrases(samples: &[f32], cancelled: &dyn Fn() -> bool) -> Result<Vec<Range<usize>>, String> {
     let silero = installed(AsrModel::Silero)?.join(asr::SILERO.0);
-    let mut vad = Vad::load(&silero, local::SUBTITLE_SILENCE, local::LIVE_MAX_SPEECH)?;
+    let mut vad = local::subtitle_vad(&silero)?;
     let mut out = Vec::new();
     let mut keep = |events: &[VadEvent]| {
         for event in events {

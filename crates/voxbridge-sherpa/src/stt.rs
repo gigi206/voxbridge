@@ -8,13 +8,14 @@
 
 use std::collections::VecDeque;
 use std::ops::Range;
+use std::path::Path;
 use std::sync::{Arc, mpsc};
 
 use voxbridge_core::i18n::tr;
 use voxbridge_core::stt::{STT_RATE, SttEvent, join_segments};
 use voxbridge_core::text::{sentence_ends, terminal};
 
-use crate::asr::{CohereWorker, Nemotron, NemotronStream, Vad, VadEvent};
+use crate::asr::{CohereWorker, MIN_SPEECH, Nemotron, NemotronStream, VAD_WINDOW, Vad, VadEvent};
 
 /// Le fil de Cohere s'est arrêté avant de rendre son texte.
 pub fn cohere_stopped() -> String {
@@ -24,10 +25,13 @@ pub fn cohere_stopped() -> String {
 const RATE: usize = STT_RATE as usize;
 /// Son nouveau avant que le Nano ne retranscrive le segment en cours.
 const REDECODE: usize = RATE / 2;
-/// Avance donnée au moteur en direct avant la détection de la parole : avec
-/// 0,5 s, des débuts de phrase sont perdus (Nemotron, 428 mots : 49 erreurs,
-/// contre 32 avec 0,75 s et 35 à 38 au-delà).
-const PRE_ROLL: usize = RATE * 3 / 4;
+/// Avance donnée au moteur avant la parole : avec 0,5 s, des débuts de phrase
+/// sont perdus (Nemotron, 428 mots : 49 erreurs, contre 32 avec 0,75 s et 35 à
+/// 38 au-delà).
+const LEAD: usize = RATE * 3 / 4;
+/// La même en direct, comptée depuis la détection, qui vient [`SOONER`] plus tôt
+/// que lors de cette mesure.
+const PRE_ROLL: usize = LEAD - SOONER;
 /// Marges de l'audio donné à Cohere autour d'un segment : le détecteur rogne
 /// le début des mots (6,1 % d'erreurs sans marge, 3,5 % avec ; Cohere 03-2026).
 const MARGIN_BEFORE: usize = RATE * 4 / 10;
@@ -61,12 +65,30 @@ pub const VOICE_LIMITS: PhraseLimits = PhraseLimits {
 const PAUSE: usize = RATE / 4;
 const PAUSE_POWER: f32 = 0.02;
 
+/// Un mot dit seul (« non », « stop ») dure souvent moins que [`MIN_SPEECH`] :
+/// les sous-titres détectent la parole cinq fenêtres plus tôt, après 0,09 s.
+/// 960 mots dits à la suite, Silero 4 : un tiers entendus après 0,25 s, trois
+/// quarts après 0,15 s, 97 % après 0,09 s. Les bruits et les pauses retenus en
+/// plus ne donnent aucun texte ; de petites musiques, un peu plus souvent
+/// (10 sur 582, contre 4).
+const SOONER: usize = 5 * VAD_WINDOW;
+const SUBTITLE_SPEECH: f32 = (MIN_SPEECH * RATE as f32 - SOONER as f32) / RATE as f32;
+// Au même échantillon : une phrase garde ses bornes et le son donné au moteur.
+const _: () = assert!(
+    (SUBTITLE_SPEECH * RATE as f32) as usize + SOONER == (MIN_SPEECH * RATE as f32) as usize
+);
 /// Détecteur pour les sous-titres : segments courts.
 pub const SUBTITLE_SILENCE: f32 = 0.5;
 /// Limite de secours : [`LocalSubtitles`] coupe lui-même les longues phrases.
 /// passé sa limite, Silero coupe à la première micro-pause (0,1 s), au milieu
 /// des phrases, et peut attendre 40 s si elle ne vient pas.
 pub const LIVE_MAX_SPEECH: f32 = 45.0;
+
+/// Détecteur des sous-titres et des enregistrements (`silero` : son fichier).
+pub fn subtitle_vad(silero: &Path) -> Result<Vad, String> {
+    Vad::create(silero, SUBTITLE_SPEECH, SUBTITLE_SILENCE, LIVE_MAX_SPEECH)
+}
+
 /// Détecteur pour la dictée Cohere : coupure aux pauses d'au moins 0,5 s,
 /// morceaux de 12 s au plus. Mesuré avec Cohere 03-2026 sur 8 extraits de 20 s (spike S-h §17) :
 /// 3,3 % d'erreurs et 0,75 s après le relâchement, contre 3,8 % et 2,6 s
@@ -142,7 +164,7 @@ const SETTLED: usize = RATE;
 /// Nemotron date un mot un peu après son début.
 const WORD_LAG: usize = RATE / 10;
 /// Avance d'un début de parole sur sa détection.
-const DETECT_LAG: usize = RATE / 4;
+const DETECT_LAG: usize = RATE / 4 - SOONER;
 
 /// Octet de `text` où commence la voix arrivée à `at`.
 fn cut_at(text: &str, words: &[(usize, usize)], at: usize) -> usize {
@@ -187,7 +209,7 @@ pub fn nemotron_phrases(
     let (Some(first), Some(last)) = (phrases.first(), phrases.last()) else {
         return Vec::new();
     };
-    let from = first.start.saturating_sub(PRE_ROLL);
+    let from = first.start.saturating_sub(LEAD);
     let to = (last.end + MARGIN_AFTER).min(samples.len());
     let mut stream = NemotronStream::new(model.clone(), lang);
     for chunk in samples[from.min(to)..to].chunks(RATE / 10) {
@@ -369,7 +391,7 @@ pub struct LocalSubtitles {
 }
 
 impl LocalSubtitles {
-    /// `vad` : réglé avec [`SUBTITLE_SILENCE`] et [`LIVE_MAX_SPEECH`].
+    /// `vad` : celui de [`subtitle_vad`].
     pub fn new(models: SubtitleModels, vad: Vad, lang: &str) -> Self {
         Self {
             models,
@@ -1204,8 +1226,20 @@ mod tests {
         CohereWorker::spawn(installed(model).join(file), threads).unwrap()
     }
 
+    fn local_cohere() -> SubtitleModels {
+        SubtitleModels::Cohere {
+            nano: cohere(
+                AsrModel::CohereNano,
+                asr::COHERE_NANO.0,
+                asr::nano_threads(),
+            ),
+            last: cohere(AsrModel::Cohere, asr::COHERE.0, asr::cohere_threads()),
+        }
+    }
+
     fn subtitles(models: SubtitleModels) -> LocalSubtitles {
-        LocalSubtitles::new(models, vad(SUBTITLE_SILENCE, LIVE_MAX_SPEECH), "fr")
+        let silero = installed(AsrModel::Silero).join(asr::SILERO.0);
+        LocalSubtitles::new(models, subtitle_vad(&silero).unwrap(), "fr")
     }
 
     const SENTENCES: [&str; 2] = [
@@ -1272,15 +1306,7 @@ mod tests {
         let end = again + second.len();
         let sound = [first.clone(), vec![0.0; RATE], second, vec![0.0; RATE]].concat();
         let nemotron = Nemotron::load(&installed(AsrModel::Nemotron)).unwrap();
-        let cohere = SubtitleModels::Cohere {
-            nano: cohere(
-                AsrModel::CohereNano,
-                asr::COHERE_NANO.0,
-                asr::nano_threads(),
-            ),
-            last: cohere(AsrModel::Cohere, asr::COHERE.0, asr::cohere_threads()),
-        };
-        for models in [SubtitleModels::Nemotron(nemotron), cohere] {
+        for models in [SubtitleModels::Nemotron(nemotron), local_cohere()] {
             let mut subtitles = subtitles(models);
             let shown = |e: &SttEvent| matches!(e, SttEvent::Partial { .. });
             let mut events = Vec::new();
@@ -1366,6 +1392,45 @@ mod tests {
             });
             assert_eq!(lost.count(), 0, "perdus, voix à {level}");
         }
+    }
+
+    /// Un mot dit seul a sa ligne ; une phrase garde les bornes que lui donne le
+    /// détecteur ordinaire.
+    #[test]
+    #[ignore = "modèles Cohere et Silero, voix siwis"]
+    fn a_word_said_alone_has_its_subtitle() {
+        use AsrModel::{Cohere, CohereNano, Silero};
+        needs(&[Cohere, CohereNano, Silero]);
+        let quiet = vec![0.0; RATE];
+        for sentence in spoken() {
+            let segments = |mut vad: Vad| {
+                let mut found = Vec::new();
+                for block in [&quiet, &sentence, &quiet] {
+                    vad.accept(block, |_, events| found.extend_from_slice(events));
+                }
+                found.retain(|e| matches!(e, VadEvent::Segment(_)));
+                found
+            };
+            let short = subtitle_vad(&installed(Silero).join(asr::SILERO.0)).unwrap();
+            let usual = segments(vad(SUBTITLE_SILENCE, LIVE_MAX_SPEECH));
+            assert_eq!(usual.len(), 1);
+            assert_eq!(segments(short), usual);
+        }
+
+        let mut subtitles = subtitles(local_cohere());
+        let mut events = Vec::new();
+        let takes: [&str; 30] = ["Stop", "Non", "Oui"].repeat(10).try_into().unwrap();
+        for word in said(takes) {
+            events.extend(subtitles.push(&quiet));
+            events.extend(subtitles.push(&word));
+        }
+        events.extend(subtitles.push(&quiet));
+        events.extend(subtitles.finish(None));
+        let written = definitives(&events);
+        let words = ["stop", "non", "oui"];
+        let count = |w| written.iter().filter(|(_, text, ..)| text == w).count();
+        let counts = words.map(count);
+        assert!(counts.iter().sum::<usize>() >= 26, "{counts:?} {events:?}");
     }
 
     /// Une dictée d'un seul appui, pause comprise : tout son texte, dans
