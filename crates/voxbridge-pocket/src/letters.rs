@@ -726,6 +726,18 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         rule(r"\b[1-9]\d{0,2}(?:[ \u{a0}\u{202f}]\d{3})+\b", |c| {
             c[0].chars().filter(char::is_ascii_digit).collect()
         }),
+        // « né v. 1450 », « (v. 1450 – 1516) » ; « la mise à jour v. 1903 » est
+        // une version.
+        rule(
+            r"(\b(?:[nN]ée?s?|[mM]orte?s?|[dD]écédée?s?) |\()v\.~(1\d{3})\b(~[-–]~1\d{3}\b)?",
+            |c| {
+                let years = c.get(3).map_or("", |m| m.as_str());
+                if &c[1] == "(" && years.is_empty() {
+                    return c[0].into();
+                }
+                format!("{}vers {}{years}", &c[1], &c[2])
+            },
+        ),
         // « 230 V 50 Hz » : des volts, laissés à leur unité ; pas « 2024 V2 ».
         rule(r"(\d~)?\b([vV]\.?~)(\d+(?:\.\d+)*)\b", |c| {
             let before = c.get(1).map_or("", |m| m.as_str());
