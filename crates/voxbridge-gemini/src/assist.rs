@@ -263,26 +263,38 @@ fn text_body(system: &str, max_tokens: u32, prompt: &str, minimal_thinking: bool
     .to_string()
 }
 
+/// Réponse entière d'un service. La panne qu'elle dit à la place (acceptée en
+/// HTTP 200) est la sienne, comme dans un flux.
+fn whole_answer(body: &str) -> Result<Value, TextError> {
+    let value = serde_json::from_str(body).map_err(|e| TextError::Protocol(e.to_string()))?;
+    match said_error(&value) {
+        Some(error) => Err(stream_error(error, body)),
+        None => Ok(value),
+    }
+}
+
+/// L'erreur que dit `v` ; une réponse juste peut porter `"error": null`.
+fn said_error(v: &Value) -> Option<&Value> {
+    v.get("error").filter(|e| !e.is_null())
+}
+
 /// Fiches d'une réponse `generateContent`. Une fiche mal formée est écartée,
 /// les autres gardées.
 pub fn parse_cards(body: &str) -> Result<Vec<RawCard>, TextError> {
-    let value: Value =
-        serde_json::from_str(body).map_err(|e| TextError::Protocol(e.to_string()))?;
+    let value = whole_answer(body)?;
     cards_from_text(&said(&value, answer_text(&value).unwrap_or_default())?)
 }
 
 /// Fiches d'une réponse `chat/completions` (service compatible OpenAI).
 pub fn parse_chat_cards(body: &str) -> Result<Vec<RawCard>, TextError> {
-    let value: Value =
-        serde_json::from_str(body).map_err(|e| TextError::Protocol(e.to_string()))?;
+    let value = whole_answer(body)?;
     let text = chat_content(&value["choices"][0]["message"]["content"]);
     cards_from_text(&said(&value, text)?)
 }
 
 /// Fiches d'une réponse `messages` (service compatible Anthropic).
 pub fn parse_anthropic_cards(body: &str) -> Result<Vec<RawCard>, TextError> {
-    let value: Value =
-        serde_json::from_str(body).map_err(|e| TextError::Protocol(e.to_string()))?;
+    let value = whole_answer(body)?;
     if declined(&value) {
         return Err(TextError::Declined);
     }
@@ -341,7 +353,7 @@ fn cards_from_text(text: &str) -> Result<Vec<RawCard>, TextError> {
         .collect())
 }
 
-/// Erreur envoyée dans le flux, à la place de la réponse ou de sa suite
+/// Erreur envoyée à la place de la réponse, ou dans le flux de sa suite
 /// (`data`). Avec son numéro (Gemini, passerelles) : le refus HTTP qu'elle
 /// aurait été.
 fn stream_error(error: &Value, data: &str) -> TextError {
@@ -357,8 +369,8 @@ fn stream_error(error: &Value, data: &str) -> TextError {
 pub fn stream_text(data: &str) -> Result<String, TextError> {
     let value: Value =
         serde_json::from_str(data).map_err(|e| TextError::Protocol(wording::event(&e)))?;
-    if value.get("error").is_some() {
-        return Err(stream_error(&value["error"], data));
+    if let Some(error) = said_error(&value) {
+        return Err(stream_error(error, data));
     }
     said(&value, answer_text(&value).unwrap_or_default())
 }
@@ -368,7 +380,7 @@ pub fn stream_text(data: &str) -> Result<String, TextError> {
 pub fn chat_stream_text(data: &str) -> Result<String, TextError> {
     let value: Value =
         serde_json::from_str(data).map_err(|e| TextError::Protocol(wording::event(&e)))?;
-    if value.get("error").is_some() || value["object"] == "error" {
+    if said_error(&value).is_some() || value["object"] == "error" {
         return Err(stream_error(&value["error"], data));
     }
     said(
@@ -656,28 +668,30 @@ impl Client {
             cancel,
             |slot, minimal| match &slot.target.backend {
                 Backend::Gemini { .. } => {
-                    let mut body = self.post_gemini(
-                        slot,
-                        "generateContent",
-                        cards_body(prompt, minimal),
-                        cancel,
-                    )?;
-                    parse_cards(&body.read_to_string().map_err(|e| self.network(e))?)
+                    let body = cards_body(prompt, minimal);
+                    let body = self.post_gemini(slot, "generateContent", body, cancel)?;
+                    self.read_cards(body, parse_cards)
                 }
-                Backend::OpenAi { .. } => {
-                    let mut body = self
-                        .post_service(slot, chat_cards_body(slot.model(), prompt), cancel)
-                        .map_err(schema_refusal)?;
-                    parse_chat_cards(&body.read_to_string().map_err(|e| self.network(e))?)
-                }
-                Backend::Anthropic { .. } => {
-                    let mut body = self
-                        .post_service(slot, anthropic_cards_body(slot.model(), prompt), cancel)
-                        .map_err(schema_refusal)?;
-                    parse_anthropic_cards(&body.read_to_string().map_err(|e| self.network(e))?)
-                }
+                Backend::OpenAi { .. } => self
+                    .post_service(slot, chat_cards_body(slot.model(), prompt), cancel)
+                    .and_then(|body| self.read_cards(body, parse_chat_cards))
+                    .map_err(schema_refusal),
+                Backend::Anthropic { .. } => self
+                    .post_service(slot, anthropic_cards_body(slot.model(), prompt), cancel)
+                    .and_then(|body| self.read_cards(body, parse_anthropic_cards))
+                    .map_err(schema_refusal),
             },
         )
+    }
+
+    fn read_cards(
+        &self,
+        mut body: ureq::Body,
+        parse: fn(&str) -> Result<Vec<RawCard>, TextError>,
+    ) -> Result<Vec<RawCard>, TextError> {
+        let text = body.read_to_string().map_err(|e| self.network(e))?;
+        // Le message d'erreur relu sans les clés, qu'il peut recopier.
+        parse(&text).map_err(|e| parse(&self.redact(&text)).err().unwrap_or(e))
     }
 
     /// Réponse « à dire » pour `prompt`, passée à `on_text` morceau par
@@ -2135,6 +2149,39 @@ pub(crate) mod tests {
         let why = c.ask("p", &go, &mut |_| {}).unwrap_err();
         assert!(why.to_string().contains("Trop long"), "{why}");
         assert_eq!(fake.seen.lock().unwrap().len(), 5);
+    }
+
+    /// De même pour les fiches, dont la réponse vient d'un bloc.
+    #[test]
+    fn a_failure_said_instead_of_the_cards_goes_to_the_backup() {
+        let json = |body: Value| Reply::Http(200, "application/json", body.to_string());
+        let failure = json!({"error": {"code": 502, "message": "Panne pour cle-mistral"}});
+        let read = r#"{"fiches":[{"type":"terme","replique":2,"texte":"Lu."}]}"#;
+        let answer = |message: Value| json!({"error": null, "choices": [{"message": message}]});
+        let unsupported = json!({"error": {"code": 400, "message": "response_format: no"}});
+        let fake = fake(vec![
+            json(failure.clone()),
+            json(answer(json!({"content": read}))),
+            json(failure),
+            json(unsupported),
+        ]);
+        let go = AtomicBool::new(false);
+        let chain = vec![chat_target(&fake, "choisi"), chat_target(&fake, "secours")];
+        let (c, _) = mixed(&fake, chain, vec![]);
+        assert_eq!(c.cards("p", &go).unwrap()[0].text, "Lu.");
+        assert_eq!(fake.seen.lock().unwrap().len(), 2);
+        // Sans secours : la raison du service, sans la clé qu'elle recopie.
+        let (c, _) = mixed(&fake, vec![chat_target(&fake, "choisi")], vec![]);
+        let why = c.cards("p", &go).unwrap_err().to_string();
+        assert!(
+            why.contains("Panne pour") && !why.contains("cle-mistral"),
+            "{why}"
+        );
+        let refused = cause(c.cards("p", &go).map(|_| ()));
+        assert!(
+            matches!(refused, Err(TextError::Unsupported(_))),
+            "{refused:?}"
+        );
     }
 
     /// Le même service déclaré deux fois, chacun avec sa clé : le second sert
