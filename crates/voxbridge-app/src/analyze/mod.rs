@@ -25,6 +25,7 @@ use voxbridge_sherpa::stt as local;
 
 use crate::dictation::listeners::{Batch, Listener, Relays};
 use crate::dictation::local::{LocalEngine, surroundings};
+use crate::files::name_of;
 use crate::gpu;
 use crate::i18n::{colon, io_reason, tr};
 use crate::listen_setup::{installed, language};
@@ -126,13 +127,6 @@ fn read_error(e: &ReadError) -> String {
         ReadError::TooLong(hours) => tr!("analysis.more_than_hours_of_sound"),
         ReadError::Decode(why) => why.clone(),
     }
-}
-
-fn name_of(path: &Path) -> String {
-    path.file_name().map_or_else(
-        || path.display().to_string(),
-        |n| n.to_string_lossy().into_owned(),
-    )
 }
 
 /// Son donné d'un coup à la découpe en phrases : de quoi s'arrêter entre deux.

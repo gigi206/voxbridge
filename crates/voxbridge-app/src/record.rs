@@ -15,9 +15,10 @@ use voxbridge_audio_pw::{CaptureStats, RecordMic};
 use voxbridge_core::config::{RecordFormat, RecordingConfig};
 use voxbridge_core::stt::STT_RATE;
 use voxbridge_core::sync::LockExt as _;
+use voxbridge_core::transcript::Voice;
 use voxbridge_media::{Format, RECORD_RATE, Writer};
 
-use crate::files::{create_sound, documents, file_error};
+use crate::files::{create_sound, documents, file_error, name_of};
 use crate::flows::SharedPw;
 use crate::i18n::{self, tr, tr_all};
 use crate::subtitles::Source;
@@ -343,6 +344,16 @@ pub struct Recorded {
     pub started: String,
     pub label: String,
     pub mic: bool,
+}
+
+/// Qui parle dans un fichier : vous dans le micro d'un enregistrement, un
+/// interlocuteur dans tout autre.
+pub fn voice_of(path: &Path) -> Voice {
+    if recorded(&name_of(path)).is_some_and(|r| r.mic) {
+        Voice::Me
+    } else {
+        Voice::Them
+    }
 }
 
 /// `name` : le nom d'un fichier enregistré par une séance
@@ -684,6 +695,10 @@ mod tests {
 
     #[test]
     fn recordings_are_found_again_by_their_name() {
+        let voices = ["micro.opus", "Firefox.opus"]
+            .map(|end| voice_of(Path::new(&format!("/d/séance-2026-12-22-09h34-{end}"))));
+        assert_eq!(voices, [Voice::Me, Voice::Them]);
+        assert_eq!(voice_of(Path::new("micro.opus")), Voice::Them);
         let found = recorded("séance-2026-12-22-09h34-micro.opus").expect("micro");
         assert_eq!(found.started, "2026-12-22-09h34");
         assert!(found.mic);

@@ -62,6 +62,8 @@ use voxbridge_core::catalog::{self, Activity, EngineId, GeminiFamily, Pick, Slot
 use voxbridge_core::config::{HibikiWeights, Lang, LocalVoice};
 use voxbridge_core::usages::engine_name;
 
+use crate::terminal::say;
+
 /// Attente des modèles locaux à la sortie : chargement ou calcul en cours,
 /// plus long lu à froid depuis le disque.
 const ONNX_EXIT_WAIT: Duration = Duration::from_secs(20);
@@ -504,55 +506,68 @@ fn read_settings(args: &ReadArgs, live: &settings::Live) -> Result<reader::ReadS
     })
 }
 
-/// Modèles Gemini par usage : « ← choisi » (configuration), « conseillé »
-/// (défaut essayé). La liste lue sert aussi de cache à l'interface.
+/// Ce que les réglages font des modèles Gemini : « ← dictée », ou « ← dictée
+/// (relais) ».
+fn gemini_uses(live: &settings::Live) -> Vec<(String, String)> {
+    let mut uses = Vec::new();
+    for (activity, slot, usage) in [
+        (Activity::AppAudio, Slot::Interpret, "entrant"),
+        (Activity::MyVoice, Slot::Interpret, "sortant"),
+        (Activity::Conversation, Slot::Listen, "sous-titres"),
+        (
+            Activity::Conversation,
+            Slot::LiveTranslate,
+            "sous-titres traduits",
+        ),
+        (Activity::Dictation, Slot::Listen, "dictée"),
+        (Activity::Dictation, Slot::Correct, "correction"),
+        (Activity::Reading, Slot::Voice, "lecture"),
+        (Activity::Conversation, Slot::Cards, "assistant"),
+        (Activity::Conversation, Slot::Ask, "à dire"),
+        (Activity::Conversation, Slot::Recap, "résumé"),
+    ] {
+        let chain = live.chain(activity);
+        let Some(step) = chain.on(slot) else { continue };
+        let relays = step.relays().iter().map(|p| (p, " (relais)"));
+        for (pick, relay) in std::iter::once((&step.pick, "")).chain(relays) {
+            if let (EngineId::Gemini(_), Some(model)) = (&pick.engine, &pick.model) {
+                uses.push((model.clone(), format!("← {usage}{relay}")));
+            }
+        }
+    }
+    uses
+}
+
+/// Modèles Gemini par famille : ce qui s'en sert ([`gemini_uses`]),
+/// « conseillé » (défaut essayé). La liste lue sert aussi de cache à
+/// l'interface.
 fn list_models() -> Result<()> {
     use voxbridge_gemini::models::{self, Family, ModelCache};
 
     let key = secrets::require_gemini().map_err(anyhow::Error::msg)?;
     let cache = ModelCache::read(&key).map_err(anyhow::Error::msg)?;
-    let all = &cache.models;
-    let live = settings::for_command()?;
-    let cfg = &live.cfg.gemini;
-    // Lecture : les modèles de sa chaîne, dans l'ordre.
-    let speech: Vec<String> = live
-        .chain(Activity::Reading)
-        .step(Slot::Voice)
-        .map(|s| {
-            s.picks()
-                .filter(|p| p.engine == EngineId::Gemini(GeminiFamily::Speech))
-                .filter_map(|p| p.model.clone())
-                .collect()
-        })
-        .unwrap_or_default();
-    let translate = [
-        (&cfg.model, "← entrant"),
-        (&cfg.outgoing_model, "← sortant"),
-        (&cfg.subtitles_model, "← sous-titres"),
-    ];
-    let families = [
-        (Family::Translate, "Traduction en direct", vec![]),
-        (Family::Transcribe, "Transcription en direct", vec![]),
-        (Family::Speech, "Lecture à voix haute", speech),
-        (Family::Text, "Texte (correction)", vec![]),
-    ];
-    for (family, title, chosen) in families {
-        println!("{title} :");
-        for m in models::of_family(all, family) {
-            let mut marks = Vec::new();
-            if let Some(i) = chosen.iter().position(|c| *c == m.id) {
-                marks.push(if i == 0 { "← choisi" } else { "← relais" });
-            }
-            if family == Family::Translate {
-                marks.extend(translate.iter().filter(|(c, _)| **c == m.id).map(|t| t.1));
-            }
+    // Avant l'affichage, que `| head` peut couper.
+    models::save_cache(&cache)?;
+    let uses = gemini_uses(&settings::for_command()?);
+    for (family, title) in [
+        (Family::Translate, "Traduction en direct"),
+        (Family::Transcribe, "Transcription en direct"),
+        (Family::Speech, "Lecture à voix haute"),
+        (Family::Text, "Texte (correction, assistant)"),
+    ] {
+        say!("{title} :");
+        for m in models::of_family(&cache.models, family) {
+            let mut marks: Vec<&str> = uses
+                .iter()
+                .filter(|(model, _)| *model == m.id)
+                .map(|(_, mark)| mark.as_str())
+                .collect();
             if family.recommended().contains(&m.id.as_str()) {
                 marks.push("conseillé");
             }
-            println!("  {:<40} {} {}", m.id, m.display_name, marks.join(" · "));
+            say!("  {:<40} {} {}", m.id, m.display_name, marks.join(" · "));
         }
     }
-    models::save_cache(&cache)?;
     Ok(())
 }
 
@@ -590,6 +605,8 @@ fn download_weights(weights: HibikiWeights) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use voxbridge_core::config::{AppConfig, SubtitleEngine};
+
     use super::*;
 
     /// La construction de l'AppImage compare cette ligne à la version attendue.
@@ -598,6 +615,32 @@ mod tests {
         let shown = Cli::try_parse_from(["voxbridge", "--version"]).unwrap_err();
         assert_eq!(shown.to_string(), format!("voxbridge {VERSION}\n"));
         assert!(VERSION.starts_with(env!("CARGO_PKG_VERSION")), "{VERSION}");
+    }
+
+    /// Un modèle Gemini est marqué là où il sert, et là seulement.
+    #[test]
+    fn gemini_models_are_marked_where_they_serve() {
+        let mut cfg = AppConfig::default();
+        cfg.subtitles.engine = SubtitleEngine::Gemini;
+        cfg.gemini.transcribe_model = "écoute".into();
+        cfg.assistant.model = "texte".into();
+        cfg.assistant.backup_model = Some("secours".into());
+        let uses = |cfg: &AppConfig| {
+            let live = settings::Live {
+                chains: catalog::Chains::from_config(cfg),
+                cfg: cfg.clone(),
+            };
+            gemini_uses(&live)
+        };
+        let marked = |cfg: &AppConfig, model: &str| -> Vec<String> {
+            let of_model = uses(cfg).into_iter().filter(|(m, _)| m == model);
+            of_model.map(|(_, mark)| mark).collect()
+        };
+        assert!(marked(&cfg, "écoute").contains(&"← sous-titres".to_owned()));
+        assert_eq!(marked(&cfg, "texte"), ["← assistant"]);
+        assert_eq!(marked(&cfg, "secours"), ["← assistant (relais)"]);
+        cfg.assistant.service = Some("s1".into());
+        assert!(marked(&cfg, "texte").is_empty());
     }
 
     /// Une voix donnée à un moteur qui ne lit pas en premier est refusée,

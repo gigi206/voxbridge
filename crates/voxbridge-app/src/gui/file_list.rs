@@ -13,10 +13,11 @@ use voxbridge_core::transcript::Voice;
 
 use super::wake;
 use crate::analyze::several_takes;
+use crate::files::name_of;
 use crate::i18n::tr;
 use crate::icons;
 use crate::kit::{self, Button};
-use crate::record::recorded;
+use crate::record::voice_of;
 use crate::theme::{self, pal, regular};
 
 enum Picked {
@@ -67,8 +68,7 @@ impl FileList {
         if self.holds(&path) {
             return false;
         }
-        let mine = recorded(&name_of(&path)).is_some_and(|r| r.mic);
-        let voice = if mine { Voice::Me } else { Voice::Them };
+        let voice = voice_of(&path);
         self.files.push((path, voice));
         self.folder = None;
         true
@@ -265,13 +265,6 @@ impl FileList {
         }
         added
     }
-}
-
-pub(super) fn name_of(path: &Path) -> String {
-    path.file_name().map_or_else(
-        || path.display().to_string(),
-        |n| n.to_string_lossy().into_owned(),
-    )
 }
 
 /// Chemin d'une adresse `file://`.

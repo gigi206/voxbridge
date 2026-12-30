@@ -42,6 +42,18 @@ pub enum ComputeArg {
     Carte,
 }
 
+impl ComputeArg {
+    /// Sur la carte graphique ? Refusé si cette version ne sait pas s'en servir.
+    pub(crate) fn card(self) -> Result<bool> {
+        let card = self == Self::Carte;
+        anyhow::ensure!(
+            !card || GPU_BUILD,
+            "--calcul carte : cette version ne sait pas utiliser la carte graphique"
+        );
+        Ok(card)
+    }
+}
+
 #[derive(Debug, clap::Args)]
 pub struct SubtitlesArgs {
     /// Voie « Interlocuteur » : `application.name` (voir `voxbridge apps`).
@@ -145,8 +157,8 @@ fn settings_from(args: &SubtitlesArgs) -> Result<SubtitleSettings> {
             SpeakersArg::Precise => SpeakerEngine::Precise,
         };
     }
-    if let Some(arg) = args.calcul {
-        cfg.subtitles.speakers_gpu = arg == ComputeArg::Carte;
+    if let Some(at) = args.calcul {
+        cfg.subtitles.speakers_gpu = at.card()?;
     }
     if let Some(lang) = &args.app_lang {
         cfg.subtitles.app_language = Lang::new(lang.clone());
@@ -206,9 +218,6 @@ pub(crate) fn run_with(
     args: SubtitlesArgs,
     mut companion: Option<&mut dyn Companion>,
 ) -> Result<()> {
-    if args.calcul == Some(ComputeArg::Carte) && !GPU_BUILD {
-        anyhow::bail!("--calcul carte : cette version ne sait pas utiliser la carte graphique");
-    }
     let duration = args.duree.map(duration_of).transpose()?;
     for path in [&args.srt, &args.text, &args.tsv].into_iter().flatten() {
         exports::check(path)?;

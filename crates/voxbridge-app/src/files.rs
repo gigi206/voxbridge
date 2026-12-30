@@ -20,6 +20,14 @@ pub(crate) fn documents() -> Option<PathBuf> {
     )
 }
 
+/// Nom du fichier, sans son dossier.
+pub(crate) fn name_of(path: &Path) -> String {
+    path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
 /// « chemin : pourquoi ».
 pub(crate) fn file_error(path: &Path, e: &std::io::Error) -> String {
     format!("{}{}{}", path.display(), colon(), io_reason(e))

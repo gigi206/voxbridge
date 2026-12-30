@@ -23,6 +23,7 @@ use voxbridge_sherpa::stt::{self as local, CohereDictation, LocalSubtitles, Subt
 
 use crate::dictation::listeners::{Hosted, Listener};
 use crate::listen_setup::{gemini_languages, language};
+use crate::terminal::{say, tell};
 use crate::{secrets, settings};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -273,17 +274,18 @@ fn dictation(args: &TranscribeArgs) -> Result<()> {
         };
         let file = path.file_name().unwrap_or_default().to_string_lossy();
         let line = format!(
-            "{file} : final {:.2} s après le relâchement ({:.1} s de parole)\n   {text}\n",
+            "{file} : final {:.2} s après le relâchement ({:.1} s de parole)\n   {text}",
             lag.as_secs_f32(),
             samples.len() as f32 / STT_RATE as f32
         );
-        print!("{line}");
+        say!("{line}");
         report.push_str(&line);
+        report.push('\n');
         lags.push(lag.as_secs_f32());
     }
     lags.sort_by(f32::total_cmp);
     if let (Some(median), Some(max)) = (lags.get(lags.len() / 2), lags.last()) {
-        eprintln!("délai après le relâchement : médiane {median:.2} s, max {max:.2} s");
+        tell!("délai après le relâchement : médiane {median:.2} s, max {max:.2} s");
     }
     if let Some(out) = &args.out {
         std::fs::write(out, report)?;
@@ -375,7 +377,7 @@ fn subtitles(args: &TranscribeArgs) -> Result<()> {
                         .into_iter()
                         .rev()
                         .collect();
-                    println!(
+                    say!(
                         "[{now:6.2}]   partiel #{id} ({} car.) …{tail}",
                         text.chars().count()
                     );
@@ -393,7 +395,7 @@ fn subtitles(args: &TranscribeArgs) -> Result<()> {
                     (Some(s), Some(e)) => format!("{s:6.2} → {e:6.2}"),
                     _ => "  ?".to_owned(),
                 };
-                println!("[{now:6.2}] #{id} ({span}){tag} {text}");
+                say!("[{now:6.2}] #{id} ({span}){tag} {text}");
                 shown.insert(
                     id,
                     Shown {
@@ -406,8 +408,12 @@ fn subtitles(args: &TranscribeArgs) -> Result<()> {
                 );
             }
             SttEvent::Original { .. } | SttEvent::OriginalPartial { .. } => {}
-            SttEvent::Notice(n) => println!("[{now:6.2}] {n}"),
-            SttEvent::Failed(e) => println!("[{now:6.2}] ÉCHEC {e}"),
+            SttEvent::Notice(n) => {
+                say!("[{now:6.2}] {n}");
+            }
+            SttEvent::Failed(e) => {
+                say!("[{now:6.2}] ÉCHEC {e}");
+            }
         }
     };
     match &mut runner {
@@ -446,7 +452,7 @@ fn subtitles(args: &TranscribeArgs) -> Result<()> {
         .collect();
     lags.sort_by(f64::total_cmp);
     if let (Some(median), Some(max)) = (lags.get(lags.len() / 2), lags.last()) {
-        eprintln!(
+        tell!(
             "{} segments, {partials} partiels ; texte définitif après la fin de parole : \
              médiane {median:.2} s, max {max:.2} s",
             shown.len()

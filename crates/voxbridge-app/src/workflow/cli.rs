@@ -9,12 +9,12 @@ use std::time::Instant;
 use anyhow::{Context as _, Result};
 use clap::{Args, Subcommand};
 use voxbridge_core::sync::LockExt as _;
-use voxbridge_core::transcript::Voice;
 use voxbridge_core::workflow::{Output, Source};
 
 use super::{Input, Progress, Setup, plain, run as execute, store};
-use crate::analyze;
+use crate::analyze::{self, cli::Steps};
 use crate::flows::SharedPw;
+use crate::record::voice_of;
 use crate::terminal::{say, tell};
 
 #[derive(Debug, Args)]
@@ -31,7 +31,8 @@ enum Action {
     Run {
         /// Identifiant ou nom.
         workflow: String,
-        /// Fichiers audio ou vidéo (pour une prise au micro : joués à sa place).
+        /// Fichiers audio ou vidéo (pour une prise au micro : joués à sa place) ;
+        /// le micro d'un enregistrement de voxbridge est étiqueté « Moi ».
         #[arg(long)]
         file: Vec<PathBuf>,
         /// Texte de départ.
@@ -74,7 +75,11 @@ pub fn run(args: WorkflowArgs) -> Result<()> {
         Source::Text => Input::Text(text.context("--text est nécessaire")?),
         Source::Files => {
             anyhow::ensure!(!files.is_empty(), "--file est nécessaire");
-            Input::Files(files.into_iter().map(|f| (f, Voice::Them)).collect())
+            let voiced = |file: PathBuf| {
+                let voice = voice_of(&file);
+                (file, voice)
+            };
+            Input::Files(files.into_iter().map(voiced).collect())
         }
         Source::Microphone => {
             let (samples, missing) = take(&files, &stop)?;
@@ -97,16 +102,18 @@ pub fn run(args: WorkflowArgs) -> Result<()> {
     let started = Instant::now();
     let at = || started.elapsed().as_secs_f64();
     let last = Mutex::new(std::collections::BTreeMap::new());
+    let steps = Steps::default();
     let report = |progress: Progress| match progress {
         Progress::Notice(n) => tell!("{n}"),
         Progress::Step { step } => tell!("[{:6.1} s] étape {}", at(), step + 1),
         Progress::Text { step, phrases } => {
             last.locked().insert(step, plain(&phrases));
         }
-        Progress::Listening(analyze::Progress::Transcribing { done, total }) if done % 20 == 0 => {
-            tell!("[{:6.1} s] phrases {done}/{total}", at());
+        Progress::Listening(progress) => {
+            if let Some(step) = steps.line(&progress) {
+                tell!("[{:6.1} s] {step}", at());
+            }
         }
-        Progress::Listening(_) => {}
     };
     let outcome = execute(workflow, input, &setup, &stop, &report).map_err(anyhow::Error::msg)?;
     for (step, text) in last.into_inner().unwrap_or_else(PoisonError::into_inner) {

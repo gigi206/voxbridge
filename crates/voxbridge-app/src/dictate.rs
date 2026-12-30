@@ -20,6 +20,7 @@ use crate::dictation::service::bubble_order;
 use crate::dictation::{
     CorrectionResult, Dictation, DictationEvent, DictationSettings, TranslationResult,
 };
+use crate::terminal::say;
 use crate::{secrets, settings};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -164,7 +165,9 @@ pub fn run(args: DictateArgs) -> Result<()> {
                     PortalEvent::Pressed => d.press(),
                     PortalEvent::Released => d.release(),
                     PortalEvent::PressedAgain => d.press_again(None),
-                    other => println!("[{at:6.2}] portail : {other:?}"),
+                    other => {
+                        say!("[{at:6.2}] portail : {other:?}");
+                    }
                 }
             }
         });
@@ -178,6 +181,7 @@ pub fn run(args: DictateArgs) -> Result<()> {
         None
     };
     // Événements affichés par un thread à part ; l'entrée pilote les appuis.
+    // C'est lui qui tape le texte : `say!`, qu'un lecteur parti n'arrête pas.
     let printer = std::thread::spawn(move || {
         let mut levels = Vec::new();
         for event in rx {
@@ -187,23 +191,35 @@ pub fn run(args: DictateArgs) -> Result<()> {
             }
             match event {
                 DictationEvent::Level(l) => levels.push(l),
-                DictationEvent::Loading => println!("[{at:6.2}] chargement"),
-                DictationEvent::Ignored => println!("[{at:6.2}] appui ignoré"),
-                DictationEvent::Listening => println!("[{at:6.2}] écoute"),
+                DictationEvent::Loading => {
+                    say!("[{at:6.2}] chargement");
+                }
+                DictationEvent::Ignored => {
+                    say!("[{at:6.2}] appui ignoré");
+                }
+                DictationEvent::Listening => {
+                    say!("[{at:6.2}] écoute");
+                }
                 DictationEvent::Transcribing => {
                     let max = levels.iter().copied().fold(0.0f32, f32::max);
-                    println!(
+                    say!(
                         "[{at:6.2}] relâché : reconnaissance ({} niveaux, max {max:.2})",
                         levels.len()
                     );
                     levels.clear();
                 }
-                DictationEvent::Correcting => println!("[{at:6.2}] correction"),
-                DictationEvent::Translating => println!("[{at:6.2}] traduction"),
-                DictationEvent::Ready { engine, load } => println!(
-                    "[{at:6.2}] prêt : {engine} (chargé en {:.1} s)",
-                    load.as_secs_f32()
-                ),
+                DictationEvent::Correcting => {
+                    say!("[{at:6.2}] correction");
+                }
+                DictationEvent::Translating => {
+                    say!("[{at:6.2}] traduction");
+                }
+                DictationEvent::Ready { engine, load } => {
+                    say!(
+                        "[{at:6.2}] prêt : {engine} (chargé en {:.1} s)",
+                        load.as_secs_f32()
+                    );
+                }
                 DictationEvent::Done(o) => {
                     if let Some(p) = typist.as_ref().and_then(std::sync::Weak::upgrade)
                         && !o.text.is_empty()
@@ -226,7 +242,7 @@ pub fn run(args: DictateArgs) -> Result<()> {
                         }
                         TranslationResult::Skipped(why) => format!(", non traduit : {why}"),
                     };
-                    println!(
+                    say!(
                         "[{at:6.2}] texte ({}, {:.1} s de son, {:.2} s après le relâchement, \
                          micro {}{correction}{translation}) :\n   {}",
                         o.engine,
@@ -241,15 +257,17 @@ pub fn run(args: DictateArgs) -> Result<()> {
                         }
                     );
                     if let CorrectionResult::Applied { raw, .. } = &o.correction {
-                        println!("   avant correction : {raw}");
+                        say!("   avant correction : {raw}");
                     }
                     if let TranslationResult::Applied { original, .. } = &o.translation {
-                        println!("   avant traduction : {original}");
+                        say!("   avant traduction : {original}");
                     }
                 }
-                DictationEvent::Notice(n) => println!("[{at:6.2}] info : {n}"),
+                DictationEvent::Notice(n) => {
+                    say!("[{at:6.2}] info : {n}");
+                }
                 DictationEvent::Failed(e) | DictationEvent::Stopped(e) => {
-                    println!("[{at:6.2}] échec : {e}")
+                    say!("[{at:6.2}] échec : {e}");
                 }
             }
         }

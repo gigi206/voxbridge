@@ -5,9 +5,16 @@ use std::path::Path;
 
 use anyhow::{Result, ensure};
 
-/// Refuse un chemin dont le dossier n'existe pas, sans créer le fichier (un
-/// ancien reste intact).
+/// Refuse un dossier, et un chemin dont le dossier n'existe pas, sans créer le
+/// fichier (un ancien reste intact).
 pub fn check(path: &Path) -> Result<()> {
+    // « sorties/ » : son nom serait vide, donc le fichier caché.
+    let bare = path.as_os_str().as_encoded_bytes().ends_with(b"/");
+    ensure!(
+        !bare && !path.is_dir(),
+        "{} : un nom de fichier est attendu, pas un dossier",
+        path.display()
+    );
     let folder = path.parent().filter(|p| !p.as_os_str().is_empty());
     ensure!(
         folder.is_none_or(Path::is_dir),
@@ -42,6 +49,10 @@ mod tests {
         assert!(check(&bad).unwrap_err().to_string().contains("absent"));
         check(&good).unwrap();
         check(Path::new("seul.txt")).unwrap();
+        for folder in [dir.as_path(), Path::new("sorties/")] {
+            let refused = check(folder).unwrap_err().to_string();
+            assert!(refused.contains("pas un dossier"), "{refused}");
+        }
         assert!(!good.exists());
         let failed = write([(&bad, "un".to_owned()), (&good, "deux".to_owned())]);
         assert!(failed.unwrap_err().to_string().contains("a.srt"));

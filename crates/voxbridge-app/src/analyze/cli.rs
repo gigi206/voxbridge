@@ -1,5 +1,6 @@
 //! `voxbridge analyze` : la même analyse que la page, depuis le terminal.
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
@@ -14,6 +15,8 @@ use crate::dictation::listeners::Listener;
 use crate::exports;
 use crate::monitor;
 use crate::seance::{SharedTranscript, lock_transcript};
+use crate::settings;
+use crate::subtitles::cli::ComputeArg;
 use crate::terminal::{say, tell};
 use voxbridge_sherpa::diarize::GPU_BUILD;
 
@@ -44,6 +47,10 @@ pub struct AnalyzeArgs {
     /// Distinguer les interlocuteurs.
     #[arg(long, value_enum)]
     speakers: Option<SpeakersArg>,
+    /// Calcul de la distinction précise (défaut : configuration) ; `carte` :
+    /// carte graphique, version CUDA seulement.
+    #[arg(long, value_enum, requires = "speakers")]
+    calcul: Option<ComputeArg>,
     /// Traduire vers cette langue (Hy-MT3).
     #[arg(long)]
     translate: Option<String>,
@@ -63,6 +70,7 @@ pub fn run(args: AnalyzeArgs) -> Result<()> {
     if let Some(out) = &args.out {
         exports::check(out)?;
     }
+    let speakers = args.speakers.map(|engine| speakers_of(engine, args.calcul));
     let job = Job {
         sounds: files
             .into_iter()
@@ -74,13 +82,7 @@ pub fn run(args: AnalyzeArgs) -> Result<()> {
             EngineArg::Nemotron => LocalAsr::Nemotron,
         }),
         language: Lang::new(&args.lang),
-        speakers: args.speakers.map(|engine| Speakers {
-            engine: match engine {
-                SpeakersArg::Precise => SpeakerEngine::Precise,
-                SpeakersArg::Light => SpeakerEngine::Light,
-            },
-            gpu: GPU_BUILD,
-        }),
+        speakers: speakers.transpose()?,
         translate: args.translate.as_deref().map(Lang::new),
     };
     job.ready().map_err(anyhow::Error::msg)?;
@@ -89,13 +91,58 @@ pub fn run(args: AnalyzeArgs) -> Result<()> {
     analyze_and_write(&job, args.out.as_deref(), &stop)
 }
 
+/// Qui distingue les voix, et où : ce que dit la commande, sinon le réglage.
+fn speakers_of(engine: SpeakersArg, calcul: Option<ComputeArg>) -> Result<Speakers> {
+    let card = match calcul {
+        Some(at) => at.card()?,
+        None => settings::for_command()?.cfg.subtitles.speakers_gpu,
+    };
+    Ok(Speakers {
+        engine: match engine {
+            SpeakersArg::Precise => SpeakerEngine::Precise,
+            SpeakersArg::Light => SpeakerEngine::Light,
+        },
+        gpu: card && GPU_BUILD,
+    })
+}
+
+/// Où en est une analyse, au terminal : chaque étape, et le compte des
+/// phrases quand il a avancé d'une dizaine (elles arrivent par lots).
+#[derive(Default)]
+pub(crate) struct Steps {
+    said: Cell<Option<usize>>,
+}
+
+impl Steps {
+    pub(crate) fn line(&self, progress: &Progress) -> Option<String> {
+        Some(match progress {
+            Progress::Reading { name, part: None } => format!("lecture de {name}"),
+            Progress::Reading { .. } | Progress::Notice(_) => return None,
+            Progress::Speakers => "distinction des voix".to_owned(),
+            Progress::Loading => "chargement".to_owned(),
+            &Progress::Transcribing { done, total } => {
+                let far = |said| done < said || done >= said + 10;
+                if !self.said.get().is_none_or(far) {
+                    return None;
+                }
+                self.said.set(Some(done));
+                format!("phrases {done}/{total}")
+            }
+            Progress::Translating => "traduction".to_owned(),
+        })
+    }
+}
+
 fn analyze_and_write(job: &Job, out: Option<&Path>, stop: &AtomicBool) -> Result<()> {
     let transcript = SharedTranscript::default();
     let t0 = Instant::now();
-    let report = |progress: Progress| match progress {
-        Progress::Notice(n) => tell!("{n}"),
-        Progress::Transcribing { done, total } if done % 10 != 0 && done + 1 != total => {}
-        other => tell!("[{:6.1} s] {other:?}", t0.elapsed().as_secs_f64()),
+    let steps = Steps::default();
+    let report = |progress: Progress| {
+        if let Progress::Notice(n) = &progress {
+            tell!("{n}");
+        } else if let Some(step) = steps.line(&progress) {
+            tell!("[{:6.1} s] {step}", t0.elapsed().as_secs_f64());
+        }
     };
     let done = analyze(job, &transcript, stop, &report);
     let stopped = stop.load(Ordering::Relaxed);
@@ -107,10 +154,11 @@ fn analyze_and_write(job: &Job, out: Option<&Path>, stop: &AtomicBool) -> Result
         let view = TranslatedView::Both;
         let text = transcript.to_text(view);
         if let Some(out) = out {
-            written = exports::write([
-                (with_added_extension(out, "srt"), transcript.to_srt(view)),
-                (with_added_extension(out, "txt"), text.clone()),
-            ]);
+            let [srt, txt] = ["srt", "txt"].map(|ext| with_added_extension(out, ext));
+            written = exports::write([(&srt, transcript.to_srt(view)), (&txt, text.clone())]);
+            if written.is_ok() {
+                tell!("écrit : {}, {}", srt.display(), txt.display());
+            }
         }
         if !text.is_empty() {
             say!("{}", text.trim_end());
@@ -156,6 +204,32 @@ mod tests {
         }
         assert!(done.unwrap_err().to_string().contains("arrêt demandé"));
         assert!(kept == "déjà là" && !written);
+    }
+
+    /// Une ligne par étape, en français ; les phrases par lots, quel que soit
+    /// leur nombre.
+    #[test]
+    fn progress_is_said_in_words_and_not_for_each_phrase() {
+        let steps = Steps::default();
+        let read = |part| Progress::Reading {
+            name: "a.wav".into(),
+            part,
+        };
+        assert_eq!(steps.line(&read(None)).unwrap(), "lecture de a.wav");
+        assert_eq!(steps.line(&read(Some(0.4))), None);
+        let said: Vec<String> = [0, 6, 12, 18, 24, 4]
+            .into_iter()
+            .filter_map(|done| steps.line(&Progress::Transcribing { done, total: 30 }))
+            .collect();
+        assert_eq!(
+            said,
+            [
+                "phrases 0/30",
+                "phrases 12/30",
+                "phrases 24/30",
+                "phrases 4/30"
+            ]
+        );
     }
 
     #[test]
