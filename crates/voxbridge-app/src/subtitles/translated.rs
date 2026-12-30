@@ -511,6 +511,7 @@ impl Translation {
             chunk.commit_all();
         }
         let mut out = Vec::new();
+        let mut refused = None;
         let events: Vec<EngineEvent> = self.events.try_iter().collect();
         for event in events {
             if matches!(event, EngineEvent::Transcript { .. }) {
@@ -550,10 +551,7 @@ impl Translation {
                     message,
                     fatal: true,
                     ..
-                } => {
-                    out.extend(self.pairing.finish());
-                    out.push(SttEvent::Failed(message));
-                }
+                } => refused = Some(message),
                 EngineEvent::Error { message, .. } => {
                     out.push(SttEvent::Notice(gemini_says(&message)));
                 }
@@ -567,11 +565,13 @@ impl Translation {
         }
         out.extend(self.pairing.tick(now));
         let mute = self.unanswered.mute();
-        if mute && !self.mute {
-            // Rien ne finira la phrase commencée : rendue avant le relais.
+        if refused.is_some() || mute && !self.mute {
+            // Rien ne finira la phrase commencée : rendue avant le relais, et
+            // en dernier, `tick` la reprendrait.
             out.extend(self.pairing.finish());
         }
         self.mute = mute;
+        out.extend(refused.map(SttEvent::Failed));
         out
     }
 
@@ -835,6 +835,41 @@ mod tests {
 
     fn texts(events: &[SttEvent]) -> Vec<String> {
         closed(events).into_iter().map(|(text, ..)| text).collect()
+    }
+
+    /// Refus définitif juste après une phrase entendue, pas encore traduite :
+    /// elle reste écrite, avec celle d'avant.
+    #[test]
+    fn what_was_heard_before_a_final_refusal_stays_written() {
+        let heard = |text: &str| EngineEvent::Transcript {
+            side: Side::Incoming,
+            kind: TranscriptKind::Source,
+            text: text.into(),
+            lang: None,
+        };
+        let (mut t, tx) = silent_engine();
+        let mut out = Vec::new();
+        tx.send(heard("Bonjour à tous.")).unwrap();
+        out.extend(t.poll(0.5));
+        tx.send(said("Hello everyone.")).unwrap();
+        for tenth in 10..45 {
+            out.extend(t.poll(f64::from(tenth) / 10.0));
+        }
+        tx.send(heard(" On commence par le budget.")).unwrap();
+        out.extend(t.poll(4.5));
+        let refused = EngineEvent::Error {
+            side: Side::Incoming,
+            message: "clé refusée".into(),
+            fatal: true,
+        };
+        tx.send(refused).unwrap();
+        out.extend(t.poll(5.5));
+        let original = out.iter().rev().find_map(|e| match e {
+            SttEvent::Original { text, .. } => Some(text.as_str()),
+            _ => None,
+        });
+        assert_eq!(original, Some("Bonjour à tous. On commence par le budget."));
+        assert!(matches!(out.last(), Some(SttEvent::Failed(why)) if why == "clé refusée"));
     }
 
     #[test]
