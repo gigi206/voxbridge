@@ -26,14 +26,19 @@ const LEVEL3_MASK: u16 = 0x80;
 const SHIFT_L: u32 = 0xffe1;
 const CAPS_LOCK: u32 = 0xffe5;
 const ISO_LEVEL3_SHIFT: u32 = 0xfe03;
-/// Maj gauche (evdev), préférée pour Maj, et à défaut de toute touche nommée.
+/// Maj gauche (evdev), à défaut de toute touche nommée.
 const KEY_LEFTSHIFT: u32 = 42;
-/// Verr. Maj (evdev), préférée de même.
-const KEY_CAPSLOCK: u32 = 58;
-/// AltGr (evdev), préférée pour le niveau 3 : XKB déclare aussi une touche
-/// virtuelle `<LVL3>` (evdev 84) qu'aucun clavier ne porte ; la frappe
-/// validée au spike S-h §7 passait par 100.
-const KEY_RIGHTALT: u32 = 100;
+/// Touches (evdev) qui peuvent servir de modificateur, la préférée d'abord :
+/// une appli X11 peut aussi changer celles-là, et Maj tenue sur Entrée
+/// validerait le texte, AltGr tenu sur Super lancerait un raccourci.
+/// Maj gauche, Maj droite.
+const SHIFT_KEYS: &[u32] = &[KEY_LEFTSHIFT, 54];
+/// AltGr, par où passait la frappe validée au spike S-h §7, puis la touche
+/// virtuelle `<LVL3>`, qu'aucun clavier ne porte et que XKB déclare toujours :
+/// elle sert quand AltGr est réglé sur une autre touche (Alt gauche, Windows…).
+const LEVEL3_KEYS: &[u32] = &[100, 84];
+/// Verr. Maj, puis là où les options de GNOME l'échangent : Échap, Ctrl gauche.
+const CAPS_KEYS: &[u32] = &[58, 1, 29];
 
 /// Touche où taper un signe : pas une touche de commande (Échap, Retour
 /// arrière, Tab, Entrée, modificateurs, F1 à F12, flèches, multimédia), ni un
@@ -54,9 +59,13 @@ fn types_signs(code: u32) -> bool {
     }
 }
 
-/// Garde la touche `code` d'un modificateur : la première, ou l'habituelle.
-fn prefer(kept: &mut Option<u32>, code: u32, usual: u32) {
-    if kept.is_none() || code == usual {
+/// Garde la touche `code` d'un modificateur, si elle est de `accepted` et y
+/// vient avant celle déjà gardée.
+fn prefer(kept: &mut Option<u32>, code: u32, accepted: &[u32]) {
+    let rank = |code: u32| accepted.iter().position(|&k| k == code);
+    if let Some(new) = rank(code)
+        && kept.and_then(rank).is_none_or(|old| new < old)
+    {
         *kept = Some(code);
     }
 }
@@ -197,9 +206,9 @@ impl Keymap {
                 };
                 if mods == 0 {
                     match keysym {
-                        SHIFT_L => prefer(&mut shift, key.code, KEY_LEFTSHIFT),
-                        ISO_LEVEL3_SHIFT => prefer(&mut level3, key.code, KEY_RIGHTALT),
-                        CAPS_LOCK => prefer(&mut caps_lock, key.code, KEY_CAPSLOCK),
+                        SHIFT_L => prefer(&mut shift, key.code, SHIFT_KEYS),
+                        ISO_LEVEL3_SHIFT => prefer(&mut level3, key.code, LEVEL3_KEYS),
+                        CAPS_LOCK => prefer(&mut caps_lock, key.code, CAPS_KEYS),
                         _ => {}
                     }
                 }
@@ -713,6 +722,42 @@ mod tests {
             let map = Keymap::from_keys(&[key(code, 0xf7)], false);
             assert_eq!(map.events("÷").0, [(code, true), (code, false)]);
         }
+    }
+
+    /// Un modificateur ôté de sa touche et posé sur une touche qui agit n'y est
+    /// pas tenu : Entrée validerait le texte.
+    #[test]
+    fn a_modifier_is_never_held_on_a_command_key() {
+        let moved = |keysym, to: &[u32]| {
+            let mut keys = azerty();
+            for key in &mut keys {
+                key.levels.retain(|(k, _)| *k != keysym);
+            }
+            keys.extend(to.iter().map(|&code| KeyLevels {
+                code,
+                levels: vec![(keysym, Some(0))],
+            }));
+            Keymap::from_keys(&keys, true)
+        };
+        let usual = Keymap::from_keys(&azerty(), true);
+        for code in [14, 15, 28, 56, 96, 97, 103, 111, 125, 126] {
+            assert_eq!(
+                moved(SHIFT_L, &[code]).events("A").0,
+                usual.events("A").0,
+                "{code}"
+            );
+            let (events, missing) = moved(ISO_LEVEL3_SHIFT, &[code]).events("€");
+            assert_eq!(missing, ['€'], "{code}");
+            assert!(events.iter().all(|e| e.0 == 58), "{code}");
+            // Verr. Maj reste allumée.
+            let caps = moved(CAPS_LOCK, &[code]).events("a").0;
+            assert!(caps.iter().all(|e| e.0 == 16), "{code}");
+        }
+        // AltGr réglé sur Alt gauche : la touche virtuelle de XKB sert.
+        let alt = moved(ISO_LEVEL3_SHIFT, &[56, 84]).events("€").0;
+        assert!(alt.contains(&(84, true)) && alt.iter().all(|e| e.0 != 56));
+        // Échangée avec Échap par les options de GNOME.
+        assert_eq!(moved(CAPS_LOCK, &[1]).events("a").0[0], (1, true));
     }
 
     /// Une autre écriture n'est pas tapée en morceaux ; une lettre absente dans
