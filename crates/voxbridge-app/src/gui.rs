@@ -792,6 +792,7 @@ impl VoxApp {
         let tail = self.gemini_tail();
         if tail != self.seen_key_tail {
             self.models.invalidate();
+            self.reading.voices_with_another_key();
         }
         self.seen_key_tail = tail;
         self.key_env = secrets::env_key_present();
@@ -856,6 +857,15 @@ impl VoxApp {
 
     /// Contenu de la page choisie.
     fn page_content(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let read_here = match self.page {
+            Page::Reading => vec![self.cfg.reader.language.clone()],
+            Page::Workflows => {
+                let shown = self.workflows.selected();
+                shown.map(|w| w.languages()).unwrap_or_default()
+            }
+            _ => Vec::new(),
+        };
+        self.reading.voices_for(self.page, read_here);
         match self.page {
             Page::Settings => self.settings_page(ui),
             Page::Voice => self.voice_page(ui, ctx),

@@ -5,6 +5,8 @@
 //! ordinateur) avec ses relais, ou une voix téléchargée (Pocket, siwis). Les
 //! voix se choisissent et s'écoutent dans la liste de leur étape.
 
+use std::time::Instant;
+
 use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke, Ui};
 use voxbridge_core::catalog::{
     self, Activity, Availability, EngineId, GeminiFamily, Pick, Place, Slot, Step,
@@ -887,7 +889,11 @@ fn status_text(status: Status, preview: bool) -> String {
         Status::Connecting => tr!("common.connecting").to_owned(),
         Status::Reading { index, total } if total > 1 => tr!("reading_page.reading_part_of"),
         Status::Reading { .. } => tr!("reading_page.reading_2").to_owned(),
-        Status::Waiting(seconds) => tr!("reading_page.per_minute_quota_reached_resuming_in"),
+        Status::Waiting(until) => {
+            let left = until.saturating_duration_since(Instant::now());
+            let seconds = left.as_secs_f32().ceil().max(1.0);
+            tr!("reading_page.per_minute_quota_reached_resuming_in")
+        }
     };
     if preview {
         tr!("reading_page.trying_the_voice_2")
@@ -1171,6 +1177,16 @@ mod tests {
             "la voix locale reste la dernière"
         );
         assert_eq!(step.pick, hosted);
+    }
+
+    /// Le temps restant, et non celui du départ de l'attente.
+    #[test]
+    fn a_quota_wait_counts_down() {
+        for (left, said) in [(39.5, "40 s"), (9.5, "10 s"), (0.0, "1 s")] {
+            let until = Instant::now() + std::time::Duration::from_secs_f32(left);
+            let text = status_text(Status::Waiting(until), false);
+            assert!(text.ends_with(said), "{text}");
+        }
     }
 
     #[test]

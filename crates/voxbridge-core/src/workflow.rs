@@ -256,6 +256,11 @@ impl Workflow {
             .unwrap_or_else(|| self.language.clone())
     }
 
+    /// La langue de ce qui arrive à chaque étape.
+    pub fn languages(&self) -> Vec<Lang> {
+        (0..self.steps.len()).map(|i| self.language_at(i)).collect()
+    }
+
     /// Langues de l'étape `index` : celle qu'elle reçoit, celle qu'elle rend.
     pub fn langs_at(&self, index: usize) -> Langs {
         Langs {

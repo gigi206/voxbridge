@@ -2,6 +2,7 @@
 //! (la page : [`super::reading_page`]).
 
 use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 use voxbridge_core::catalog::{Activity, EngineId, Pick, Place, Slot};
@@ -12,6 +13,7 @@ use voxbridge_gemini::tts::{self, MAX_CHUNK_CHARS, Voice};
 
 use super::VoxApp;
 use super::job::Job;
+use super::shell::Page;
 use crate::i18n::tr;
 use crate::reader::{self, ReadSettings, ReaderEvent, ReaderHandle};
 
@@ -86,8 +88,8 @@ pub(super) enum Status {
         index: usize,
         total: usize,
     },
-    /// Quota par minute atteint : reprise dans ce nombre de secondes.
-    Waiting(u64),
+    /// Quota par minute atteint : l'heure de la reprise.
+    Waiting(Instant),
 }
 
 pub(super) struct ReadingUi {
@@ -102,6 +104,8 @@ pub(super) struct ReadingUi {
     pub(super) notice: Option<String>,
     pub(super) error: Option<String>,
     pub(super) voices: VoiceList,
+    /// La page montrée et les langues à y lire ([`Self::voices_for`]).
+    shown: Option<(Page, Vec<Lang>)>,
     /// Lectures du quota Gemini que demande le texte.
     pub(super) reads: ReadCount,
 }
@@ -118,6 +122,7 @@ impl Default for ReadingUi {
             notice: None,
             error: None,
             voices: VoiceList::Idle,
+            shown: None,
             reads: ReadCount::default(),
         }
     }
@@ -147,6 +152,27 @@ impl ReadCount {
 }
 
 impl ReadingUi {
+    /// Les langues à lire sur la page montrée. Si elles changent, une liste de
+    /// voix en échec est redemandée : elle choisit la voix de chaque langue.
+    /// Pas sans raison : un refus se répéterait à chaque image.
+    pub(super) fn voices_for(&mut self, page: Page, langs: Vec<Lang>) {
+        let shown = Some((page, langs));
+        if self.shown != shown {
+            self.shown = shown;
+            if matches!(self.voices, VoiceList::Failed(_)) {
+                self.voices = VoiceList::Idle;
+            }
+        }
+    }
+
+    /// La clé Gemini a changé : la liste est redemandée, sauf déjà lue (elle
+    /// est la même pour toutes les clés).
+    pub(super) fn voices_with_another_key(&mut self) {
+        if !matches!(self.voices, VoiceList::Ready(_)) {
+            self.voices = VoiceList::Idle;
+        }
+    }
+
     pub(super) fn running(&self) -> bool {
         self.handle.is_some()
     }
@@ -234,7 +260,10 @@ impl VoxApp {
                 ReaderEvent::Chunk { index, total } => {
                     r.status = Some(Status::Reading { index, total });
                 }
-                ReaderEvent::Waiting { seconds } => r.status = Some(Status::Waiting(seconds)),
+                ReaderEvent::Waiting { seconds } => {
+                    let until = Instant::now() + Duration::from_secs(seconds);
+                    r.status = Some(Status::Waiting(until));
+                }
                 ReaderEvent::Notice(message) => r.notice = Some(message),
                 // Prévu d'avance : la page le dit sous la chaîne.
                 ReaderEvent::NoKey { .. } => {}
@@ -338,6 +367,36 @@ pub(super) fn reading_pocket_voice(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Une liste en échec repart quand la page, la langue ou la clé change,
+    /// et pas à chaque image ; une liste lue reste.
+    #[test]
+    fn a_failed_voice_list_is_asked_again_when_something_changed() {
+        let langs = |code: &str| vec![Lang::new(code)];
+        let failed = || VoiceList::Failed("réseau".into());
+        let asks = |r: &ReadingUi| matches!(r.voices, VoiceList::Idle);
+        let mut r = ReadingUi::default();
+        r.voices_for(Page::Reading, langs("fr"));
+        r.voices = failed();
+        r.voices_for(Page::Reading, langs("fr"));
+        assert!(!asks(&r), "rien n'a changé");
+        for (page, lang) in [
+            (Page::Reading, "en"),
+            (Page::Dictation, "en"),
+            (Page::Reading, "en"),
+        ] {
+            r.voices = failed();
+            r.voices_for(page, langs(lang));
+            assert!(asks(&r), "{lang}");
+        }
+        r.voices = failed();
+        r.voices_with_another_key();
+        assert!(asks(&r));
+        r.voices = VoiceList::Ready(Vec::new());
+        r.voices_with_another_key();
+        r.voices_for(Page::Reading, langs("fr"));
+        assert!(!asks(&r));
+    }
 
     #[test]
     fn the_read_count_follows_the_text_and_the_words() {
