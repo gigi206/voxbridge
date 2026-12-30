@@ -143,7 +143,10 @@ reussis=0 sautes=0 echecs=0
 for choix in "${CHOISIS[@]}"; do
     read -r paquet essai <<<"$choix"
     sortie=$TRAVAIL/essai.txt
-    "${A_PART[@]}" VOXBRIDGE_PW_PID="$SERVEUR" timeout 300 "${PROGRAMMES[$paquet]}" \
+    # Des réglages vides à chaque fois : l'essai d'avant a pu écrire les siens.
+    seul=$(mktemp -d "$TRAVAIL/essai.XXXXXX")
+    "${A_PART[@]}" XDG_CONFIG_HOME="$seul/config" XDG_STATE_HOME="$seul/etat" \
+        VOXBRIDGE_PW_PID="$SERVEUR" timeout 300 "${PROGRAMMES[$paquet]}" \
         --ignored --exact "$essai" >"$sortie" 2>&1 </dev/null || true
     # Figé par un essai, si cet essai a échoué ; mort, son verdict d'abord.
     mort=
