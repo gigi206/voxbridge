@@ -672,7 +672,7 @@ impl VoxApp {
                 };
                 let badge = match (at, &served) {
                     (None, _) => kit::Badge::new(icons::WARNING, tr!("shell.not_ready"), p.faint),
-                    (Some(_), Some(d)) => kit::Badge::new(icons::CLOUD, d.clone(), p.warn),
+                    (Some(_), Some(d)) => kit::Badge::new(icons::CLOUD, d.clone(), p.cloud),
                     (Some(_), None) => {
                         kit::Badge::new(icons::DESKTOP, tr!("common.this_computer"), p.local)
                     }
@@ -696,7 +696,7 @@ impl VoxApp {
                 // Comme les autres lignes : où tourne ce qui sert ; un secours
                 // en ligne est dit dessous.
                 let badge = if *reach == usages::Reach::Sent {
-                    kit::Badge::new(icons::CLOUD, tr!("common.online"), p.warn)
+                    kit::Badge::new(icons::CLOUD, tr!("common.online"), p.cloud)
                 } else {
                     kit::Badge::new(icons::DESKTOP, tr!("common.this_computer"), p.local)
                 };

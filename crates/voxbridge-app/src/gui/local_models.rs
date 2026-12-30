@@ -741,7 +741,7 @@ impl LocalModels {
     /// `model` a changé sur le disque : ce qui en était su, et de ce qui
     /// partage son dossier (la langue, ses voix et, en français, la voix de
     /// lecture) ou ses fichiers (l'autre variante d'Hibiki), est à revoir ; un
-    /// refus de supprimer un voisin ne tient plus.
+    /// refus de supprimer un voisin, ou sa suppression, ne tiennent plus.
     fn changed(&mut self, model: LocalModel) {
         self.changes += 1;
         self.status.remove(&model);
@@ -753,6 +753,7 @@ impl LocalModels {
             let elsewhere = |m: &LocalModel| m.pocket_language() != Some(language);
             self.status.retain(|m, _| elsewhere(m));
             self.errors.retain(|m, _| *m == model || elsewhere(m));
+            self.notices.retain(|m, _| *m == model || elsewhere(m));
         }
     }
 
@@ -1359,6 +1360,24 @@ mod tests {
         ] {
             assert_eq!((model.version(), model.revision()), (Some(version), None));
         }
+    }
+
+    /// Une voix Pocket téléchargée ramène sa langue : « supprimés » ne se dit
+    /// plus de cette langue, et se dit encore des autres.
+    #[test]
+    fn a_language_that_is_back_is_no_longer_said_removed() {
+        let mut models = LocalModels::default();
+        let [german, italian] = [Language::German, Language::Italian];
+        for language in [german, italian] {
+            let gone = LocalModel::PocketLanguage(language);
+            models.notices.insert(gone, "supprimés".into());
+        }
+        models.changed(LocalModel::PocketVoice(german, "a"));
+        let left: Vec<_> = models.notices.keys().copied().collect();
+        assert_eq!(left, [LocalModel::PocketLanguage(italian)]);
+        // Celui que la suppression vient d'écrire reste.
+        models.changed(LocalModel::PocketLanguage(italian));
+        assert_eq!(models.notices.len(), 1);
     }
 
     /// Un téléchargement dont il reste `left` octets à écrire.
