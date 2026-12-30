@@ -384,16 +384,17 @@ fn pump(
     pending: &mut Option<PendingAudio>,
 ) -> Result<()> {
     let deadline = Instant::now() + READY_TIMEOUT;
-    // Cause de l'arrêt annoncée par le moteur, reprise dans l'échec du flux.
+    // Cause de l'arrêt annoncée par le moteur, reprise dans l'échec du flux ;
+    // avant qu'il soit prêt, ce qui l'en empêche encore.
     let mut fatal = None;
+    let mut trouble = None;
     let stopped = |fatal: Option<String>| {
         fatal.unwrap_or_else(|| crate::i18n::tr!("flows.the_engine_stopped").into())
     };
     while !stop.load(Ordering::Relaxed) {
         tick();
         if pending.is_some() && Instant::now() > deadline {
-            let after = crate::i18n::seconds(READY_TIMEOUT.as_secs_f64(), 0);
-            bail!("{}", crate::i18n::tr!("flows.engine_not_ready_after"));
+            bail!(not_ready(trouble.as_deref()));
         }
         if pw_lost.load(Ordering::Relaxed) {
             bail!(AudioError::Lost);
@@ -407,10 +408,15 @@ fn pump(
             EngineEvent::Status { status, .. } => Some(status.clone()),
             EngineEvent::Error {
                 message,
-                fatal: true,
+                fatal: definitive,
                 ..
             } => {
-                fatal = Some(message.clone());
+                let kept = if *definitive {
+                    &mut fatal
+                } else {
+                    &mut trouble
+                };
+                *kept = Some(message.clone());
                 None
             }
             _ => None,
@@ -427,6 +433,16 @@ fn pump(
         }
     }
     Ok(())
+}
+
+/// Le moteur n'a pas été prêt à temps, et pourquoi s'il l'a dit.
+fn not_ready(why: Option<&str>) -> String {
+    let after = crate::i18n::seconds(READY_TIMEOUT.as_secs_f64(), 0);
+    let late = crate::i18n::tr!("flows.engine_not_ready_after");
+    match why {
+        Some(why) => format!("{late}{}{why}", crate::i18n::colon()),
+        None => late,
+    }
 }
 
 fn connect_audio(side: Side, pw: &SharedPw, audio: PendingAudio) -> Result<FlowStats> {
@@ -630,6 +646,15 @@ pub fn single_flow(cfg: &AppConfig, side: Side) -> AppConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Une connexion jamais ouverte : la cause affichée jusque-là reste dite.
+    #[test]
+    fn a_late_engine_says_what_kept_it() {
+        let late = not_ready(None);
+        let why = "adresse introuvable";
+        let said = not_ready(Some(why));
+        assert!(!late.is_empty() && said.starts_with(&late) && said.ends_with(why));
+    }
 
     /// Un fil qui panique le dit, puis dit sa fin.
     #[test]
