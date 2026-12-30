@@ -20,7 +20,7 @@ use super::chain::{
 use super::languages;
 use super::local_models::{self, LocalModel, voices_for};
 use super::reading::{
-    ReadingUi, Status, VoiceList, preview_text, voice_name, voice_traits, voices_in,
+    ReadingUi, Status, VoiceList, preview_text, voice_for, voice_name, voice_traits, voices_in,
 };
 use super::words;
 use crate::i18n::tr;
@@ -176,12 +176,9 @@ impl VoxApp {
             return;
         };
         let lang = &self.cfg.reader.language;
-        let current = self.gemini_voice();
-        let known = voices_in(voices, lang);
-        if let Some(first) = known.first().map(|v| v.id.clone())
-            && !known.iter().any(|v| v.id == current)
-        {
-            self.edit_reading(|s| s.set_voice(&gemini_speech(), first));
+        let voice = voice_for(voices, lang, &self.gemini_voice()).map(str::to_owned);
+        if let Some(voice) = voice {
+            self.edit_reading(|s| s.set_voice(&gemini_speech(), voice));
         }
     }
 

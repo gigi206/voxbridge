@@ -24,6 +24,7 @@ use voxbridge_pocket::Language;
 use super::chain::{Need, RowView, World, engine_detail, opened_now, selectable};
 use super::file_list::FileList;
 use super::local_models::{self, LocalModel, pocket_voice_of};
+use super::reading::{VoiceList, voice_for};
 use super::reading_page::pocket_voice_list;
 use super::{SAVE_DELAY, SAVE_RETRY, VoxApp, analysis, languages, wake};
 use crate::analyze;
@@ -1351,8 +1352,30 @@ impl VoxApp {
         )
     }
 
+    /// La voix Gemini d'une étape « Dire », ou de ses secours, parle la langue
+    /// du texte, comme sur la page Lecture ; la liste des voix n'est pas
+    /// demandée pour cela.
+    fn settle_workflow_voice(&self, w: &mut Workflow, i: usize) {
+        let VoiceList::Ready(voices) = &self.reading.voices else {
+            return;
+        };
+        let lang = w.language_at(i);
+        let step = &w.steps[i];
+        let mut picks = std::iter::once(&step.pick).chain(&step.backups);
+        let Some(pick) = picks.find(|p| matches!(p.engine, EngineId::Gemini(_))) else {
+            return;
+        };
+        let mut voiced = step.voiced();
+        let current = voiced.voice_or_default(pick, &self.cfg.services);
+        if let Some(voice) = voice_for(voices, &lang, &current.unwrap_or_default()) {
+            voiced.set_voice(pick, voice.to_owned());
+            w.steps[i].voices = voiced.voices;
+        }
+    }
+
     /// La voix d'une étape « Dire » (celle du moteur choisi).
     fn workflow_voice(&mut self, ui: &mut Ui, w: &mut Workflow, i: usize) {
+        self.settle_workflow_voice(w, i);
         let pick = w.steps[i].pick.clone();
         if !matches!(
             pick.engine,

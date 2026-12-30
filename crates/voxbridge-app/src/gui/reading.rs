@@ -52,6 +52,14 @@ pub(super) fn voices_in<'a>(voices: &'a [Voice], lang: &Lang) -> Vec<&'a Voice> 
     }
 }
 
+/// La voix à prendre à la place de `current`, qui ne parle pas `lang` : la
+/// première qui la parle. Aucune : garder `current`.
+pub(super) fn voice_for<'a>(voices: &'a [Voice], lang: &Lang, current: &str) -> Option<&'a str> {
+    let known = voices_in(voices, lang);
+    let first = known.first()?;
+    (!known.iter().any(|v| v.id == current)).then_some(first.id.as_str())
+}
+
 /// Voix Gemini de la langue `lang` (région comprise si elle est donnée).
 fn speaks(v: &Voice, lang: &Lang) -> bool {
     if lang.as_str().contains(['-', '_']) {
@@ -389,5 +397,12 @@ mod tests {
         assert_eq!(ids("pt-PT"), ["pt-PT"]);
         assert_eq!(ids("auto").len(), 4, "langue pas encore connue");
         assert!(ids("ja").is_empty());
+        // Une voix qui ne parle pas la langue laisse la place à la première
+        // qui la parle ; sans aucune, elle reste.
+        let instead = |lang: &str, current| voice_for(&voices, &Lang::new(lang), current);
+        assert_eq!(instead("pt-PT", "es-ES"), Some("pt-PT"));
+        assert_eq!(instead("es", "es-419"), None);
+        assert_eq!(instead("ja", "es-ES"), None);
+        assert_eq!(instead("auto", "pt-BR"), None);
     }
 }
