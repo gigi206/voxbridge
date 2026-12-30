@@ -1208,7 +1208,7 @@ mod tests {
             words: Vec::new(),
             ..segment
         };
-        let whole = split_text(&unknown, &[a..b, b..c.clone()]);
+        let whole = split_text(&unknown, &[a..b, b..c]);
         assert_eq!(whole[0].1, text);
         assert_eq!(whole[1..], [(b..c, String::new())]);
     }
