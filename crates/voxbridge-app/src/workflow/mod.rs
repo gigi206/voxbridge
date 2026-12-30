@@ -535,8 +535,13 @@ fn subtitles(phrases: &[Phrase]) -> Option<String> {
             .into_iter()
             .map(move |(start, end, line)| (start, end, format!("{who}{line}")))
     });
+    // Une phrase coupée en plusieurs a pu commencer avant celle d'une autre voix
+    // et finir après.
+    let mut cues: Vec<(f64, f64, String)> = cues.collect();
+    cues.sort_by(|a, b| a.0.total_cmp(&b.0));
     Some(
-        cues.enumerate()
+        cues.into_iter()
+            .enumerate()
             .map(|(n, (start, end, line))| {
                 let (n, start, end) = (n + 1, srt_time(start), srt_time(end));
                 format!("{n}\n{start} --> {end}\n{line}\n\n")
@@ -851,6 +856,19 @@ mod tests {
             end: Some(12.0),
             ..phrase(Some(0.0), Some("Moi"), "Je suis là. Il est tard. On y va. ")
         };
+        // Une autre voix dite pendant ce temps : à son heure.
+        let mixed = [long.clone(), phrase(Some(5.0), Some("Eux"), "Oui.")];
+        let mixed = subtitles(&mixed).unwrap();
+        let shown: Vec<&str> = mixed.lines().skip(2).step_by(4).collect();
+        assert_eq!(
+            shown,
+            [
+                "Moi : Je suis là.",
+                "Moi : Il est tard.",
+                "Eux : Oui.",
+                "Moi : On y va."
+            ]
+        );
         assert_eq!(
             subtitles(&[long]).unwrap(),
             "1\n00:00:00,000 --> 00:00:04,000\nMoi : Je suis là.\n\n\
