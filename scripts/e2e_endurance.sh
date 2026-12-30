@@ -8,6 +8,7 @@
 # Usage : mise exec -- scripts/e2e_endurance.sh gemini|hibiki [minutes] [extrait.wav]
 # VB_BIN : programme essayé (défaut ./target/release/voxbridge).
 set -euo pipefail
+source "$(dirname "$0")/e2e_commun.sh"
 
 ENGINE=${1:?moteur : gemini ou hibiki}
 MINUTES=${2:-60}
@@ -19,7 +20,6 @@ REC=$OUT_DIR/${ENGINE}_$STAMP.wav
 SYS=$OUT_DIR/${ENGINE}_$STAMP.sys.txt
 mkdir -p "$OUT_DIR"
 
-defaults() { echo "$(pactl get-default-sink) | $(pactl get-default-source)"; }
 BEFORE=$(defaults)
 VB_PID=""
 REC_PID=""
@@ -30,14 +30,13 @@ stop_player() {
     PLAY_PID=""
 }
 cleanup() {
+    local code=$?
     stop_player
     [[ -n $REC_PID ]] && kill -INT "$REC_PID" 2>/dev/null || true
     [[ -n $VB_PID ]] && kill -INT "$VB_PID" 2>/dev/null && wait "$VB_PID" 2>/dev/null || true
     pkill -f '^pw-loopback -n voxtest-mic' 2>/dev/null || true
     sleep 0.5
-    local after
-    after=$(defaults)
-    [[ $after == "$BEFORE" ]] && echo "défauts inchangés : $after" || echo "ATTENTION : défauts modifiés : avant [$BEFORE] après [$after]"
+    finish "$code" "$BEFORE"
 }
 trap cleanup EXIT
 

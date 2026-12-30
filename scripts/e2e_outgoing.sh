@@ -9,6 +9,7 @@
 # supplémentaires de `voxbridge outgoing`)
 # VB_BIN : programme essayé (défaut ./target/release/voxbridge).
 set -euo pipefail
+source "$(dirname "$0")/e2e_commun.sh"
 
 ENGINE=${1:?moteur : hibiki ou gemini}
 INPUT=${2:-samples/fr2.wav}
@@ -17,22 +18,16 @@ LOG=$OUT_DIR/voxbridge_$ENGINE.log
 REC=$OUT_DIR/translated_$ENGINE.wav
 mkdir -p "$OUT_DIR"
 
-defaults() { echo "$(pactl get-default-sink) | $(pactl get-default-source)"; }
 BEFORE=$(defaults)
 VB_PID=""
 REC_PID=""
 cleanup() {
+    local code=$?
     [[ -n $REC_PID ]] && kill -INT "$REC_PID" 2>/dev/null || true
     [[ -n $VB_PID ]] && kill -INT "$VB_PID" 2>/dev/null && wait "$VB_PID" 2>/dev/null || true
     pkill -f '^pw-loopback -n voxtest-mic' 2>/dev/null || true
     sleep 0.5
-    local after
-    after=$(defaults)
-    if [[ $after != "$BEFORE" ]]; then
-        echo "ATTENTION : défauts modifiés : avant [$BEFORE] après [$after]"
-    else
-        echo "défauts inchangés : $after"
-    fi
+    finish "$code" "$BEFORE"
 }
 trap cleanup EXIT
 

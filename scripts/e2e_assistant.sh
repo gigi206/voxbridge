@@ -19,6 +19,7 @@
 # configuration copiée dans le dossier temporaire (services déclarés, pour
 # --assistant-service ; les clés restent dans le trousseau).
 set -euo pipefail
+source "$(dirname "$0")/e2e_commun.sh"
 
 OUT=${1:?dossier de sortie}
 shift
@@ -29,22 +30,20 @@ mkdir -p "$OUT"
 LOG=$OUT/voxbridge.log
 APP=voxtest-autre
 
-defaults() { echo "$(pactl get-default-sink) | $(pactl get-default-source)"; }
 BEFORE=$(defaults)
 TMP=$(mktemp -d)
 MODULES=()
 PIDS=()
 VB_PID=""
 cleanup() {
+    local code=$?
     [[ -n $VB_PID ]] && kill -INT "$VB_PID" 2>/dev/null && wait "$VB_PID" 2>/dev/null || true
     for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null || true; done
     pkill -f '^pw-loopback -n voxtest-mic' 2>/dev/null || true
     for m in "${MODULES[@]}"; do pactl unload-module "$m" 2>/dev/null || true; done
     rm -rf "$TMP"
     sleep 0.5
-    local after
-    after=$(defaults)
-    [[ $after == "$BEFORE" ]] && echo "défauts inchangés : $after" || echo "ATTENTION : défauts modifiés : avant [$BEFORE] après [$after]"
+    finish "$code" "$BEFORE"
 }
 trap cleanup EXIT
 if [[ -n ${VB_CONFIG:-} ]]; then

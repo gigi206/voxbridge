@@ -16,6 +16,7 @@
 # VB_HOME : dossier personnel donné à voxbridge seul (modèles locaux) ;
 # VB_BIN : programme essayé (défaut ./target/release/voxbridge).
 set -euo pipefail
+source "$(dirname "$0")/e2e_commun.sh"
 
 OUT=${1:?dossier de sortie}
 shift
@@ -25,35 +26,21 @@ mkdir -p "$OUT"
 LOG=$OUT/voxbridge.log
 APP=voxtest-autre
 
-defaults() { echo "$(pactl get-default-sink) | $(pactl get-default-source)"; }
 # Sortie de l'application (nom du sink où elle joue).
-app_sink() {
-    pw-dump 2>/dev/null | python3 -I -c '
-import json, sys
-objs = json.load(sys.stdin)
-names = {o["id"]: o.get("info", {}).get("props", {}).get("node.name") for o in objs}
-links = [o for o in objs if o.get("type") == "PipeWire:Interface:Link"]
-for o in objs:
-    props = o.get("info", {}).get("props", {})
-    if props.get("application.name") == sys.argv[1] and props.get("media.class") == "Stream/Output/Audio":
-        outs = sorted({names.get(l["info"]["input-node-id"]) for l in links if l["info"]["output-node-id"] == o["id"]})
-        print(", ".join(n or "?" for n in outs))' "$APP"
-}
 BEFORE=$(defaults)
 TMP=$(mktemp -d)
 MODULES=()
 PIDS=()
 VB_PID=""
 cleanup() {
+    local code=$?
     [[ -n $VB_PID ]] && kill -INT "$VB_PID" 2>/dev/null && wait "$VB_PID" 2>/dev/null || true
     for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null || true; done
     pkill -f '^pw-loopback -n voxtest-mic' 2>/dev/null || true
     for m in "${MODULES[@]}"; do pactl unload-module "$m" 2>/dev/null || true; done
     rm -rf "$TMP"
     sleep 0.5
-    local after
-    after=$(defaults)
-    [[ $after == "$BEFORE" ]] && echo "défauts inchangés : $after" || echo "ATTENTION : défauts modifiés : avant [$BEFORE] après [$after]"
+    finish "$code" "$BEFORE"
 }
 trap cleanup EXIT
 

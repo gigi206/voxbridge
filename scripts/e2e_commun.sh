@@ -1,0 +1,33 @@
+# shellcheck shell=bash
+# Ce que partagent les essais de bout en bout (à lire avec « source »).
+
+# Sortie et entrée audio par défaut : un essai ne les change jamais.
+defaults() { echo "$(pactl get-default-sink) | $(pactl get-default-source)"; }
+
+# Sortie où joue l'appli d'essai (application.name=voxtest-en).
+app_sink() {
+    pactl -f json list sink-inputs 2>/dev/null | python3 -I -c '
+import json, subprocess, sys
+sinks = {s["index"]: s["name"] for s in json.loads(subprocess.check_output(["pactl", "-f", "json", "list", "sinks"], stderr=subprocess.DEVNULL))}
+for i in json.load(sys.stdin):
+    if i["properties"].get("application.name") == "voxtest-en":
+        print(sinks.get(i["sink"], i["sink"]))'
+}
+
+# Nombre de redirections en place (métadonnées target.*), toutes applis
+# comprises : à comparer à celui du départ.
+targets() { pw-metadata -n default 2>/dev/null | grep -cE "target\.(object|node)" || true; }
+
+# finish <code> <défauts du départ> : fin du ménage. Des défauts modifiés font
+# échouer un essai qui avait réussi.
+finish() {
+    local code=$1 before=$2 after
+    after=$(defaults)
+    if [[ $after == "$before" ]]; then
+        echo "défauts inchangés : $after"
+    else
+        echo "ÉCHEC : défauts modifiés : avant [$before] après [$after]"
+        ((code)) || code=1
+    fi
+    exit "$code"
+}

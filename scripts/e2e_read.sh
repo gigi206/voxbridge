@@ -7,6 +7,7 @@
 # Usage : mise exec -- scripts/e2e_read.sh ["texte"] [options de voxbridge read]
 # VB_BIN : programme essayé (défaut ./target/release/voxbridge).
 set -euo pipefail
+source "$(dirname "$0")/e2e_commun.sh"
 
 TEXT=${1:-"Bonjour ! Voici un essai de lecture à voix haute. Le train de 8 h 45 arrivera à Lyon avec vingt minutes de retard. Bon voyage, et à bientôt !"}
 shift || true
@@ -15,20 +16,14 @@ LOG=$OUT_DIR/voxbridge_read.log
 REC=$OUT_DIR/read.wav
 mkdir -p "$OUT_DIR"
 
-defaults() { echo "$(pactl get-default-sink) | $(pactl get-default-source)"; }
 BEFORE=$(defaults)
 MODULE=""
 REC_PID=""
 cleanup() {
+    local code=$?
     [[ -n $REC_PID ]] && kill -INT "$REC_PID" 2>/dev/null || true
     [[ -n $MODULE ]] && pactl unload-module "$MODULE" 2>/dev/null || true
-    local after
-    after=$(defaults)
-    if [[ $after != "$BEFORE" ]]; then
-        echo "ATTENTION : défauts modifiés : avant [$BEFORE] après [$after]"
-    else
-        echo "défauts inchangés : $after"
-    fi
+    finish "$code" "$BEFORE"
 }
 trap cleanup EXIT
 

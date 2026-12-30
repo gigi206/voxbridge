@@ -7,6 +7,7 @@
 # Usage : mise exec -- scripts/e2e_incoming_return.sh ducked|unchanged|muted [extrait.wav]
 # VB_BIN : programme essayé (défaut ./target/release/voxbridge).
 set -euo pipefail
+source "$(dirname "$0")/e2e_commun.sh"
 
 MODE=${1:?mode : ducked, unchanged ou muted}
 INPUT=${2:-samples/en.wav}
@@ -15,16 +16,6 @@ LOG=$OUT_DIR/return_$MODE.log
 REC=$OUT_DIR/return_$MODE.wav
 mkdir -p "$OUT_DIR"
 
-defaults() { echo "$(pactl get-default-sink) | $(pactl get-default-source)"; }
-app_sink() {
-    pactl -f json list sink-inputs 2>/dev/null | python3 -c '
-import json, subprocess, sys
-sinks = {s["index"]: s["name"] for s in json.loads(subprocess.check_output(["pactl", "-f", "json", "list", "sinks"], stderr=subprocess.DEVNULL))}
-for i in json.load(sys.stdin):
-    if i["properties"].get("application.name") == "voxtest-en":
-        print(sinks.get(i["sink"], i["sink"]))'
-}
-targets() { pw-metadata -n default 2>/dev/null | grep -cE "target\.(object|node)" || true; }
 # Objets du graphe appartenant à voxbridge : nœuds et liens.
 own_objects() {
     pw-dump 2>/dev/null | python3 -I -c '
@@ -41,6 +32,8 @@ play_app() {
         --property=application.name=voxtest-en "$INPUT"
 }
 BEFORE=$(defaults)
+TARGETS=$(targets)
+CODE=0
 # L'état (redirections à réparer) à part : la fenêtre ouverte garde le sien.
 TMP=$(mktemp -d)
 export XDG_STATE_HOME=$TMP/state
@@ -49,6 +42,7 @@ VB_PID=""
 REC_PID=""
 APP=""
 cleanup() {
+    local code=$?
     # L'appli d'abord : sans son null sink, elle partirait sur la sortie par défaut.
     [[ -n $APP ]] && kill "$APP" 2>/dev/null || true
     [[ -n $REC_PID ]] && kill -INT "$REC_PID" 2>/dev/null || true
@@ -56,17 +50,18 @@ cleanup() {
     for m in "${MODULES[@]}"; do pactl unload-module "$m" 2>/dev/null || true; done
     rm -rf "$TMP"
     sleep 0.5
-    echo "après : métadonnées target.* $(targets)"
-    local after
-    after=$(defaults)
-    [[ $after == "$BEFORE" ]] && echo "défauts inchangés : $after" || echo "ATTENTION : défauts modifiés : avant [$BEFORE] après [$after]"
+    local left
+    left=$(targets)
+    echo "après : métadonnées target.* $left"
+    [[ $left == "$TARGETS" ]] || { echo "ÉCHEC : $TARGETS au départ"; code=1; }
+    finish "$code" "$BEFORE"
 }
 trap cleanup EXIT
 
 MODULES+=("$(pactl load-module module-null-sink sink_name=voxtest_app_out sink_properties=device.description=voxtest_app_out)")
 MODULES+=("$(pactl load-module module-null-sink sink_name=voxtest_listen sink_properties=device.description=voxtest_listen)")
 sleep 0.5
-echo "avant : métadonnées target.* $(targets)"
+echo "avant : métadonnées target.* $TARGETS"
 
 "${VB_BIN:-./target/release/voxbridge}" incoming --app voxtest-en --mode "$MODE" --output voxtest_listen --duration 120 >"$LOG" 2>&1 &
 VB_PID=$!
@@ -91,7 +86,9 @@ for round in 1 2; do
     # La fin de la traduction se joue encore quelques secondes.
     sleep 10
     echo "passage $round, appli partie : voxbridge : $(own_objects) | target.* $(targets)"
-    echo "passage $round : $(tail -n +"$START_LINE" "$LOG" | grep -c '\] \[traduit' || true) fragments traduits"
+    FRAGMENTS=$(tail -n +"$START_LINE" "$LOG" | grep -c '\] \[traduit' || true)
+    echo "passage $round : $FRAGMENTS fragments traduits"
+    [[ $FRAGMENTS != 0 ]] || { echo "ÉCHEC : appli pas reprise"; CODE=1; }
     { tail -n +"$START_LINE" "$LOG" | grep "flux appli" || true; } | tail -1 | sed 's/.*| flux/flux/' | cut -c1-110
 done
 kill -INT "$REC_PID"
@@ -99,3 +96,4 @@ wait "$REC_PID" 2>/dev/null || true
 REC_PID=""
 grep -E "info :|incident|ERREUR" "$LOG" || true
 echo "enregistrement : $REC | journal : $LOG"
+exit "$CODE"

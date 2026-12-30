@@ -11,6 +11,7 @@
 # VB_OUT : dossier des résultats (défaut samples/out/e2e_in).
 # VB_TAIL : secondes enregistrées après la fin de l'extrait (défaut 8).
 set -euo pipefail
+source "$(dirname "$0")/e2e_commun.sh"
 
 MODE=${1:?mode : ducked, unchanged ou muted}
 INPUT=${2:-samples/en.wav}
@@ -21,16 +22,8 @@ REC=$OUT_DIR/listen_$MODE.wav
 TOP=$OUT_DIR/pwtop_$MODE.txt
 mkdir -p "$OUT_DIR"
 
-defaults() { echo "$(pactl get-default-sink) | $(pactl get-default-source)"; }
-app_sink() {
-    pactl -f json list sink-inputs 2>/dev/null | python3 -c '
-import json, subprocess, sys
-sinks = {s["index"]: s["name"] for s in json.loads(subprocess.check_output(["pactl", "-f", "json", "list", "sinks"], stderr=subprocess.DEVNULL))}
-for i in json.load(sys.stdin):
-    if i["properties"].get("application.name") == "voxtest-en":
-        print(sinks.get(i["sink"], i["sink"]))'
-}
 BEFORE=$(defaults)
+TARGETS=$(targets)
 # L'état (redirections à réparer) à part : la fenêtre ouverte garde le sien.
 TMP=$(mktemp -d)
 export XDG_STATE_HOME=$TMP/state
@@ -39,6 +32,7 @@ VB_PID=""
 REC_PID=""
 APP_PID=""
 cleanup() {
+    local code=$?
     [[ -n $REC_PID ]] && kill -INT "$REC_PID" 2>/dev/null || true
     [[ -n $VB_PID ]] && kill -INT "$VB_PID" 2>/dev/null && wait "$VB_PID" 2>/dev/null || true
     sleep 0.5
@@ -47,12 +41,11 @@ cleanup() {
     for m in "${MODULES[@]}"; do pactl unload-module "$m" 2>/dev/null || true; done
     rm -rf "$TMP"
     sleep 0.5
-    local stale
-    stale=$(pw-metadata -n default 2>/dev/null | grep -cE "target\.(object|node)" || true)
-    echo "métadonnées target.* restantes : $stale"
-    local after
-    after=$(defaults)
-    [[ $after == "$BEFORE" ]] && echo "défauts inchangés : $after" || echo "ATTENTION : défauts modifiés : avant [$BEFORE] après [$after]"
+    local left
+    left=$(targets)
+    echo "métadonnées target.* restantes : $left"
+    [[ $left == "$TARGETS" ]] || { echo "ÉCHEC : $TARGETS au départ"; code=1; }
+    finish "$code" "$BEFORE"
 }
 trap cleanup EXIT
 

@@ -12,25 +12,24 @@
 # dans $VB_HOME/.cache/voxbridge/models/sherpa).
 # VB_BIN : programme essayé (défaut ./target/release/voxbridge).
 set -euo pipefail
+source "$(dirname "$0")/e2e_commun.sh"
 
 OUT=${1:?fichier de résultats}
 shift
 CLIPS=${CLIPS:-"belle1 belle2 belle3 belle4 canadiens1 canadiens2 canadiens3 canadiens4"}
 LOG=${OUT%.txt}.log
 
-defaults() { echo "$(pactl get-default-sink) | $(pactl get-default-source)"; }
 BEFORE=$(defaults)
 TMP=$(mktemp -d)
 VB_PID=""
 cleanup() {
+    local code=$?
     exec 3>&- 2>/dev/null || true
     [[ -n $VB_PID ]] && kill -INT "$VB_PID" 2>/dev/null && wait "$VB_PID" 2>/dev/null || true
     pkill -f '^pw-loopback -n voxtest-mic' 2>/dev/null || true
     rm -rf "$TMP"
     sleep 0.5
-    local after
-    after=$(defaults)
-    [[ $after == "$BEFORE" ]] && echo "défauts inchangés : $after" || echo "ATTENTION : défauts modifiés : avant [$BEFORE] après [$after]"
+    finish "$code" "$BEFORE"
 }
 trap cleanup EXIT
 

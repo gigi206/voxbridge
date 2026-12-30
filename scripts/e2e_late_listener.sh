@@ -8,6 +8,7 @@
 # Usage : mise exec -- scripts/e2e_late_listener.sh gemini|hibiki [extrait.wav]
 # VB_BIN : programme essayé (défaut ./target/release/voxbridge).
 set -euo pipefail
+source "$(dirname "$0")/e2e_commun.sh"
 
 ENGINE=${1:?moteur : gemini ou hibiki}
 INPUT=${2:-samples/fr2_pause.wav}
@@ -16,18 +17,16 @@ LOG=$OUT_DIR/late_listener_$ENGINE.log
 REC=$OUT_DIR/late_listener_$ENGINE.wav
 mkdir -p "$OUT_DIR"
 
-defaults() { echo "$(pactl get-default-sink) | $(pactl get-default-source)"; }
 BEFORE=$(defaults)
 VB_PID=""
 REC_PID=""
 cleanup() {
+    local code=$?
     [[ -n $REC_PID ]] && kill -INT "$REC_PID" 2>/dev/null || true
     [[ -n $VB_PID ]] && kill -INT "$VB_PID" 2>/dev/null && wait "$VB_PID" 2>/dev/null || true
     pkill -f '^pw-loopback -n voxtest-mic' 2>/dev/null || true
     sleep 0.5
-    local after
-    after=$(defaults)
-    [[ $after == "$BEFORE" ]] && echo "défauts inchangés : $after" || echo "ATTENTION : défauts modifiés : avant [$BEFORE] après [$after]"
+    finish "$code" "$BEFORE"
 }
 trap cleanup EXIT
 
@@ -60,6 +59,7 @@ kill -INT "$VB_PID" && wait "$VB_PID" 2>/dev/null || true
 VB_PID=""
 
 grep -E "info :|latence de fin" "$LOG" || true
+echo "journal : $LOG | enregistrement : $REC"
 python3 -I - "$REC" <<'EOF'
 import array, math, sys, wave
 w = wave.open(sys.argv[1])
@@ -72,5 +72,6 @@ for i in range(0, len(a) - blk, blk):
     voiced += rms > 10 ** (-45 / 20)
 print(f"enregistrement {len(a) / sr:.1f} s après la fin de l'extrait : "
       f"voix (> -45 dBFS) {voiced / 10:.1f} s")
+if voiced > 20:
+    sys.exit("ÉCHEC : parole périmée (2 s au plus, le contenu du ring)")
 EOF
-echo "journal : $LOG | enregistrement : $REC"

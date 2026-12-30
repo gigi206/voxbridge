@@ -7,6 +7,7 @@
 # Usage : scripts/e2e_mic_hotplug.sh [hibiki|gemini] [extrait.wav]
 # VB_BIN : programme essayé (défaut ./target/release/voxbridge).
 set -euo pipefail
+source "$(dirname "$0")/e2e_commun.sh"
 
 ENGINE=${1:-hibiki}
 INPUT=${2:-samples/fr2.wav}
@@ -15,7 +16,6 @@ LOG=$OUT_DIR/hotplug_$ENGINE.log
 REC=$OUT_DIR/hotplug_$ENGINE.wav
 mkdir -p "$OUT_DIR"
 
-defaults() { echo "$(pactl get-default-sink) | $(pactl get-default-source)"; }
 BEFORE=$(defaults)
 VB_PID=""
 REC_PID=""
@@ -35,18 +35,13 @@ play() {
         -P '{ node.name = voxtest_play node.dont-reconnect = true node.dont-move = true }' "$1"
 }
 cleanup() {
+    local code=$?
     [[ -n $REC_PID ]] && kill -INT "$REC_PID" 2>/dev/null || true
     [[ -n $PLAY_PID ]] && kill "$PLAY_PID" 2>/dev/null || true
     [[ -n $VB_PID ]] && kill -INT "$VB_PID" 2>/dev/null && wait "$VB_PID" 2>/dev/null || true
     unplug
     sleep 0.5
-    local after
-    after=$(defaults)
-    if [[ $after != "$BEFORE" ]]; then
-        echo "ATTENTION : défauts modifiés : avant [$BEFORE] après [$after]"
-    else
-        echo "défauts inchangés : $after"
-    fi
+    finish "$code" "$BEFORE"
 }
 trap cleanup EXIT
 
