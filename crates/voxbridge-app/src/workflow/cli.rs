@@ -77,14 +77,7 @@ pub fn run(args: WorkflowArgs) -> Result<()> {
         Source::Text => Input::Text(text.context("--text est nécessaire")?),
         Source::Files => {
             anyhow::ensure!(!files.is_empty(), "--file est nécessaire");
-            // Le micro seul a pu entendre toute la salle : ses voix restent à
-            // distinguer.
-            let alone = files.len() == 1;
-            let voiced = |file: PathBuf| {
-                let voice = if alone { Voice::Them } else { voice_of(&file) };
-                (file, voice)
-            };
-            Input::Files(files.into_iter().map(voiced).collect())
+            Input::Files(voiced(files))
         }
         Source::Microphone => {
             let (samples, missing) = take(&files, &stop)?;
@@ -154,10 +147,34 @@ fn take(files: &[PathBuf], stop: &AtomicBool) -> Result<(Vec<f32>, Option<String
     analyze::read_sound(file, &cancelled, &|_| {}).map_err(anyhow::Error::msg)
 }
 
+/// Chaque fichier et sa voix. Le micro sans autre son, même en plusieurs prises,
+/// a pu entendre toute la salle : ses voix restent à distinguer.
+fn voiced(files: Vec<PathBuf>) -> Vec<(PathBuf, Voice)> {
+    let others = files.iter().any(|f| voice_of(f) == Voice::Them);
+    let voiced = |file: PathBuf| {
+        let voice = if others { voice_of(&file) } else { Voice::Them };
+        (file, voice)
+    };
+    files.into_iter().map(voiced).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::analyze::tests::silent_wav;
+
+    #[test]
+    fn the_microphone_is_me_only_next_to_another_sound() {
+        let voices = |names: &[&str]| -> Vec<Voice> {
+            let files = names.iter().map(PathBuf::from).collect();
+            voiced(files).into_iter().map(|(_, voice)| voice).collect()
+        };
+        let mic = "séance-2026-12-22-09h34m05-micro.opus";
+        let later = "séance-2026-12-22-10h50m12-micro.opus";
+        assert_eq!(voices(&[mic]), [Voice::Them]);
+        assert_eq!(voices(&[mic, later]), [Voice::Them, Voice::Them]);
+        assert_eq!(voices(&[mic, "appel.wav"]), [Voice::Me, Voice::Them]);
+    }
 
     /// Un fichier abîmé ou en trop ne passe pas pour la prise entière.
     #[test]
