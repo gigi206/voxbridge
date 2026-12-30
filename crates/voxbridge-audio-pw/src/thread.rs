@@ -570,6 +570,19 @@ mod tests {
     use crate::incoming::REDIRECT_SINK;
     use voxbridge_core::config::{OriginalMix, VIRTUAL_MIC_NODE_NAME};
 
+    fn output_of(program: &str, args: &[&str]) -> String {
+        let out = std::process::Command::new(program)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{program} {args:?}");
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    fn pactl(args: &[&str]) -> String {
+        output_of("pactl", args)
+    }
+
     /// Contre un serveur PipeWire (de préférence privé, `PIPEWIRE_RUNTIME_DIR`,
     /// avec `XDG_STATE_HOME` temporaire) :
     /// `cargo test -p voxbridge-audio-pw -- --ignored second_virtual_mic`
@@ -641,20 +654,70 @@ mod tests {
         pw.stop_outgoing().unwrap();
     }
 
+    /// Un micro qui part et revient sans cesse (casque sans fil en limite de
+    /// portée) n'est jamais remplacé par celui par défaut, et s'entend à son
+    /// retour. Demande `faux_micro`, micro par défaut.
+    #[test]
+    #[ignore = "serveur PipeWire"]
+    fn a_microphone_that_comes_and_goes_is_never_replaced() {
+        let ms = Duration::from_millis;
+        let plug = || {
+            let sink = ["media.class=Audio/Source/Virtual", "sink_name=mic_essai"];
+            pactl(&[&["load-module", "module-null-sink"], &sink[..]].concat())
+        };
+        let unplug = |module: &str| pactl(&["unload-module", module.trim()]);
+        let module = plug();
+        std::thread::sleep(ms(500));
+        let pw = PwThread::spawn().unwrap();
+        assert_eq!(pw.default_source().unwrap().as_deref(), Some("faux_micro"));
+        let (producer, _input) = rtrb::RingBuffer::<f32>::new(16_000);
+        let stats = pw.start_mic("mic_essai", 16_000, producer).unwrap();
+        let done = AtomicBool::new(false);
+        // Ce qui entre dans notre capture (`pw-link -l` : sous chaque port, ses
+        // liens).
+        let watch = || {
+            let mut replaced = false;
+            while !done.load(Ordering::Relaxed) {
+                let ports = output_of("pw-link", &["-l"]);
+                let mut port = "";
+                for line in ports.lines() {
+                    if !line.starts_with(' ') {
+                        port = line;
+                    } else if port.starts_with("voxbridge_mic_capture:") {
+                        replaced |= line.contains("faux_micro");
+                    }
+                }
+                std::thread::sleep(ms(4));
+            }
+            replaced
+        };
+        let replaced = std::thread::scope(|s| {
+            let watch = s.spawn(watch);
+            unplug(&module);
+            for i in 0..40 {
+                std::thread::sleep(ms(30 + 10 * (i % 7)));
+                let module = plug();
+                std::thread::sleep(ms(3 * (i % 25)));
+                unplug(&module);
+            }
+            done.store(true, Ordering::Relaxed);
+            watch.join().unwrap()
+        });
+        assert!(!replaced, "le micro par défaut a été écouté");
+        let module = plug();
+        std::thread::sleep(ms(1000));
+        let before = stats.frames.load(Ordering::Relaxed);
+        std::thread::sleep(ms(500));
+        assert!(stats.frames.load(Ordering::Relaxed) > before, "micro muet");
+        unplug(&module);
+    }
+
     /// À l'arrêt, l'appli traduite retrouve sa sortie ; envoyée ailleurs
     /// entre-temps par un mélangeur (`pactl`, comme pavucontrol), elle y reste.
     /// Demande une appli `essai-appli` qui joue.
     #[test]
     #[ignore = "serveur PipeWire"]
     fn an_app_moved_during_the_translation_stays_there() {
-        let pactl = |args: &[&str]| {
-            let out = std::process::Command::new("pactl")
-                .args(args)
-                .output()
-                .unwrap();
-            assert!(out.status.success(), "pactl {args:?}");
-            String::from_utf8(out.stdout).unwrap()
-        };
         // Numéro et nom de la sortie de l'appli.
         let app = || {
             let inputs = pactl(&["list", "short", "sink-inputs"]);
@@ -698,14 +761,14 @@ mod tests {
         std::thread::sleep(Duration::from_secs(1));
         wait(&before);
         start();
-        wait(crate::REDIRECT_SINK);
+        wait(REDIRECT_SINK);
         pw.stop_incoming().unwrap().wait().unwrap();
         wait(&before);
         // Déplacée pendant la traduction, d'une sortie déjà choisie : elle reste
         // où elle est.
         pactl(&["move-sink-input", &app().0, &before]);
         start();
-        wait(crate::REDIRECT_SINK);
+        wait(REDIRECT_SINK);
         pactl(&["move-sink-input", &app().0, "autre_sortie"]);
         wait("autre_sortie");
         pw.stop_incoming().unwrap().wait().unwrap();

@@ -17,6 +17,7 @@ ESSAIS="
 voxbridge-audio-pw thread::tests::second_virtual_mic_is_refused
 voxbridge-audio-pw thread::tests::virtual_mic_stays_after_stop
 voxbridge-audio-pw thread::tests::virtual_mic_nobody_waits_for_is_muted
+voxbridge-audio-pw thread::tests::a_microphone_that_comes_and_goes_is_never_replaced
 voxbridge-audio-pw thread::tests::an_app_moved_during_the_translation_stays_there
 voxbridge-audio-pw thread::tests::every_stream_opens_and_closes_again_and_again
 voxbridge-audio-pw thread::tests::a_frozen_server_does_not_hold_the_exit
@@ -49,7 +50,7 @@ while read -r paquet essai; do
 done <<<"$ESSAIS"
 [[ ${#CHOISIS[@]} -gt 0 ]] || { echo "aucun essai de ce nom" >&2; exit 1; }
 
-for outil in pipewire wireplumber pipewire-pulse pw-cli pw-play pactl python3; do
+for outil in pipewire wireplumber pipewire-pulse pw-cli pw-link pw-play pactl python3; do
     command -v "$outil" >/dev/null || { echo "$outil introuvable" >&2; exit 1; }
 done
 

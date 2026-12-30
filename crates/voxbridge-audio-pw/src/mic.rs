@@ -130,9 +130,13 @@ pub(crate) fn start(
             *pw::keys::NODE_NAME => node_name,
             *pw::keys::APP_NAME => OWN_APP_NAME,
             *pw::keys::TARGET_OBJECT => target,
-            // Ne jamais suivre la source par défaut : elle pourrait devenir le micro virtuel.
+            // Ne jamais suivre la source par défaut : elle pourrait devenir le
+            // micro virtuel. Ni une fois relié, ni quand le micro manque : le
+            // flux l'attend (sans `linger`, WirePlumber peut le supprimer).
             *pw::keys::NODE_DONT_RECONNECT => "true",
             "node.dont-move" => "true",
+            "node.dont-fallback" => "true",
+            "node.linger" => "true",
         },
     )?;
     let stats = Arc::new(CaptureStats::default());
