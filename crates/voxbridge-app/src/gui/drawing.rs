@@ -124,9 +124,9 @@ fn fill(app: &mut VoxApp) {
     }
 }
 
-#[test]
-#[ignore = "réglages vides, hors de la session"]
-fn every_screen_is_drawn_in_every_language() {
+/// La fenêtre entière, sans affichage : ni les réglages ni le trousseau de la
+/// session ne doivent être visibles.
+pub(super) fn isolated_app(ctx: &egui::Context) -> VoxApp {
     let bus = std::env::var("DBUS_SESSION_BUS_ADDRESS");
     assert_eq!(
         bus.as_deref(),
@@ -136,8 +136,14 @@ fn every_screen_is_drawn_in_every_language() {
     for file in [settings::settings_path(), settings::config_path()] {
         assert!(!file.unwrap().exists(), "réglages de la session");
     }
+    VoxApp::new(&eframe::CreationContext::_new_kittest(ctx.clone()), None).unwrap()
+}
+
+#[test]
+#[ignore = "réglages vides, hors de la session"]
+fn every_screen_is_drawn_in_every_language() {
     let ctx = egui::Context::default();
-    let mut app = VoxApp::new(&eframe::CreationContext::_new_kittest(ctx.clone()), None).unwrap();
+    let mut app = isolated_app(&ctx);
     let screens: Vec<_> = shell::SIDEBAR
         .into_iter()
         .chain([Page::Welcome])

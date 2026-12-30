@@ -2,18 +2,17 @@
 //! démarrer, arrêter, repartir quand un réglage change, et ce qu'elles disent
 //! d'elles.
 
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use voxbridge_core::catalog::Chains;
+use voxbridge_core::catalog::{Activity, Chains};
 use voxbridge_core::config::{AppConfig, EngineKind, OnScreen, OriginalMix, Side};
 use voxbridge_core::engine::{EngineEvent, EngineStatus};
 use voxbridge_core::latency::Percentiles;
 use voxbridge_core::sync::LockExt as _;
-use voxbridge_core::validate::{Issue, Severity, ValidationContext, validate};
+use voxbridge_core::validate::{Issue, ValidationContext, validate};
 
 use super::{VoxApp, keep, wake};
 use crate::flow_text::{self, Covered};
@@ -124,8 +123,8 @@ pub(super) struct FlowUi {
     /// Les réglages ont changé mais ne peuvent pas servir (un modèle à
     /// télécharger…) : le flux tourne encore avec ceux de son départ.
     pub(super) kept: bool,
-    /// Réglage modifié en marche : depuis quand (anti-rebond).
-    changed_since: Option<Instant>,
+    /// Réglage modifié en marche, et depuis quand ([`restart_due`]).
+    changed_since: Option<(String, Instant)>,
     /// Réglage ([`restart_key`]) pour lequel la question sur le texte d'un
     /// fichier a été posée : « Annuler » ne la fait pas revenir.
     asked: Option<String>,
@@ -398,11 +397,19 @@ impl VoxApp {
     /// Démarre ce sens, ou le relance s'il tourne (Hibiki remplacé par un
     /// moteur qui écrit du texte).
     pub(super) fn start_or_restart(&mut self, side: Side, ctx: &egui::Context) {
-        if self.flow_ui(side).running() {
-            self.end(side, true);
-        } else {
+        if !self.flow_ui(side).running() {
             self.start(side, ctx);
+        } else if !self.cannot_start(side) {
+            self.end(side, true);
         }
+    }
+
+    /// Ce sens, relancé maintenant, s'arrêterait aussitôt : ce que sa page
+    /// dit manquer (validation, modèle, clé, carte graphique), ou son micro
+    /// débranché. Une sortie débranchée n'arrête rien.
+    fn cannot_start(&mut self, side: Side) -> bool {
+        self.chain_state(Activity::from(side), side).blocked
+            || (side == Side::Outgoing && self.mic_absent())
     }
 
     /// Relancé avec les réglages du moment, ce sens écrirait après le texte
@@ -417,19 +424,19 @@ impl VoxApp {
     /// Réglages modifiés pendant la traduction : le niveau de l'original
     /// s'applique en direct ; tout autre changement redémarre le flux, une fois
     /// l'ancien entièrement nettoyé (jamais deux redirections de l'appli à la
-    /// fois). Un réglage invalide laisse tourner le flux en cours, comme
-    /// « Annuler » à la question sur le texte d'un fichier.
+    /// fois). Des réglages qui ne peuvent pas servir laissent tourner le flux en
+    /// cours, comme « Annuler » à la question sur le texte d'un fichier.
     pub(super) fn apply_settings_changes(&mut self, ctx: &egui::Context) {
         for side in [Side::Outgoing, Side::Incoming] {
             self.flow_ui(side).screen.set(self.cfg.on_screen(side));
         }
         for side in [Side::Outgoing, Side::Incoming] {
             let key = restart_key(&self.cfg, side);
-            let blocked = self
-                .issues(side)
-                .iter()
-                .any(|i| i.severity() == Severity::Error)
-                || self.pw_lost.load(Ordering::Relaxed);
+            let flow = self.flow_ui(side);
+            let changed = flow.started.as_ref().is_some_and(|s| s.key != key);
+            // Toute la page est jugée : seulement si une relance est en vue.
+            let ahead = flow.phase == Phase::Restarting || changed && flow.phase == Phase::Running;
+            let blocked = ahead && self.cannot_start(side);
             let level = match self.cfg.incoming.original_mix {
                 OriginalMix::Ducked { level } => Some(level),
                 _ => None,
@@ -438,7 +445,6 @@ impl VoxApp {
             let declined =
                 self.flow_ui(side).asked.as_ref() == Some(&key) && self.would_lose_file(side);
             let flow = self.flow_mut(side);
-            let changed = flow.started.as_ref().is_some_and(|s| s.key != key);
             flow.kept = (blocked || declined) && changed && flow.phase == Phase::Running;
             if flow.phase == Phase::Restarting {
                 flow.phase = Phase::Idle;
@@ -468,8 +474,7 @@ impl VoxApp {
                 flow.changed_since = None;
                 continue;
             }
-            let since = *flow.changed_since.get_or_insert_with(Instant::now);
-            if since.elapsed() >= RESTART_DEBOUNCE {
+            if restart_due(&mut flow.changed_since, &key, Instant::now()) {
                 flow.changed_since = None;
                 // La question d'abord : la voix traduite ne se tait pas
                 // pendant qu'on y répond.
@@ -498,6 +503,18 @@ impl VoxApp {
             let mut slots = lock_slots(&self.slots);
             slots.stopping.retain(|j| !j.is_finished());
             slots.stopping.push(join);
+        }
+    }
+}
+
+/// Le réglage `key`, changé en marche, ne bouge plus depuis assez longtemps
+/// pour relancer : un curseur qu'on glisse fait repartir l'attente à chaque cran.
+fn restart_due(waiting: &mut Option<(String, Instant)>, key: &str, now: Instant) -> bool {
+    match waiting {
+        Some((waited, since)) if waited == key => now.duration_since(*since) >= RESTART_DEBOUNCE,
+        _ => {
+            *waiting = Some((key.to_owned(), now));
+            false
         }
     }
 }
@@ -592,6 +609,24 @@ mod tests {
         flow.phase = Phase::Running;
         flow.finished();
         assert_eq!(flow.phase, Phase::Idle);
+    }
+
+    /// Un curseur glissé pendant deux secondes ne relance qu'une fois, sur sa
+    /// dernière valeur.
+    #[test]
+    fn a_dragged_slider_restarts_once_at_its_last_value() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut waiting = None;
+        for step in 0..20 {
+            assert!(!restart_due(
+                &mut waiting,
+                &step.to_string(),
+                at(step * 100)
+            ));
+        }
+        assert!(!restart_due(&mut waiting, "19", at(1900 + 599)));
+        assert!(restart_due(&mut waiting, "19", at(1900 + 600)));
     }
 
     /// Un moteur choisi en marche, qui ne peut pas encore servir : le flux
@@ -743,5 +778,41 @@ mod tests {
         ui.on_engine(status(EngineStatus::Stopped));
         ui.on_engine(status(EngineStatus::Ready));
         assert!(ui.error.is_some());
+    }
+
+    /// Un réglage changé pendant que le micro choisi est débranché : la
+    /// traduction garde les siens, et repart avec les nouveaux au retour du micro.
+    #[test]
+    #[ignore = "réglages vides, hors de la session"]
+    fn a_setting_that_cannot_serve_yet_leaves_the_translation_running() {
+        let ctx = egui::Context::default();
+        let mut app = super::super::drawing::isolated_app(&ctx);
+        app.keys = super::super::keys::KeyStore::new(
+            |_, _| {
+                Ok(Some((
+                    "fausse clé".into(),
+                    crate::secrets::KeySource::Keyring,
+                )))
+            },
+            || {},
+        );
+        app.refresh_nodes_now();
+        let side = Side::Outgoing;
+        app.cfg.outgoing.mic = Some("micro débranché".into());
+        let started = Started::with(&app.cfg, &app.chains, side, None);
+        let flow = app.flow_mut(side);
+        flow.started = Some(Box::new(started));
+        flow.phase = Phase::Running;
+        let phase_after = |app: &mut VoxApp| {
+            app.apply_settings_changes(&ctx);
+            std::thread::sleep(RESTART_DEBOUNCE + Duration::from_millis(50));
+            app.apply_settings_changes(&ctx);
+            (app.flow_ui(side).phase, app.flow_ui(side).kept)
+        };
+        assert_eq!(phase_after(&mut app), (Phase::Running, false));
+        app.cfg.outgoing.flow.target_lang = voxbridge_core::config::Lang::new("de");
+        assert_eq!(phase_after(&mut app), (Phase::Running, true));
+        app.cfg.outgoing.mic = None;
+        assert_eq!(phase_after(&mut app).0, Phase::Stopping { restart: true });
     }
 }

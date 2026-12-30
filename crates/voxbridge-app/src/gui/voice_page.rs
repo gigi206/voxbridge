@@ -115,7 +115,7 @@ impl VoxApp {
 
     // ---- La chaîne ----
 
-    fn mic_absent(&self) -> bool {
+    pub(super) fn mic_absent(&self) -> bool {
         self.mic_unplugged(self.cfg.outgoing.mic.as_ref())
     }
 
