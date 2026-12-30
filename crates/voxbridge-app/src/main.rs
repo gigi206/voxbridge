@@ -62,7 +62,7 @@ use voxbridge_core::catalog::{self, Activity, EngineId, GeminiFamily, Pick, Slot
 use voxbridge_core::config::{HibikiWeights, Lang, LocalVoice};
 use voxbridge_core::usages::engine_name;
 
-use crate::terminal::say;
+use crate::terminal::{say, tell};
 
 /// Attente des modèles locaux à la sortie : chargement ou calcul en cours,
 /// plus long lu à froid depuis le disque.
@@ -557,8 +557,13 @@ fn list_models() -> Result<()> {
 
     let key = secrets::require_gemini().map_err(anyhow::Error::msg)?;
     let cache = ModelCache::read(&key).map_err(anyhow::Error::msg)?;
-    // Avant l'affichage, que `| head` peut couper.
-    models::save_cache(&cache)?;
+    // Avant l'affichage, que `| head` peut couper. La liste sert quand même.
+    if let Err(e) = models::save_cache(&cache) {
+        tell!(
+            "liste non gardée pour l'interface : {}",
+            i18n::io_reason(&e)
+        );
+    }
     let uses = gemini_uses(&settings::for_command()?);
     for (family, title) in [
         (Family::Translate, "Traduction en direct"),

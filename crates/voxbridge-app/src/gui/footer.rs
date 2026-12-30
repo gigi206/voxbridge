@@ -92,6 +92,8 @@ impl VoxApp {
                 let running = self.workflows.online().cloned().unwrap_or_default();
                 sent(online_sentence(&online.and(&running)))
             }
+            // Le haut de la page dit pourquoi rien ne s'enregistre.
+            Page::Settings if self.stored.frozen() || self.save_error.is_some() => None,
             Page::Settings => Some(Footer::Note(tr!("window.settings_are_saved_automatically"))),
             // « Modèles et services » le dit en tête des services.
             Page::Models | Page::Welcome => None,
