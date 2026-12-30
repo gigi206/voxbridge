@@ -559,23 +559,25 @@ impl Worker {
         let Some(listen) = self.settings.listen.clone() else {
             return self.unavailable(tr!("dictation.no_listening_engine_chosen").into());
         };
-        // Sans clé, le premier relais qui transcrit un énoncé entier écoute
-        // à la place de Gemini ; les suivants restent ses relais.
-        let listen = match (listen, &self.key) {
-            (Listener::Gemini(_), None) => {
-                let stand_in = self.settings.relays.iter().find(|r| r.takes_whole());
-                let Some(stand_in) = stand_in.cloned() else {
-                    return self.unavailable(i18n::no_gemini_key().into());
-                };
-                let name = stand_in.name();
-                let others = self.settings.relays.iter().filter(|r| **r != stand_in);
-                self.relays = Relays::new(others.cloned().collect());
-                self.send(DictationEvent::Notice(tr!(
-                    "dictation.no_gemini_key_dictating_with"
-                )));
-                stand_in
-            }
-            (listen, _) => listen,
+        let missing = match (&listen, &self.key) {
+            (Listener::Gemini(_), None) => Some(i18n::no_gemini_key().to_owned()),
+            (Listener::Unavailable { why, .. }, _) => Some(why.clone()),
+            _ => None,
+        };
+        // Sans clé, ou son service retiré, le premier relais qui transcrit un
+        // énoncé entier écoute à sa place ; les suivants restent ses relais.
+        let listen = if let Some(why) = missing {
+            let stand_in = self.settings.relays.iter().find(|r| r.takes_whole());
+            let Some(stand_in) = stand_in.cloned() else {
+                return self.unavailable(why);
+            };
+            let name = stand_in.name();
+            let others = self.settings.relays.iter().filter(|r| **r != stand_in);
+            self.relays = Relays::new(others.cloned().collect());
+            self.send(DictationEvent::Notice(tr!("dictation.dictating_with")));
+            stand_in
+        } else {
+            listen
         };
         match listen {
             Listener::Gemini(model) => self.load_gemini(model),
@@ -1441,6 +1443,36 @@ mod tests {
         worker.load();
         let no_key = DictationEvent::Failed(i18n::no_gemini_key().into());
         assert_eq!(rx.try_iter().last(), Some(no_key));
+    }
+
+    /// La fenêtre « Retirer » le promet : les relais prennent la suite du
+    /// service retiré. Sans relais, il faut choisir un autre moteur.
+    #[test]
+    fn a_relay_stands_in_for_a_removed_service() {
+        let (url, _sent) = serve(vec![text("relayé")]);
+        let gone = Listener::Unavailable {
+            name: "canary".into(),
+            why: "service retiré".into(),
+        };
+        let (mut worker, rx) = worker(settings(vec![gone.clone(), service("whisper", &url)]));
+        worker.load();
+        let events: Vec<_> = rx.try_iter().collect();
+        assert!(
+            matches!(&events[..], [
+                DictationEvent::Loading,
+                DictationEvent::Notice(instead),
+                DictationEvent::Ready { engine, .. },
+            ] if instead.contains("service retiré")
+                && instead.contains("whisper")
+                && engine == "whisper · Essai"),
+            "{events:?}"
+        );
+        worker.finish(spoken(0.1));
+        assert_eq!(outcome(&rx).text, "relayé");
+        let (mut worker, rx) = self::worker(settings(vec![gone]));
+        worker.load();
+        let removed = DictationEvent::Failed("service retiré".into());
+        assert_eq!(rx.try_iter().last(), Some(removed));
     }
 
     /// Un texte sans traduction possible reste tel quel, et c'est dit ; déjà
