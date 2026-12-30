@@ -86,7 +86,8 @@ pub struct AssistantArgs {
     tri_service: Option<String>,
     /// Secours du tri : modèle d'un serveur local System One (adresse par
     /// --tri-secours-adresse, sinon celle du serveur local) ou d'un service
-    /// (--tri-secours-service) ; seuil 0,30.
+    /// (--tri-secours-service) ; seuil 0,30 (défaut : configuration, ou aucun
+    /// avec --tri-adresse ou --tri-service).
     #[arg(long)]
     tri_secours: Option<String>,
     /// Adresse du serveur local du secours (System One).
@@ -95,7 +96,8 @@ pub struct AssistantArgs {
     /// Service déclaré qui sert le secours (nom ou identifiant).
     #[arg(long, requires = "tri_secours", conflicts_with = "tri_secours_adresse")]
     tri_secours_service: Option<String>,
-    /// Seuil du tri, en centièmes (propre au modèle).
+    /// Seuil du tri, en centièmes (défaut : configuration, ou 30 pour un autre
+    /// modèle que le sien).
     #[arg(long, value_parser = clap::value_parser!(u8).range(1..100))]
     tri_seuil: Option<u8>,
     /// Essais : appui simulé ce nombre de secondes après chaque fin de parole
@@ -119,6 +121,8 @@ fn triage_from(
     }
     if args.tri_service.is_some() {
         triage.service = service_id(&args.tri_service)?;
+        // Ni leur secours : les répliques ne partent pas ailleurs.
+        triage.backup = None;
     }
     if let Some(model) = &args.tri_secours {
         triage.backup = Some(DecisionRef {
@@ -144,8 +148,12 @@ fn triage_from(
             triage.protocol = TriageProtocol::SystemOne;
         }
     }
-    if let Some(model) = &args.tri_modele {
+    if let Some(model) = &args.tri_modele
+        && *model != triage.model
+    {
         triage.model = model.clone();
+        // Le seuil des réglages est propre à leur modèle.
+        triage.threshold = TriageConfig::local().threshold;
     }
     if let Some(threshold) = args.tri_seuil {
         triage.threshold = threshold;
@@ -615,6 +623,7 @@ mod tests {
             enabled: true,
             service: Some("en-ligne".into()),
             protocol: TriageProtocol::Chat,
+            threshold: 47,
             backup: Some(DecisionRef {
                 service: Some("en-ligne".into()),
                 base_url: String::new(),
@@ -648,8 +657,22 @@ mod tests {
         // Un secours demandé avec elle reste.
         let backed = ["--tri-adresse", url, "--tri-secours", "d3-mini"];
         assert_eq!(triage(&backed).unwrap().backup.unwrap().model, "d3-mini");
+        // Un service demandé non plus ne garde pas leur secours.
+        let service = ["--tri-service", "s", "--tri-modele", "m"];
+        let asked = triage(&service).unwrap();
+        assert_eq!((asked.service.as_deref(), asked.backup), (Some("s"), None));
+        let backed = [&service[..], &["--tri-secours", "d3-mini"]].concat();
+        assert_eq!(triage(&backed).unwrap().backup.unwrap().model, "d3-mini");
         // Rien de demandé : le tri des réglages.
         assert_eq!(triage(&[]).unwrap(), settings);
+        // Leur seuil est celui de leur modèle.
+        let threshold = |options: &[&str]| triage(options).unwrap().threshold;
+        assert_eq!(threshold(&["--tri-modele", &settings.model]), 47);
+        assert_eq!(threshold(&["--tri-modele", "autre"]), 30);
+        assert_eq!(
+            threshold(&["--tri-modele", "autre", "--tri-seuil", "21"]),
+            21
+        );
         assert!(
             triage(&[
                 "--tri-adresse",
