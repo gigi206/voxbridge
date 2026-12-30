@@ -90,6 +90,13 @@ fn clock(seconds: u64) -> String {
     }
 }
 
+/// L'enregistrement en cours finit-il avec la séance qui s'efface ? Non s'il est
+/// pour la suite : mis d'avance (rien encore d'enregistré) ou devant le texte
+/// d'un fichier ; ni si une traduction sans texte (Hibiki) parle encore.
+fn ends_with_seance(busy: bool, from_file: bool, recorded: bool) -> bool {
+    !busy && !from_file && recorded
+}
+
 /// Chaque son de `heard` une fois, quel que soit le nombre d'activités qui
 /// l'entendent ; `default_mic` : celui d'une activité partie sans le connaître.
 fn wanted(heard: impl Iterator<Item = Source>, default_mic: Option<&str>) -> Vec<Wanted> {
@@ -164,6 +171,16 @@ impl VoxApp {
             take_stem(crate::clock::now()),
         ));
         self.follow_recording();
+    }
+
+    /// La séance s'efface : son enregistrement aussi s'arrête
+    /// ([`ends_with_seance`]).
+    pub(super) fn end_recording_of_seance(&mut self) {
+        let recorder = self.recording.recorder.as_ref();
+        let recorded = recorder.is_some_and(|r| r.since().is_some());
+        if ends_with_seance(self.writers_busy(), self.seance.holds_file(), recorded) {
+            self.stop_recording();
+        }
     }
 
     /// Rend les captures ; les fichiers sont dits une fois écrits.
@@ -482,6 +499,32 @@ fn bitrate(ui: &mut Ui, cfg: &mut RecordingConfig) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_recording_ends_only_with_the_seance_it_followed() {
+        assert!(ends_with_seance(false, false, true));
+        // Hibiki parle encore ; mis devant le texte d'un fichier ; mis d'avance.
+        assert!(!ends_with_seance(true, false, true));
+        assert!(!ends_with_seance(false, true, true));
+        assert!(!ends_with_seance(false, false, false));
+    }
+
+    /// « Enregistrer le son » mis d'avance, puis « Démarrer » : la conversation
+    /// s'enregistre, même partie du texte d'un fichier.
+    #[test]
+    #[ignore = "réglages vides, hors de la session"]
+    fn a_recording_armed_before_the_start_goes_on() {
+        let ctx = egui::Context::default();
+        let mut app = super::super::drawing::isolated_app(&ctx);
+        app.cfg.subtitles.mic_enabled = false;
+        let folder = std::env::temp_dir().join("sons");
+        app.cfg.recording.folder = Some(folder.display().to_string());
+        app.seance.mark_file();
+        app.start_recording();
+        app.start_conversation(&ctx);
+        assert!(!app.seance.holds_file(), "séance neuve");
+        assert!(app.recording_on());
+    }
 
     /// « Analyser » n'envoie que la dernière prise, même quand celle d'avant
     /// finit de s'écrire pendant qu'elle dure.

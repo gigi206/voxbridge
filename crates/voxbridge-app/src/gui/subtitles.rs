@@ -548,11 +548,7 @@ impl VoxApp {
         debug_assert!(!self.seance_written(), "séance en cours d'écriture");
         // Avant d'effacer : après, il n'y a plus rien à comparer.
         let saved = !self.seance_unsaved();
-        // L'enregistrement appartient à la séance qui s'efface ; sauf si une
-        // traduction sans texte (Hibiki) parle encore : il la suit.
-        if !self.writers_busy() {
-            self.stop_recording();
-        }
+        self.end_recording_of_seance();
         self.seance = Seance::default();
         self.analysis.forget_outcome();
         self.subtitles.new_seance();
