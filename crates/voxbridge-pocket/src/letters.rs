@@ -647,6 +647,15 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         }),
         // « J-7 », « par rapport à N-1 ».
         rule(r"\b([JHN])-(\d)", |c| format!("{} moins {}", &c[1], &c[2])),
+        // « Page 1/3 », « partie 1/2 » : un rang et un total ; pas « une page
+        // 1/2 ».
+        rule(
+            r"(\b(?:une|\d+)~)?\b([pP]age|[pP]artie|[éÉeE]tape|[éÉ]pisode)~(\d{1,3})/(\d{1,3})\b",
+            |c| match c.get(1) {
+                Some(_) => c[0].into(),
+                None => format!("{} {} sur {}", &c[2], &c[3], &c[4]),
+            },
+        ),
         // « 2 1/2 tasses » : « 2½ ».
         rule(r"\b(\d+) ([1-3])/([234])\b", |c| {
             rules::fraction(&c[2], &c[3])
@@ -748,6 +757,14 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         // Versions : « 1.100.1 » ; puis décimale à l'anglaise.
         rule(r"\b\d+(?:\.\d+)+\b", |c| version(&c[0])),
         rule(rules::SERIES, rules::series),
+        // « On partage 50/50 », pas « 50/50 kg ».
+        rule(
+            &format!(r"\b50[-–/]50\b({})?", rules::MEASURED),
+            |c| match c.get(1) {
+                Some(_) => c[0].into(),
+                None => "cinquante-cinquante".into(),
+            },
+        ),
         // Intervalles, avant que les heures, unités et monnaies n'écrivent
         // le second nombre en mots (« 10-20 km »).
         rule(r"(\d)~[-–](\d)", |c| format!("{} à {}", &c[1], &c[2])),
@@ -786,7 +803,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         // « 35 h/semaine », « 3 fois/jour » ; pas « 1 jour/semaine/mois », un
         // choix.
         rule(
-            r"(\d~\p{L}+)/(jour|nuit|heure|semaine|mois|an|personne)($|[^/\p{L}])",
+            r"(\d~\p{L}+)/(jour|nuit|heure|semaine|mois|an|personne|km²)($|[^/\p{L}])",
             |c| {
                 // « le 5 mai/jour de fête ».
                 let month = c[1]
@@ -798,10 +815,12 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             },
         ),
         // Heures (féminin, zéro de tête muet).
-        rule(r"\b24~h~/~24\b", |_| {
+        rule(r"\b24~h(?:eures?)?~/~24\b", |_| {
             "vingt-quatre heures sur vingt-quatre".into()
         }),
-        rule(r"\b7~j~/~7\b", |_| "sept jours sur sept".into()),
+        rule(r"\b([5-7])~j(?:ours?)?~/~7\b", |c| {
+            format!("{} jours sur sept", &c[1])
+        }),
         rule(
             r"\b<N>~[hH](?:~([0-5]\d)(?:~min(~\d{1,2}~s\b)?)?)?\b",
             |c| {
@@ -877,7 +896,9 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             },
         ),
         rule(
-            &format!(r"\b<N>(~(?:millions?|milliards?|mille))?~({SIGN})(\p{{L}})?"),
+            &format!(
+                r"\b<N>(~(?:millions?|milliards?|mille)(?:~d(?:e\b|['’]))?)?~({SIGN})(\p{{L}})?"
+            ),
             |c| {
                 let after = apart(c.get(4));
                 let (one, many) = match &c[3] {
@@ -888,8 +909,9 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
                     _ => ("livre", "livres"),
                 };
                 let female = one == "livre";
-                if let Some(scale) = c.get(2) {
-                    let scale = scale.as_str().trim();
+                // « 5 millions d'€ » : l'échelle est le premier mot.
+                let scale = c.get(2).and_then(|m| m.as_str().split_whitespace().next());
+                if let Some(scale) = scale {
                     let of = match (scale, one) {
                         ("mille", _) => "",
                         (_, "euro") => "d'",

@@ -76,6 +76,8 @@ fn table(language: Language) -> Table {
                 (r"(,~)etc\b", "${1}et cétéra"),
                 (r"(\d~)(?:min|mn)\.", "${1}min"),
                 (r"(\d~)pers\.", "${1}personnes"),
+                (r"/pers\.", "/personne"),
+                (r"(\d~)hab\b\.?", "${1}habitants"),
                 // Entre un jour et une année, ou devant une année seule.
                 (r"(\d~)janv\.", "${1}janvier"),
                 (r"\b[jJ]anv\.~((?:19|20)\d\d)\b", "janvier ${1}"),

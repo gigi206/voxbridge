@@ -150,14 +150,18 @@ pub(crate) fn dotted_thousands(number: &str) -> bool {
         && rest.iter().all(|g| g.len() == 3)
 }
 
-/// Une monnaie sans montant (« indiqué en € », « Prix (£) », « the € fell ») ;
+/// Une unité ou un signe derrière un nombre, qui en fait une mesure.
+pub(crate) const MEASURED: &str = r"~(?:[ckmd]?[glm]\b|[€$£%°])";
+
+/// Une monnaie sans montant (« indiqué en € », « le cours de l'€ », « the € fell ») ;
 /// « $ » n'en est pas toujours une (« $ cargo build »).
-pub(crate) const LONE_SIGN: &str = r#"(^|\b(?:[tT]he|[pP]er|[lL]e|[dD]u|[pP]ar|[sS]igne?|[sS]ymbole?) |[\s("«/])([€£])($|[\s).,;:?!"»/])"#;
+pub(crate) const LONE_SIGN: &str = r#"(^|\b(?:[tT]he|[pP]er|[lL]e|[dD]u|[pP]ar|[sS]igne?|[sS]ymbole?) |[dDlL]['’]|[\s("«/])([€£])($|[\s).,;:?!"»/])"#;
 
 /// Le nom d'une monnaie que [`LONE_SIGN`] a trouvée ; au singulier derrière un
-/// article.
+/// article, pas derrière « d' » (« des milliers d'€ »).
 pub(crate) fn lone_sign(c: &Captures, one: &str, many: &str) -> String {
-    let single = c[1].starts_with(char::is_alphabetic);
+    let some = c[1].starts_with(['d', 'D']) && c[1].ends_with(['\'', '’']);
+    let single = c[1].starts_with(char::is_alphabetic) && !some;
     format!("{}{}{}", &c[1], if single { one } else { many }, &c[3])
 }
 
