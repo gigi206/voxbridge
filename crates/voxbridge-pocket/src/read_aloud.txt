@@ -636,3 +636,4 @@ en|Three 5s intervals, one 5s pause. → Three five second intervals, one five s
 de|Geöffnet 9.00 – 12.00 Uhr, 8.30-12 Uhr. → Geöffnet neun Uhr bis zwölf Uhr, acht Uhr dreißig bis zwölf Uhr.
 nl|Open van 9.00 – 12.00 uur. → Open van negen uur tot twaalf uur.
 en|The code must run for under 5s, all under 5s. Free entry for under 5s; all under 5s eat free. → The code must run for under five seconds, all under five seconds. Free entry for under fives, all under fives eat free.
+en|He called it "a great success."[3] The film won two awards[nb 1]. The label "[1]" stays. → He called it a great success. The film won two awards. The label, one, stays.

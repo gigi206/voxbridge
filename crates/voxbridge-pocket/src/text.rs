@@ -234,7 +234,7 @@ fn readable(text: &str, language: Language) -> String {
 fn without_notes(text: &str) -> String {
     static NOTES: LazyLock<Regex> = LazyLock::new(|| {
         rules::pattern(
-            r"(\p{L}{2}|[\d.,;:!?»”)%])(?:\[(?:[1-9]\d{0,2}|[a-h]|(?:[nN]ote|N) \d{1,2}|réf\. nécessaire|citation needed)\])+",
+            r#"(\p{L}{2}|[\d.,;:!?»”)%]|[\p{L}\d.,;:!?)%]")(?:\[(?:[1-9]\d{0,2}|[a-h]|(?:[nN]ote|N|nb) \d{1,2}|réf\. nécessaire|citation needed)\])+"#,
             "",
         )
     });
