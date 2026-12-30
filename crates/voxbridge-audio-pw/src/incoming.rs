@@ -10,12 +10,12 @@
 //! cadencés par la même horloge, ce qui évite la dérive entre la capture de
 //! l'original et sa relecture.
 
-use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use pipewire as pw;
 use pw::properties::properties;
@@ -94,8 +94,7 @@ pub(crate) struct IncomingSession {
     // M1
     sink: Option<pw::node::Node>,
     sink_serial: Option<String>,
-    /// Flux redirigés, et la sortie que chacun avait choisie.
-    redirected: BTreeMap<u32, Option<Target>>,
+    redirects: Redirects,
     // M2
     links: DirectLinks,
     keepalive: Vec<Keepalive>,
@@ -103,10 +102,12 @@ pub(crate) struct IncomingSession {
 
 impl IncomingSession {
     /// `engine_producer` : son de l'appli pour le moteur ; aucun : le moteur
-    /// l'écoute lui-même.
+    /// l'écoute lui-même. `owed` : la sortie de l'appli, pas encore rendue
+    /// depuis la session d'avant.
     pub(crate) fn start(
         core: &pw::core::CoreRc,
         setup: IncomingSetup,
+        owed: Option<Target>,
         engine_producer: Option<rtrb::Producer<f32>>,
         translation_consumer: rtrb::Consumer<f32>,
     ) -> Result<(Self, Arc<IncomingStats>), AudioError> {
@@ -162,7 +163,10 @@ impl IncomingSession {
                 stats: stats.clone(),
                 sink,
                 sink_serial: None,
-                redirected: BTreeMap::new(),
+                redirects: Redirects {
+                    left: owed,
+                    ..Redirects::default()
+                },
                 links: DirectLinks::new(capture_node(CAPTURE_NODE)),
                 keepalive,
             },
@@ -194,19 +198,15 @@ impl IncomingSession {
                 let (Some(metadata), Some(serial)) = (metadata, &self.sink_serial) else {
                     return;
                 };
-                self.redirected.retain(|id, _| apps.contains(id));
-                for id in apps {
-                    if let Entry::Vacant(slot) = self.redirected.entry(id) {
-                        // Notre sortie n'est jamais « la cible d'avant » : un
-                        // WirePlumber redémarré peut l'avoir reposée lui-même.
-                        let before = targets
-                            .get(&id)
-                            .filter(|t| &t.value != serial && t.value != REDIRECT_SINK);
-                        slot.insert(before.cloned());
-                        // État écrit avant la redirection : un plantage reste réparable.
-                        save_redirect_state(serial, &self.redirected);
-                        redirect(metadata, id, serial);
-                    }
+                let to_redirect = self
+                    .redirects
+                    .follow(&apps, targets, serial, Instant::now());
+                if !to_redirect.is_empty() {
+                    // État écrit avant la redirection : un plantage reste réparable.
+                    save_redirect_state(serial, &self.redirects.before());
+                }
+                for id in to_redirect {
+                    redirect(metadata, id, serial);
                 }
             }
             CaptureMethod::DirectLinks => self.links.sync(core, &apps, nodes, ports),
@@ -217,7 +217,7 @@ impl IncomingSession {
     /// cibles d'avant sont gardées.
     pub(crate) fn redirect_again(&self, metadata: &pw::metadata::Metadata) {
         if let Some(serial) = &self.sink_serial {
-            for &id in self.redirected.keys() {
+            for &id in self.redirects.streams.keys() {
                 redirect(metadata, id, serial);
             }
         }
@@ -225,7 +225,7 @@ impl IncomingSession {
 
     /// Un nœud ou un port a disparu.
     pub(crate) fn on_removed(&mut self, id: u32) {
-        self.redirected.remove(&id);
+        self.redirects.gone(id);
         self.links.on_removed(id);
     }
 
@@ -238,15 +238,27 @@ impl IncomingSession {
     ) {
         if let Some(metadata) = metadata {
             let serial = self.sink_serial.as_deref();
-            for (id, before) in std::mem::take(&mut self.redirected) {
-                if !moved_by_someone_else(targets.get(&id), before.as_ref(), serial) {
-                    set_target(metadata, id, before.as_ref());
+            for (id, before) in self.redirects.before() {
+                if !moved_by_someone_else(targets.get(&id), before, serial) {
+                    set_target(metadata, id, before);
                 }
             }
         }
         if self.method == CaptureMethod::NullSinkRedirect {
             remove_redirect_state();
         }
+    }
+
+    /// L'appli et la sortie choisie pour elle, quand aucun flux n'est là pour
+    /// la retrouver à l'arrêt.
+    pub(crate) fn owed(&self) -> Option<Owed> {
+        let nobody = self.redirects.streams.is_empty();
+        let target = self.redirects.left.clone().filter(|_| nobody)?;
+        Some(Owed {
+            app: self.setup.app.clone(),
+            target,
+            sink_serial: self.sink_serial.clone()?,
+        })
     }
 
     /// M1 : des applis ont pu être redirigées vers la sortie virtuelle ; à
@@ -518,6 +530,106 @@ fn start_original_replay(
     )))
 }
 
+/// Un flux nouveau : WirePlumber y repose la sortie retenue pour l'appli un
+/// peu après son arrivée, par-dessus notre redirection.
+const SETTLING: Duration = Duration::from_secs(1);
+
+/// Flux redirigés, et la sortie que chacun retrouvera.
+#[derive(Default)]
+struct Redirects {
+    streams: BTreeMap<u32, Redirected>,
+    /// Sortie choisie pour l'appli, d'un flux redirigé qui s'en est allé :
+    /// WirePlumber n'a retenu que la nôtre, le flux suivant en hérite.
+    left: Option<Target>,
+}
+
+struct Redirected {
+    before: Option<Target>,
+    /// Arrivé sans sortie à lui : jusqu'à quand celle qui apparaît est celle
+    /// que WirePlumber repose, et non un choix fait pendant la traduction.
+    settling: Option<Instant>,
+}
+
+impl Redirects {
+    /// Suit les flux `apps` de l'appli ; rend ceux à rediriger maintenant vers
+    /// notre sortie, de numéro de série `ours`.
+    fn follow(
+        &mut self,
+        apps: &BTreeSet<u32>,
+        targets: &BTreeMap<u32, Target>,
+        ours: &str,
+        now: Instant,
+    ) -> Vec<u32> {
+        let gone: Vec<u32> = self.streams.keys().copied().collect();
+        for id in gone.into_iter().filter(|id| !apps.contains(id)) {
+            self.gone(id);
+        }
+        let mut to_redirect = Vec::new();
+        for &id in apps {
+            let chosen = targets.get(&id).filter(|t| !t.is_ours(ours)).cloned();
+            match self.streams.entry(id) {
+                Entry::Vacant(slot) => {
+                    slot.insert(Redirected {
+                        settling: chosen.is_none().then(|| now + SETTLING),
+                        before: chosen.or_else(|| self.left.clone()),
+                    });
+                }
+                Entry::Occupied(mut slot) => {
+                    let stream = slot.get_mut();
+                    if chosen.is_none() || stream.settling.is_none_or(|end| now >= end) {
+                        continue;
+                    }
+                    stream.before = chosen;
+                }
+            }
+            to_redirect.push(id);
+        }
+        to_redirect
+    }
+
+    fn gone(&mut self, id: u32) {
+        let before = self.streams.remove(&id).and_then(|s| s.before);
+        self.left = before.or(self.left.take());
+    }
+
+    fn before(&self) -> BTreeMap<u32, Option<&Target>> {
+        let streams = self.streams.iter();
+        streams.map(|(&id, s)| (id, s.before.as_ref())).collect()
+    }
+}
+
+/// La sortie choisie pour une appli dont aucun flux ne restait à l'arrêt de la
+/// traduction : à rendre au premier qui revient, tant que voxbridge est ouvert.
+pub(crate) struct Owed {
+    app: String,
+    target: Target,
+    sink_serial: String,
+}
+
+impl Owed {
+    /// La sortie à rendre, si elle est celle de `app`.
+    pub(crate) fn of(&self, app: &str) -> Option<Target> {
+        (self.app == app).then(|| self.target.clone())
+    }
+
+    /// Rend leur sortie aux flux revenus, sauf à ceux qui en ont une autre ;
+    /// vrai : c'est fait.
+    pub(crate) fn pay(
+        &self,
+        metadata: &pw::metadata::Metadata,
+        nodes: &BTreeMap<u32, NodeInfo>,
+        targets: &BTreeMap<u32, Target>,
+    ) -> bool {
+        let apps = app_streams(&self.app, nodes);
+        for id in &apps {
+            if targets.get(id).is_none_or(|t| t.is_ours(&self.sink_serial)) {
+                set_target(metadata, *id, Some(&self.target));
+            }
+        }
+        !apps.is_empty()
+    }
+}
+
 // ------------------------------------------------- état de redirection (M1)
 
 /// Fichier d'état de la redirection en cours (M1) ; absent hors redirection.
@@ -535,6 +647,14 @@ fn state_file() -> Option<PathBuf> {
 pub(crate) struct Target {
     pub kind: Option<String>,
     pub value: String,
+}
+
+impl Target {
+    /// Notre sortie, de numéro de série `serial` : jamais la sortie choisie
+    /// pour une appli, même reposée par WirePlumber.
+    fn is_ours(&self, serial: &str) -> bool {
+        self.value == serial || self.value == REDIRECT_SINK
+    }
 }
 
 /// Rend à `stream` la cible `target` (aucune : la sortie par défaut).
@@ -558,7 +678,7 @@ pub(crate) struct Stale {
 
 /// Format texte : `sink_serial=<serial>` puis une ligne par flux,
 /// `stream=<id>`, suivie de sa cible d'avant : ` <type ou -> <valeur>`.
-fn state_text(sink_serial: &str, streams: &BTreeMap<u32, Option<Target>>) -> String {
+fn state_text(sink_serial: &str, streams: &BTreeMap<u32, Option<&Target>>) -> String {
     let mut text = format!("sink_serial={sink_serial}\n");
     for (id, before) in streams {
         text += &format!("stream={id}");
@@ -570,7 +690,7 @@ fn state_text(sink_serial: &str, streams: &BTreeMap<u32, Option<Target>>) -> Str
     text
 }
 
-fn save_redirect_state(sink_serial: &str, streams: &BTreeMap<u32, Option<Target>>) {
+fn save_redirect_state(sink_serial: &str, streams: &BTreeMap<u32, Option<&Target>>) {
     let Some(path) = state_file() else {
         return;
     };
@@ -620,9 +740,7 @@ fn moved_by_someone_else(
     before: Option<&Target>,
     serial: Option<&str>,
 ) -> bool {
-    current.is_some_and(|t| {
-        Some(t.value.as_str()) != serial && t.value != REDIRECT_SINK && Some(t) != before
-    })
+    current.is_some_and(|t| !t.is_ours(serial.unwrap_or(REDIRECT_SINK)) && Some(t) != before)
 }
 
 /// Rend leur cible d'avant aux flux qui pointent encore vers l'ancien null sink.
@@ -665,6 +783,43 @@ mod tests {
         assert!(!moved(None, Some(&before)));
     }
 
+    /// Un flux qui revient, ou qui arrive pendant la traduction, garde la sortie
+    /// choisie pour l'appli : celle du flux d'avant, ou celle que WirePlumber
+    /// repose juste après notre redirection.
+    #[test]
+    fn a_new_stream_keeps_the_output_chosen_for_the_app() {
+        let target = |value: &str| Target {
+            kind: Some("Spa:Id".into()),
+            value: value.into(),
+        };
+        let (ours, headset, speakers) = (target("90"), target("77"), target("81"));
+        let now = Instant::now();
+        let soon = now + Duration::from_millis(100);
+        let later = now + SETTLING;
+        let at = |id: u32, t: &Target| BTreeMap::from([(id, t.clone())]);
+        let mut r = Redirects::default();
+        let follow = |r: &mut Redirects, id: u32, targets, now| {
+            r.follow(&BTreeSet::from([id]), &targets, "90", now)
+        };
+        // Son choix est déjà connu ; notre redirection revient en écho.
+        assert_eq!(follow(&mut r, 5, at(5, &headset), now), [5]);
+        assert!(follow(&mut r, 5, at(5, &ours), soon).is_empty());
+        // Vidéo suivante : WirePlumber repose la nôtre, le choix est hérité.
+        assert_eq!(follow(&mut r, 6, at(6, &ours), soon), [6]);
+        assert_eq!(r.before(), BTreeMap::from([(6, Some(&headset))]));
+        r.gone(6);
+        assert_eq!(r.left, Some(headset.clone()));
+
+        // Le choix retenu arrive après nous : repris, et redirigé de nouveau.
+        let mut r = Redirects::default();
+        assert_eq!(follow(&mut r, 7, BTreeMap::new(), now), [7]);
+        assert_eq!(follow(&mut r, 7, at(7, &headset), soon), [7]);
+        assert!(follow(&mut r, 7, at(7, &ours), soon).is_empty());
+        // Plus tard, c'est l'utilisateur qui l'envoie ailleurs.
+        assert!(follow(&mut r, 7, at(7, &speakers), later).is_empty());
+        assert_eq!(r.before(), BTreeMap::from([(7, Some(&headset))]));
+    }
+
     #[test]
     fn state_format_roundtrip() {
         let chosen = Target {
@@ -675,11 +830,7 @@ mod tests {
             kind: None,
             value: "sortie avec espaces".into(),
         };
-        let streams = BTreeMap::from([
-            (95, Some(chosen.clone())),
-            (96, None),
-            (97, Some(named.clone())),
-        ]);
+        let streams = BTreeMap::from([(95, Some(&chosen)), (96, None), (97, Some(&named))]);
         let stale = parse_state(&state_text("4515", &streams)).unwrap();
         assert_eq!(stale.sink_serial, "4515");
         assert_eq!(stale.before, BTreeMap::from([(95, chosen), (97, named)]));

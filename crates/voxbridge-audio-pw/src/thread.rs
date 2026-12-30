@@ -583,6 +583,48 @@ mod tests {
         output_of("pactl", args)
     }
 
+    /// Numéro du flux de l'appli `name`, et nom de la sortie où il joue.
+    fn stream_of(name: &str) -> Option<(String, String)> {
+        let list = output_of("env", &["LC_ALL=C", "pactl", "list", "sink-inputs"]);
+        let app = format!("application.name = \"{name}\"");
+        let stream = list.split("\n\n").find(|s| s.contains(&app))?;
+        let id = stream.lines().next()?.rsplit('#').next()?;
+        let sink = stream
+            .lines()
+            .find_map(|l| l.trim().strip_prefix("Sink: "))?;
+        let sinks = pactl(&["list", "short", "sinks"]);
+        let named = sinks.lines().find_map(|l| {
+            let mut fields = l.split('\t');
+            (fields.next()? == sink).then(|| fields.next().unwrap().to_owned())
+        });
+        Some((id.to_owned(), named.unwrap_or_default()))
+    }
+
+    /// Attend que l'appli `name` joue sur `sink`.
+    fn wait_on(name: &str, sink: &str) {
+        for _ in 0..50 {
+            if stream_of(name).is_some_and(|(_, on)| on == sink) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("{:?}, et non « {sink} »", stream_of(name));
+    }
+
+    /// Traduit l'appli `app`, l'original baissé.
+    fn translate(pw: &PwThread, app: &str) {
+        let ring = || rtrb::RingBuffer::<f32>::new(48_000);
+        let setup = IncomingSetup {
+            app: app.into(),
+            output: None,
+            mode: OriginalMix::Ducked { level: 0.2 },
+            engine_rate: 16_000,
+            translation_rate: 24_000,
+            playout: PlayoutConfig::from_ms(24_000, 100, 100, 300),
+        };
+        pw.start_incoming(setup, Some(ring().0), ring().1).unwrap();
+    }
+
     /// Contre un serveur PipeWire (de préférence privé, `PIPEWIRE_RUNTIME_DIR`,
     /// avec `XDG_STATE_HOME` temporaire) :
     /// `cargo test -p voxbridge-audio-pw -- --ignored second_virtual_mic`
@@ -718,41 +760,11 @@ mod tests {
     #[test]
     #[ignore = "serveur PipeWire"]
     fn an_app_moved_during_the_translation_stays_there() {
-        // Numéro et nom de la sortie de l'appli.
-        let app = || {
-            let inputs = pactl(&["list", "short", "sink-inputs"]);
-            let app = inputs.lines().next().expect("appli muette");
-            let mut fields = app.split('\t').map(str::to_owned);
-            let (id, sink) = (fields.next().unwrap(), fields.next().unwrap());
-            let sinks = pactl(&["list", "short", "sinks"]);
-            let named = sinks.lines().find_map(|l| {
-                let mut fields = l.split('\t');
-                (fields.next()? == sink).then(|| fields.next().unwrap().to_owned())
-            });
-            (id, named.unwrap_or_default())
-        };
-        let wait = |sink: &str| {
-            for _ in 0..50 {
-                if app().1 == sink {
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            panic!("sur « {} », et non « {sink} »", app().1);
-        };
+        const APP: &str = "essai-appli";
+        let app = || stream_of(APP).expect("appli muette");
+        let wait = |sink: &str| wait_on(APP, sink);
         let pw = PwThread::spawn().unwrap();
-        let ring = || rtrb::RingBuffer::<f32>::new(48_000);
-        let start = || {
-            let setup = IncomingSetup {
-                app: "essai-appli".into(),
-                output: None,
-                mode: OriginalMix::Ducked { level: 0.2 },
-                engine_rate: 16_000,
-                translation_rate: 24_000,
-                playout: PlayoutConfig::from_ms(24_000, 100, 100, 300),
-            };
-            pw.start_incoming(setup, Some(ring().0), ring().1).unwrap();
-        };
+        let start = || translate(&pw, APP);
         let module = pactl(&["load-module", "module-null-sink", "sink_name=autre_sortie"]);
         let before = app().1;
         // Arrêtée aussitôt lancée, ou une fois redirigée : elle revient.
@@ -777,6 +789,83 @@ mod tests {
         pactl(&["move-sink-input", &app().0, &before]);
         pactl(&["unload-module", module.trim()]);
         assert_eq!(after, "autre_sortie");
+    }
+
+    /// Une appli envoyée sur une sortie à elle la retrouve après la traduction,
+    /// que sa vidéo dure, soit rouverte pendant, ne commence qu'après le départ
+    /// ou finisse avant l'arrêt ; et elle est toujours redirigée entre-temps.
+    #[test]
+    #[ignore = "serveur PipeWire"]
+    fn an_app_finds_its_own_output_again_whenever_its_streams_come_and_go() {
+        const APP: &str = "essai-video";
+        struct Video(std::process::Child);
+        impl Drop for Video {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+                while stream_of(APP).is_some() {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        }
+        let play = || {
+            let mut command = std::process::Command::new("pw-play");
+            let props = format!("{{ application.name={APP} }}");
+            Video(
+                command
+                    .args(["-P", &props, "--raw", "/dev/zero"])
+                    .spawn()
+                    .unwrap(),
+            )
+        };
+        let module = pactl(&["load-module", "module-null-sink", "sink_name=autre_sortie"]);
+        let pw = PwThread::spawn().unwrap();
+        let stop = || pw.stop_incoming().unwrap().wait().unwrap();
+        for (before, after) in [(true, true), (true, false), (false, true)] {
+            for reopened in [false, true] {
+                println!(
+                    "vidéo avant le départ : {before}, à l'arrêt : {after}, rouverte : {reopened}"
+                );
+                let mut video = play();
+                while stream_of(APP).is_none() {
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+                pactl(&[
+                    "move-sink-input",
+                    &stream_of(APP).unwrap().0,
+                    "autre_sortie",
+                ]);
+                wait_on(APP, "autre_sortie");
+                if !before {
+                    drop(video);
+                    translate(&pw, APP);
+                    video = play();
+                } else {
+                    translate(&pw, APP);
+                }
+                wait_on(APP, REDIRECT_SINK);
+                if reopened {
+                    drop(video);
+                    video = play();
+                    wait_on(APP, REDIRECT_SINK);
+                }
+                if after {
+                    stop();
+                    wait_on(APP, "autre_sortie");
+                    drop(video);
+                } else {
+                    drop(video);
+                    stop();
+                }
+                // Sans traduction, et sans qu'on la replace.
+                let next = play();
+                wait_on(APP, "autre_sortie");
+                std::thread::sleep(Duration::from_millis(500));
+                wait_on(APP, "autre_sortie");
+                drop(next);
+            }
+        }
+        pactl(&["unload-module", module.trim()]);
     }
 
     /// Chaque flux ouvert puis fermé, plusieurs fois : rien n'écrit dans la

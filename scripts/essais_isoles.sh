@@ -19,6 +19,7 @@ voxbridge-audio-pw thread::tests::virtual_mic_stays_after_stop
 voxbridge-audio-pw thread::tests::virtual_mic_nobody_waits_for_is_muted
 voxbridge-audio-pw thread::tests::a_microphone_that_comes_and_goes_is_never_replaced
 voxbridge-audio-pw thread::tests::an_app_moved_during_the_translation_stays_there
+voxbridge-audio-pw thread::tests::an_app_finds_its_own_output_again_whenever_its_streams_come_and_go
 voxbridge-audio-pw thread::tests::every_stream_opens_and_closes_again_and_again
 voxbridge-audio-pw thread::tests::a_frozen_server_does_not_hold_the_exit
 voxbridge-app dictation::tests::a_crash_gives_the_microphone_back

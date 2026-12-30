@@ -21,7 +21,7 @@ use voxbridge_core::playout::PlayoutConfig;
 
 use crate::app_capture::SubtitleCapture;
 use crate::graph::{Graph, NodeInfo, PortInfo};
-use crate::incoming::{self, IncomingSession, IncomingSetup, IncomingStats};
+use crate::incoming::{self, IncomingSession, IncomingSetup, IncomingStats, Owed};
 use crate::mic::{self, CaptureStats, MicCapture};
 use crate::speech::{self, SpeechStats};
 use crate::thread::{AppCapture, AudioError, Command, Keepalive, RecordMic};
@@ -50,6 +50,8 @@ pub(crate) struct Loop {
     /// Sens entrant.
     session: Option<IncomingSession>,
     closing: Option<Closing>,
+    /// Sortie d'une appli à rendre à son prochain flux.
+    owed: Option<Owed>,
     captures: AppCaptures,
     mics: Mics,
     /// Micro virtuel du sens sortant : créé au premier départ, gardé jusqu'à
@@ -168,6 +170,7 @@ impl Loop {
             metadata: None,
             session: None,
             closing: None,
+            owed: None,
             captures: AppCaptures::default(),
             mics: Mics::default(),
             virtual_mic: None,
@@ -256,10 +259,13 @@ impl Loop {
         }
     }
 
-    /// Vérification de secours, à intervalle régulier : délai maximal de
-    /// l'arrêt différé, reconnexion d'un micro revenu.
+    /// À intervalle régulier : délai maximal de l'arrêt différé, sortie d'une
+    /// appli reposée par WirePlumber ou à rendre (les métadonnées changent sans
+    /// passer par le registre), reconnexion d'un micro revenu.
     pub(crate) fn on_tick(&mut self) {
         self.finish_closing(false);
+        self.sync_session();
+        self.pay_owed();
         for capture in self.mics.each() {
             capture.retry_reconnect(Instant::now());
         }
@@ -401,6 +407,20 @@ impl Loop {
         self.speech = None;
     }
 
+    /// Une fois la sortie virtuelle partie : avant, WirePlumber la reposerait.
+    fn pay_owed(&mut self) {
+        let graph = self.graph.borrow();
+        let paid = match (&self.owed, &self.metadata, &self.closing) {
+            (Some(owed), Some((_, metadata)), None) => {
+                owed.pay(metadata, &graph.nodes, &graph.targets)
+            }
+            _ => false,
+        };
+        if paid {
+            self.owed = None;
+        }
+    }
+
     fn metadata(&self) -> Option<&Metadata> {
         self.metadata.as_ref().map(|(_, metadata)| metadata)
     }
@@ -419,6 +439,14 @@ impl Loop {
     /// Applique la session entrante et les captures d'applis à l'état courant
     /// du graphe.
     fn sync(&mut self) {
+        self.sync_session();
+        let graph = self.graph.borrow();
+        for capture in self.captures.running.values_mut() {
+            capture.sync(&self.core, &graph.nodes, &graph.ports);
+        }
+    }
+
+    fn sync_session(&mut self) {
         let graph = self.graph.borrow();
         if let Some(session) = &mut self.session {
             session.sync(
@@ -428,9 +456,6 @@ impl Loop {
                 &graph.targets,
                 self.metadata.as_ref().map(|(_, metadata)| metadata),
             );
-        }
-        for capture in self.captures.running.values_mut() {
-            capture.sync(&self.core, &graph.nodes, &graph.ports);
         }
     }
 
@@ -503,9 +528,19 @@ impl Loop {
                 tr!("audio-pw_thread.an_incoming_stream_is_already_active").into(),
             ));
         }
-        let (session, stats) =
-            IncomingSession::start(&self.core, setup, engine_producer, translation_consumer)?;
+        let owed = self.owed.as_ref().and_then(|o| o.of(&setup.app));
+        let resumed = owed.is_some();
+        let (session, stats) = IncomingSession::start(
+            &self.core,
+            setup,
+            owed,
+            engine_producer,
+            translation_consumer,
+        )?;
         self.session = Some(session);
+        if resumed {
+            self.owed = None;
+        }
         self.sync();
         Ok(stats)
     }
@@ -551,6 +586,7 @@ impl Loop {
             return;
         };
         session.restore(self.metadata(), &self.graph.borrow().targets);
+        self.owed = session.owed().or(self.owed.take());
         if session.redirects() {
             let wait = Wait::new(Instant::now());
             self.closing = Some(Closing {
