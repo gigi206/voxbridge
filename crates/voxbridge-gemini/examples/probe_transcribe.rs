@@ -27,6 +27,11 @@ async fn main() -> Result<()> {
     });
     let key = std::env::var("GEMINI_API_KEY").context("GEMINI_API_KEY absente")?;
     let mut r = hound::WavReader::open(&wav)?;
+    let spec = r.spec();
+    anyhow::ensure!(
+        spec.sample_rate == 16_000 && spec.channels == 1,
+        "WAV attendu : 16 kHz mono ({spec:?})"
+    );
     let samples: Vec<f32> = r
         .samples::<i16>()
         .map(|s| s.map(|v| f32::from(v) / 32768.0))

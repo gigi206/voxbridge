@@ -70,9 +70,10 @@ REC_START=$(date +%s.%N)
 ) &
 PLAY_PID=$!
 
+CODE=0
 END=$((SECONDS + DURATION))
 while ((SECONDS < END)); do
-    kill -0 "$VB_PID" 2>/dev/null || { echo "voxbridge s'est arrêté"; break; }
+    kill -0 "$VB_PID" 2>/dev/null || { echo "voxbridge s'est arrêté avant la fin"; CODE=1; break; }
     {
         echo "=== $(date +%T) RSS $(ps -o rss= -p "$VB_PID") ko"
         [[ $ENGINE == hibiki ]] && nvidia-smi --query-gpu=memory.used --format=csv,noheader
@@ -89,9 +90,10 @@ REC_PID=""
 echo "--- rotations et incidents"
 grep -E "info :|incident|ERREUR|état : (Reconnecting|Stopped)" "$LOG" || true
 echo "--- dernier état"
-grep -E "entrée [-0-9]+ dB /" "$LOG" | tail -1
+grep -E "entrée [-0-9]+ dB /" "$LOG" | tail -1 || true
 echo "--- mémoire (première et dernière mesure)"
-grep RSS "$SYS" | sed -n '1p;$p'
+grep RSS "$SYS" | sed -n '1p;$p' || true
 echo "enregistrement démarré à $REC_START s (epoch Unix)"
 grep -m1 "origine du journal" "$LOG" || true
 echo "journal : $LOG | enregistrement : $REC | système : $SYS"
+exit "$CODE"
