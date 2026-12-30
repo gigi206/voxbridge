@@ -242,6 +242,10 @@ pub(crate) fn spell(word: &str) -> String {
     names.join("-")
 }
 
+/// Noms féminins qui se comptent, sans se numéroter (« exercices 1 à 3
+/// page 42 »).
+const COUNTED: &str = "années?|journées?|nuits?|semaines?|fois|personnes?|cuillères?|cuillerées?|pincées?|gousses?|gouttes?|tranches?|tasses?|boîtes?|bouteilles?|feuilles?|branches?|bottes?|noix|carottes?|pommes?|tomates?|courgettes?|aubergines?|échalotes?|oranges?|étoiles?";
+
 type Rule = (Regex, Box<dyn Fn(&Captures, &str) -> String + Send + Sync>);
 fn rule(p: &str, f: impl Fn(&Captures) -> String + Send + Sync + 'static) -> Rule {
     rule_before(p, move |c, _| f(c))
@@ -784,6 +788,17 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         // Intervalles, avant que les heures, unités et monnaies n'écrivent
         // le second nombre en mots (« 10-20 km »).
         rule(r"(\d)~[-–](\d)", |c| format!("{} à {}", &c[1], &c[2])),
+        // « 1 à 2 fois », « 1 ou 2 heures » ; pas « 0,1 à 2 fois », ni « la zone
+        // 1 à 2 minutes du centre ».
+        rule(
+            &format!(
+                r"(\d[,.]|\d~à~|[nN][°º]~|\b(?:[eé]tage|[éÉ]tape|[gG]roupe|[hH]all|[lL]igne|[lL]ot|[nN]iveau|[pP]orte|[qQ]uai|[tT]erminal|[zZ]one) )?\b1 (à|ou) (\d+~(?:{COUNTED}|parts|heures?|h|minutes?|min|secondes?|tonnes?)\b)"
+            ),
+            |c| match c.get(1) {
+                Some(_) => c[0].into(),
+                None => format!("une {} {}", &c[2], &c[3]),
+            },
+        ),
         rule(r"\b4[x×]4\b", |_| "quatre quatre".into()),
         // « 1920×1080 ».
         rule(r"(\d{3})[×x](\d{3})", |c| {
@@ -1159,7 +1174,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         // « 81 tables » : féminin des noms les plus courants. Pas celui d'une
         // décimale (« 2,1 fois ») ; au singulier, « 21 place Bellecour » est une
         // adresse.
-        rule(r"\b(\d+,)?(\d*1)~(années?|fois|pages?|personnes?|places?|semaines?|voix|femmes?|filles?|chaises?|tables?|lignes?|photos?|questions?|réponses?|chambres?|voitures?|villes?|langues?|phrases?|cuillères?|cuillerées?|pincées?|gousses?|gouttes?|tranches?|tasses?|boîtes?|bouteilles?|feuilles?|parts|nuits?|étoiles?)\b",
+        rule(&format!(r"\b(\d+,)?(\d*1)~({COUNTED}|pages?|places?|voix|femmes?|filles?|chaises?|tables?|lignes?|photos?|questions?|réponses?|chambres?|voitures?|villes?|langues?|phrases?|parts)\b"),
             |c| match c.get(1) {
                 None if &c[2] == "1" || c[3].ends_with(['s', 'x']) => format!("{} {}", gender(&c[2], true), &c[3]),
                 _ => c[0].into(),
