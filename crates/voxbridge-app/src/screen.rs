@@ -259,7 +259,7 @@ impl Screen {
     fn feed(&self, stop: &AtomicBool) {
         let overlay = &self.0.overlay;
         // Ce que montre la fenêtre en marche (rien de sûr après un échec).
-        let mut sent: Option<Vec<Line>> = None;
+        let mut sent: Option<(Vec<Line>, Option<Phrase>)> = None;
         let mut asking: BTreeSet<u64> = BTreeSet::new();
         let mut told: BTreeSet<u64> = BTreeSet::new();
         while !stop.load(Ordering::Relaxed) {
@@ -279,11 +279,11 @@ impl Screen {
                 }
             }
             asking = now;
-            let lines = lines_of(&snaps);
-            let blank = sent.is_none() && lines.is_empty();
-            if sent.as_ref() != Some(&lines) && !blank {
-                match overlay.send(&Order::Lines(lines.clone())) {
-                    Ok(()) => sent = Some(lines),
+            let shown = lines_of(&snaps);
+            let blank = sent.is_none() && shown.0.is_empty();
+            if sent.as_ref() != Some(&shown) && !blank {
+                match overlay.send(&Order::Lines(shown.0.clone())) {
+                    Ok(()) => sent = Some(shown),
                     Err(OverlayError::Closed) => {}
                     Err(OverlayError::Failed(why)) => {
                         sent = None;
@@ -329,8 +329,8 @@ fn shown_tracks(snaps: &[Snap]) -> Vec<Vec<Track>> {
 
 /// Lignes à montrer : chaque texte verrouillé une fois (la séance peut
 /// servir à plusieurs inscriptions) ; ce fil est le seul à en tenir
-/// plusieurs à la fois.
-fn lines_of(snaps: &[Snap]) -> Vec<Line> {
+/// plusieurs à la fois. Avec elles, la phrase la plus récente.
+fn lines_of(snaps: &[Snap]) -> (Vec<Line>, Option<Phrase>) {
     let tracks = shown_tracks(snaps);
     let mut texts: Vec<&SharedTranscript> = Vec::new();
     let mut index = Vec::with_capacity(snaps.len());
@@ -352,6 +352,7 @@ fn lines_of(snaps: &[Snap]) -> Vec<Line> {
         .zip(index)
         .filter(|((_, tracks), _)| !tracks.is_empty())
         .map(|((snap, tracks), i)| View {
+            id: snap.id,
             t: &guards[i],
             tracks,
             mode: snap.mode,
@@ -362,8 +363,13 @@ fn lines_of(snaps: &[Snap]) -> Vec<Line> {
     select(&views)
 }
 
+/// Une phrase, provisoire ou finie : inscription, piste, numéro.
+type Phrase = (u64, Track, u64);
+
 /// Pistes d'un texte à montrer, et comment.
 struct View<'a> {
+    /// Son inscription.
+    id: u64,
     t: &'a Transcript,
     tracks: Vec<Track>,
     mode: OnScreen,
@@ -377,8 +383,9 @@ struct View<'a> {
 /// s'arrête, les ferait revenir longtemps après. Le nom
 /// de la voix est donné quand les deux voix sont montrées ou que plusieurs
 /// interlocuteurs sont distingués ; ce qui a été entendu, quand la page le
-/// demande et qu'il diffère du texte.
-fn select(views: &[View<'_>]) -> Vec<Line> {
+/// demande et qu'il diffère du texte. Avec elles, la phrase la plus récente :
+/// la même réponse redite donne les mêmes lignes, et reste à montrer.
+fn select(views: &[View<'_>]) -> (Vec<Line>, Option<Phrase>) {
     // La superposition reste sombre, quel que soit le thème de la fenêtre.
     let dark = theme::col::overlay();
     let voices: BTreeSet<Voice> = views
@@ -389,8 +396,8 @@ fn select(views: &[View<'_>]) -> Vec<Line> {
         || views
             .iter()
             .any(|v| v.tracks.iter().any(|&t| v.t.distinguished(t)));
-    // Chaque ligne et son âge.
-    let mut items: Vec<(f64, Line)> = Vec::new();
+    // Chaque ligne, son âge et sa phrase.
+    let mut items: Vec<(f64, Phrase, Line)> = Vec::new();
     for v in views {
         let original = v.mode == OnScreen::WithOriginal;
         for &track in &v.tracks {
@@ -412,6 +419,7 @@ fn select(views: &[View<'_>]) -> Vec<Line> {
                 };
                 items.push((
                     v.now - e.arrived,
+                    (v.id, track, e.id),
                     Line {
                         label: named.then(|| display_label(&v.t.label(e), true)),
                         color: speaker_color(v.t, track, v.t.speaker(e), dark),
@@ -423,6 +431,7 @@ fn select(views: &[View<'_>]) -> Vec<Line> {
             if let Some(p) = partial {
                 items.push((
                     v.now - p.arrived,
+                    (v.id, track, p.id),
                     Line {
                         label: named.then(|| display_label(&v.t.partial_label(track), true)),
                         color: speaker_color(v.t, track, v.t.partial_speaker(track), dark),
@@ -436,17 +445,16 @@ fn select(views: &[View<'_>]) -> Vec<Line> {
         }
     }
     items.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let Some(newest) = items.last().map(|(age, _)| *age) else {
-        return Vec::new();
+    let Some(&(newest, phrase, _)) = items.last().filter(|(age, ..)| *age <= RECENT) else {
+        return (Vec::new(), None);
     };
-    if newest > RECENT {
-        return Vec::new();
-    }
     let from = items.len().saturating_sub(2);
     let last = items.drain(from..);
-    last.filter(|(age, _)| age - newest <= RECENT)
-        .map(|(_, l)| l)
-        .collect()
+    let lines = last
+        .filter(|(age, ..)| age - newest <= RECENT)
+        .map(|(_, _, l)| l)
+        .collect();
+    (lines, Some(phrase))
 }
 
 /// Ce qui a été entendu de la phrase `id` de `track`, pas encore rattaché,
@@ -480,12 +488,17 @@ mod tests {
 
     fn view<'a>(t: &'a Transcript, tracks: &[Track], mode: OnScreen) -> View<'a> {
         View {
+            id: 0,
             t,
             tracks: tracks.to_vec(),
             mode,
             since: 0.0,
             now: 0.0,
         }
+    }
+
+    fn shown_lines(views: &[View<'_>]) -> Vec<Line> {
+        select(views).0
     }
 
     const THEM: Track = Track::Conversation(Voice::Them);
@@ -497,13 +510,13 @@ mod tests {
     fn the_two_latest_arrivals_are_shown_oldest_first() {
         let mut t = Transcript::default();
         let both = [THEM, ME];
-        assert!(select(&[view(&t, &both, OnScreen::Translation)]).is_empty());
+        assert!(shown_lines(&[view(&t, &both, OnScreen::Translation)]).is_empty());
         final_text(&mut t, THEM, 1, "un", 3.0);
         final_text(&mut t, THEM, 2, "deux", 5.0);
         final_text(&mut t, THEM, 3, "trois", 7.0);
         let them = [THEM];
         assert_eq!(
-            texts(&select(&[view(&t, &them, OnScreen::Translation)])),
+            texts(&shown_lines(&[view(&t, &them, OnScreen::Translation)])),
             ["deux", "trois"]
         );
         // Texte provisoire de l'autre voie, plus récent.
@@ -512,14 +525,14 @@ mod tests {
             text: "en cours".into(),
         };
         t.apply(Voice::Me, &partial, 8.0);
-        let lines = select(&[view(&t, &both, OnScreen::Translation)]);
+        let lines = shown_lines(&[view(&t, &both, OnScreen::Translation)]);
         assert_eq!(texts(&lines), ["trois", "en cours"]);
         // Deux voix montrées : noms donnés, tels qu'à l'écran (« Vous »).
         assert_eq!(lines[0].label.as_deref(), Some("Interlocuteur"));
         assert_eq!(lines[1].label.as_deref(), Some("Vous"));
         // Une voix : pas de nom.
         assert_eq!(
-            select(&[view(&t, &them, OnScreen::Translation)])[0].label,
+            shown_lines(&[view(&t, &them, OnScreen::Translation)])[0].label,
             None
         );
     }
@@ -530,7 +543,7 @@ mod tests {
         final_text(&mut t, THEM, 1, "ancienne", 3.0);
         final_text(&mut t, THEM, 2, "nouvelle", 3.0 + RECENT + 1.0);
         assert_eq!(
-            texts(&select(&[view(&t, &[THEM], OnScreen::Translation)])),
+            texts(&shown_lines(&[view(&t, &[THEM], OnScreen::Translation)])),
             ["nouvelle"]
         );
     }
@@ -546,12 +559,34 @@ mod tests {
                 now,
                 ..view(t, &[THEM], OnScreen::Translation)
             };
-            texts(&select(&[v])).join(" / ")
+            texts(&shown_lines(&[v])).join(" / ")
         };
         // L'âge de la précédente seule n'y change rien.
         assert_eq!(shown(&t, 13.0), "avant / dernière");
         assert_eq!(shown(&t, 20.0), "avant / dernière");
         assert_eq!(shown(&t, 22.0), "");
+    }
+
+    /// « Oui. » dit trois fois : mêmes lignes à la troisième, mais une autre
+    /// phrase, à montrer aussi ; confirmée telle quelle, elle ne l'est pas deux
+    /// fois.
+    #[test]
+    fn the_same_answer_said_again_is_another_sentence() {
+        let mut t = Transcript::default();
+        let mut shown = Vec::new();
+        for (id, at) in [(1, 0.0), (2, 7.0), (3, 14.0)] {
+            let partial = SttEvent::Partial {
+                id,
+                text: "Oui.".into(),
+            };
+            t.apply(THEM, &partial, at);
+            let before = select(&[view(&t, &[THEM], OnScreen::Translation)]);
+            final_text(&mut t, THEM, id, "Oui.", at + 0.5);
+            let after = select(&[view(&t, &[THEM], OnScreen::Translation)]);
+            assert!(before == after, "phrase {id}");
+            shown.push(after);
+        }
+        assert!(shown[1].0 == shown[2].0 && shown[1].1 != shown[2].1);
     }
 
     #[test]
@@ -562,7 +597,7 @@ mod tests {
             text: "bonjour à".into(),
         };
         t.apply(Voice::Them, &partial, 2.0);
-        let shown = |t: &Transcript| select(&[view(t, &[THEM], OnScreen::Translation)]);
+        let shown = |t: &Transcript| shown_lines(&[view(t, &[THEM], OnScreen::Translation)]);
         assert_eq!(texts(&shown(&t)), ["bonjour à"]);
         final_text(&mut t, THEM, 4, "Bonjour à tous.", 3.0);
         assert_eq!(texts(&shown(&t)), ["Bonjour à tous."]);
@@ -575,11 +610,11 @@ mod tests {
         final_text(&mut t, THEM, 1, "avant l'arrêt", 3.0);
         let mut v = view(&t, &[THEM], OnScreen::Translation);
         v.since = 4.0;
-        assert!(select(&[v]).is_empty());
+        assert!(shown_lines(&[v]).is_empty());
         final_text(&mut t, THEM, 2, "après la reprise", 5.0);
         let mut v = view(&t, &[THEM], OnScreen::Translation);
         v.since = 4.0;
-        assert_eq!(texts(&select(&[v])), ["après la reprise"]);
+        assert_eq!(texts(&shown_lines(&[v])), ["après la reprise"]);
     }
 
     /// Texte d'un flux traduit : traduction puis texte d'origine.
@@ -614,7 +649,7 @@ mod tests {
             view(&mine, &[MY_VOICE], OnScreen::Translation),
             view(&app, &[APP], OnScreen::WithOriginal),
         ];
-        let lines = select(&views);
+        let lines = shown_lines(&views);
         assert_eq!(texts(&lines), ["Bonjour.", "Hi, how are you?"]);
         assert_eq!(lines[0].label.as_deref(), Some("Interlocuteur"));
         assert_eq!(lines[1].label.as_deref(), Some("Vous"));
@@ -637,15 +672,15 @@ mod tests {
             },
             2.1,
         );
-        let lines = select(&[view(&t, &[APP], OnScreen::WithOriginal)]);
+        let lines = shown_lines(&[view(&t, &[APP], OnScreen::WithOriginal)]);
         assert_eq!(lines[0].heard.as_deref(), Some("It is true"));
         assert_eq!(
-            select(&[view(&t, &[APP], OnScreen::Translation)])[0].heard,
+            shown_lines(&[view(&t, &[APP], OnScreen::Translation)])[0].heard,
             None
         );
         // Déjà dans la langue de la traduction : écrit une fois.
         translated(&mut t, APP, 1, "D'accord.", "d'accord", 3.0);
-        let lines = select(&[view(&t, &[APP], OnScreen::WithOriginal)]);
+        let lines = shown_lines(&[view(&t, &[APP], OnScreen::WithOriginal)]);
         assert_eq!(lines[1].heard, None);
         // Chaîne locale : la phrase suivante s'entend pendant que la 2 se
         // traduit ; son début ne se montre pas au-dessus de la 2.
@@ -660,7 +695,7 @@ mod tests {
         };
         t.apply(APP, &partial, 4.2);
         let newest = |t: &Transcript| {
-            let lines = select(&[view(t, &[APP], OnScreen::WithOriginal)]);
+            let lines = shown_lines(&[view(t, &[APP], OnScreen::WithOriginal)]);
             lines.last().and_then(|l| l.heard.clone())
         };
         assert_eq!(newest(&t).as_deref(), Some("Then we left"));
@@ -711,7 +746,7 @@ mod tests {
         drop(page);
         assert_eq!(screen.state().shown.len(), 1);
         assert!(screen.state().feed.is_some());
-        assert!(lines_of(&screen.snapshot()).is_empty());
+        assert!(lines_of(&screen.snapshot()).0.is_empty());
         drop(kept);
         assert!(screen.state().feed.is_none());
     }

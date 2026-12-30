@@ -605,10 +605,9 @@ impl Overlay {
             }
         };
         self.heard_seen |= lines.iter().any(|l| l.heard.is_some());
-        if lines != self.lines {
-            self.lines = lines;
-            self.changed = Instant::now();
-        }
+        // Envoyées de nouveau, les mêmes lignes disent une autre phrase.
+        self.lines = lines;
+        self.changed = Instant::now();
     }
 
     fn lines_visible(&self) -> bool {
