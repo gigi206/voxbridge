@@ -12,6 +12,10 @@ use super::{AppProfile, DictationSettings};
 /// Rien ne dit qu'il est encore voulu, et ce qui serait entendu serait tapé.
 const HANDS_FREE_WAIT: Duration = Duration::from_secs(5);
 
+/// Mains libres : un appui qui suit de si peu l'arrêt par le silence voulait
+/// arrêter ; rouvrir le micro taperait ce qui n'est plus dicté.
+const SAME_STOP: Duration = Duration::from_millis(500);
+
 pub(super) enum Cmd {
     Press(Press),
     Release,
@@ -66,6 +70,8 @@ pub(super) struct Waiting {
     held: Option<Press>,
     /// Un appui est passé sans être écouté.
     lost: bool,
+    /// Mains libres : l'écoute s'est arrêtée d'elle-même.
+    pub stopped_alone: Option<Instant>,
     pub update: Option<Box<Update>>,
     pub models_changed: bool,
     pub quit: bool,
@@ -99,10 +105,16 @@ impl Waiting {
     /// Ce qu'une commande du raccourci ou du bouton veut dire. Elle concerne
     /// l'appui qui attend, sinon celui qu'on écoute (`listening` : en mains
     /// libres ?), sinon celui qu'elle porte : chacun a sa façon de dicter. En
-    /// mains libres, seuls les appuis comptent.
-    pub fn hear(&self, cmd: Cmd, listening: Option<bool>, base: DictationTrigger) -> Option<Cmd> {
+    /// mains libres, seuls les appuis comptent, et celui qui redemande un arrêt
+    /// déjà fait ne dit rien.
+    pub fn hear(
+        &mut self,
+        cmd: Cmd,
+        listening: Option<bool>,
+        base: DictationTrigger,
+    ) -> Option<Cmd> {
         let current = self.held.as_ref().map(|p| p.hands_free(base)).or(listening);
-        match cmd {
+        let meant = match cmd {
             Cmd::Release if current == Some(true) => None,
             Cmd::PressAgain(press) => Some(if current.unwrap_or_else(|| press.hands_free(base)) {
                 Cmd::Press(press)
@@ -110,7 +122,12 @@ impl Waiting {
                 Cmd::Release
             }),
             cmd => Some(cmd),
-        }
+        };
+        meant.filter(|cmd| {
+            let Cmd::Press(press) = cmd else { return true };
+            let same_stop = self.stopped_alone.take_if(|_| press.hands_free(base));
+            same_stop.is_none_or(|t| press.at.saturating_duration_since(t) > SAME_STOP)
+        })
     }
 
     /// Garde ce qui n'est pas un appui.
@@ -297,9 +314,40 @@ mod tests {
         assert_eq!(waiting.next(HOLD, Instant::now()), (None, true));
     }
 
+    /// L'appui qui suit de peu l'arrêt par le silence le demandait aussi ;
+    /// plus tard, ou le suivant, il ouvre le micro.
+    #[test]
+    fn a_press_just_after_the_silence_stops_nothing_and_opens_nothing() {
+        let stop = Instant::now();
+        let at = |ms| Press {
+            at: stop + Duration::from_millis(ms),
+            ..press(true)
+        };
+        let opens = |waiting: &mut Waiting, ms| {
+            let (tx, rx) = mpsc::channel();
+            tx.send(Cmd::Press(at(ms))).unwrap();
+            waiting.catch_up(&rx, FREE);
+            let (held, lost) = waiting.next(FREE, stop + Duration::from_secs(1));
+            assert!(!lost);
+            held.is_some()
+        };
+        let stopped = || Waiting {
+            stopped_alone: Some(stop),
+            ..Waiting::default()
+        };
+        let mut waiting = stopped();
+        assert!(!opens(&mut waiting, 200));
+        assert!(opens(&mut waiting, 400));
+        assert!(opens(&mut stopped(), 800));
+        // Arrêté par un appui : le suivant ouvre, si proche soit-il.
+        assert!(opens(&mut Waiting::default(), 200));
+        // « Maintenir » : un appui est toujours une nouvelle phrase.
+        assert!(stopped().hear(Cmd::Press(at(200)), None, HOLD).is_some());
+    }
+
     #[test]
     fn hands_free_only_counts_presses() {
-        let idle = Waiting::default();
+        let mut idle = Waiting::default();
         assert!(idle.hear(Cmd::Release, Some(true), HOLD).is_none());
         assert!(matches!(
             idle.hear(Cmd::Release, Some(false), FREE),

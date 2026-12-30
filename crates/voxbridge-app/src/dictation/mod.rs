@@ -786,6 +786,7 @@ impl Worker {
                     && l.hands_free.as_ref().is_some_and(|h| h.over(l.opened, now))
                 {
                     l.released_at = Some(now);
+                    waiting.stopped_alone = Some(now);
                 }
                 if l.released_at.is_some_and(|t| t.elapsed() >= RELEASE_TAIL) {
                     let l = listening.take().expect("appui en cours");
