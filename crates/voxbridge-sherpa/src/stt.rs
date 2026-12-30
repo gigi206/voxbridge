@@ -15,7 +15,9 @@ use voxbridge_core::i18n::tr;
 use voxbridge_core::stt::{STT_RATE, SttEvent, join_segments};
 use voxbridge_core::text::{sentence_ends, terminal};
 
-use crate::asr::{CohereWorker, MIN_SPEECH, Nemotron, NemotronStream, VAD_WINDOW, Vad, VadEvent};
+use crate::asr::{
+    CohereWorker, MIN_SPEECH, Nemotron, NemotronStream, Reply, VAD_WINDOW, Vad, VadEvent,
+};
 
 /// Le fil de Cohere s'est arrêté avant de rendre son texte.
 pub fn cohere_stopped() -> String {
@@ -260,7 +262,7 @@ struct Pending {
 struct Part {
     id: u64,
     range: Range<usize>,
-    reply: mpsc::Receiver<Result<String, String>>,
+    reply: Reply,
     result: Option<Result<String, String>>,
 }
 
@@ -333,7 +335,7 @@ struct Redecoded {
     start: usize,
     asked: usize,
     /// Une seule transcription à la fois : un processeur lent en fait moins.
-    reply: Option<mpsc::Receiver<Result<String, String>>>,
+    reply: Option<Reply>,
     text: String,
 }
 
@@ -927,7 +929,8 @@ pub struct CohereDictation {
     boundary: usize,
     /// Parole entendue depuis `boundary`.
     speech: bool,
-    jobs: Vec<mpsc::Receiver<Result<String, String>>>,
+    /// Morceaux envoyés.
+    jobs: Vec<(Range<usize>, Reply)>,
 }
 
 impl CohereDictation {
@@ -969,39 +972,44 @@ impl CohereDictation {
             return;
         }
         if self.speech {
-            let chunk = self.audio.range(self.boundary..at);
-            self.jobs.push(self.cohere.submit(chunk, &self.lang));
+            let range = self.boundary..at;
+            let job = self
+                .cohere
+                .submit(self.audio.range(range.clone()), &self.lang);
+            self.jobs.push((range, job));
         }
         self.boundary = at;
         self.speech = self.vad.speaking();
     }
 
+    /// Les mots de `range`, même très courts, sans le silence autour.
+    fn short_words(&self, range: Range<usize>) -> Option<Vec<f32>> {
+        let sound = self.audio.range(range);
+        let words = self.vad.short_words(&sound)?;
+        Some(sound[widened(&words, None, None, sound.len())].to_vec())
+    }
+
     /// Relâchement : dernier morceau, puis texte complet (attend Cohere).
     pub fn finish(mut self) -> Result<String, String> {
-        let rest = self.boundary..self.audio.end();
-        let sound = self.audio.range(rest.clone());
-        self.speech |= !self.vad.flush().is_empty();
+        let end = self.audio.end();
         // Un mot très court (« oui ») est sous le seuil du détecteur : seul, il
         // est transcrit d'office ; après d'autres, s'il s'entend.
-        let words = if self.speech {
-            None
-        } else {
-            self.vad.short_words(&sound)
-        };
-        self.speech |= words.is_some() || self.jobs.is_empty();
-        self.cut(rest.end);
-        let written = |job: mpsc::Receiver<_>| job.recv().map_err(|_| cohere_stopped())?;
+        self.speech |= !self.vad.flush().is_empty()
+            || self.jobs.is_empty()
+            || self.short_words(self.boundary..end).is_some();
+        self.cut(end);
+        let written = |job: Reply| job.recv().map_err(|_| cohere_stopped())?;
         let mut texts = Vec::new();
-        for job in self.jobs {
-            texts.push(written(job)?);
-        }
-        // Cohere oublie souvent ce mot dans un long silence : redemandé sans lui.
-        if let Some(words) = words
-            && texts.last().is_some_and(|text| text.trim().is_empty())
-        {
-            let words = widened(&words, None, None, sound.len());
-            let job = self.cohere.submit(sound[words].to_vec(), &self.lang);
-            texts.push(written(job)?);
+        for (range, job) in std::mem::take(&mut self.jobs) {
+            let mut text = written(job)?;
+            // Cohere oublie souvent un mot court dans un long silence :
+            // redemandé sans lui.
+            if text.trim().is_empty()
+                && let Some(words) = self.short_words(range)
+            {
+                text = written(self.cohere.submit(words, &self.lang))?;
+            }
+            texts.push(text);
         }
         Ok(join_segments(&texts, &self.lang))
     }
@@ -1489,17 +1497,24 @@ mod tests {
         let sentences: Vec<String> = text.split('.').map(plain).collect();
         assert_eq!(sentences, [SENTENCES[0], SENTENCES[1], ""], "{text}");
 
-        // Un mot très court, dit après une pause ; les mains libres n'arrêtent
-        // la dictée que trois secondes après lui, trop de silence pour Cohere.
+        // Un mot très court dans trop de silence pour Cohere : les mains libres
+        // n'arrêtent la dictée que trois secondes après lui, et l'on peut
+        // réfléchir longtemps avant.
         let room = |seconds: usize| calm_room(seconds * RATE).into_iter().map(|s| s / 10.0);
-        let [sentence, word] = said(["Je viendrai demain matin", "Stop"]);
-        for after in [0, 3] {
-            let sound = sentence.iter().copied().chain(room(2)).chain(word.clone());
-            let sound: Vec<f32> = sound.chain(room(after)).collect();
+        let [sentence, stop, no] = said(["Je viendrai demain matin", "Stop", "Non"]);
+        for (before, word, after, written) in [
+            (2, &stop, 0, "stop"),
+            (2, &stop, 3, "stop"),
+            (10, &no, 2, "non"),
+        ] {
+            let sound = sentence.iter().copied().chain(room(before));
+            let sound = sound.chain(word.iter().copied()).chain(room(after));
+            let sound: Vec<f32> = sound.collect();
             let mut dictation = CohereDictation::new(worker.clone(), vad(), "fr");
             sound.chunks(RATE / 10).for_each(|b| dictation.push(b));
             let text = dictation.finish().unwrap();
-            assert_eq!(plain(&text), "je viendrai demain matin stop", "{text}");
+            let expected = format!("je viendrai demain matin {written}");
+            assert_eq!(plain(&text), expected, "{text}");
         }
 
         for quiet in [vec![0.0; 2 * RATE], calm_room(2 * RATE)] {

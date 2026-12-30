@@ -597,6 +597,9 @@ struct Job {
     reply: mpsc::Sender<Result<String, String>>,
 }
 
+/// Texte à venir d'un son envoyé à Cohere.
+pub type Reply = mpsc::Receiver<Result<String, String>>;
+
 /// Cohere dans son propre fil : la dictée et les sous-titres ont chacun le
 /// leur. Le dernier exemplaire lâché, le fil finit son travail en cours,
 /// abandonne les autres et libère le modèle.
@@ -657,7 +660,7 @@ impl CohereWorker {
     }
 
     /// Soumet un énoncé ; le texte arrive sur le récepteur rendu.
-    pub fn submit(&self, samples: Vec<f32>, lang: &str) -> mpsc::Receiver<Result<String, String>> {
+    pub fn submit(&self, samples: Vec<f32>, lang: &str) -> Reply {
         let (reply, rx) = mpsc::channel();
         // Fil arrêté : la réponse, lâchée ici, se ferme aussitôt.
         let _ = self.0.jobs.send(Job {
@@ -800,10 +803,10 @@ impl Vad {
         self.speaking
     }
 
-    /// Mots très courts (« non », « ok »), du premier au dernier, dans `samples`
-    /// où ce détecteur n'a rien entendu. Une touche, un ronflement n'en sont
-    /// pas ; pour Silero 4, un souffle en est souvent un, qui donne rarement du
-    /// texte. Dans le doute, tout.
+    /// Ce qui se dit dans `samples`, du premier mot au dernier, même très courts
+    /// (« non », « ok ») et sous le seuil de ce détecteur. Une touche, un
+    /// ronflement n'en sont pas ; pour Silero 4, un souffle en est souvent un,
+    /// qui donne rarement du texte. Dans le doute, tout.
     pub fn short_words(&self, samples: &[f32]) -> Option<Range<usize>> {
         let longest = samples.len() as f32 / STT_RATE as f32;
         let Ok(mut vad) = Self::create(&self.model, MIN_WORD, MIN_SPEECH, longest.max(1.0)) else {
