@@ -171,9 +171,10 @@ fn combo(
             all.extend(none.map(|_| None));
             all.extend(found.iter().map(|r| Some(Lang::new(r.code))));
             all.extend(typed.iter().cloned().map(Some));
+            // Choix absent de la liste (code tapé) : rien n'est allumé, Entrée
+            // le garde.
             let current = all.iter().position(|l| l == value);
-            let (cursor, moved) = search.cursor(ui, all.len(), Some(current.unwrap_or(0)));
-            let cursor = cursor.unwrap_or(0);
+            let (cursor, moved) = search.cursor(ui, all.len(), current);
             let mut rows = Rows::new(cursor, search.fresh() || moved);
             if let Some(label) = none {
                 rows.row(ui, label, None);
@@ -196,7 +197,7 @@ fn combo(
                         ui.label(theme::hint(tr!("language_picker.no_language_found")));
                     }
                 });
-            let picked = rows.clicked().or(search.enter().then_some(cursor));
+            let picked = rows.clicked().or(cursor.filter(|_| search.enter()));
             if let Some(choice) = picked.and_then(|i| all.get(i)) {
                 value.clone_from(choice);
                 ui.close();
@@ -505,13 +506,13 @@ mod tests {
         assert_eq!(pick("fr-FR", "cy", &[]), "fr-FR");
         // « automatique » gardé par Gemini reste affiché avec Cohere.
         assert_eq!(pick("auto", "klingon", &[LocalAsr::Cohere]), "auto");
+        assert_eq!(pick("auto", "", &[LocalAsr::Cohere]), "auto");
     }
 
     #[test]
     fn typing_then_enter_chooses_and_typing_alone_changes_nothing() {
-        let start = Some(Lang::new("fr"));
-        let pick = |text: &str, down: usize, enter: bool| {
-            let mut value = start.clone();
+        let pick_from = |start: &str, text: &str, down: usize, enter: bool| {
+            let mut value = Some(Lang::new(start));
             let mut frames = click();
             if !text.is_empty() {
                 frames.push(vec![egui::Event::Text(text.to_owned())]);
@@ -524,6 +525,7 @@ mod tests {
             drive(&mut value, frames);
             value.map(|l| l.to_string())
         };
+        let pick = |text: &str, down, enter| pick_from("fr", text, down, enter);
         assert_eq!(pick("suédois", 0, true).as_deref(), Some("sv"));
         assert_eq!(pick("chinois", 1, true).as_deref(), Some("zh-Hant"));
         // Un code passe devant les noms qui en contiennent les lettres
@@ -538,5 +540,9 @@ mod tests {
         assert_eq!(pick("klingon", 0, true).as_deref(), Some("fr"));
         // Entrée sans recherche : le choix actuel est gardé.
         assert_eq!(pick("", 0, true).as_deref(), Some("fr"));
+        // Même un choix absent de la liste ; ↓ y entre par la première ligne
+        // (« reconnu tout seul »).
+        assert_eq!(pick_from("cy", "", 0, true).as_deref(), Some("cy"));
+        assert_eq!(pick_from("cy", "", 1, true), None);
     }
 }

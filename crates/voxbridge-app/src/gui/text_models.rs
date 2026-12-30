@@ -76,7 +76,8 @@ pub(super) fn step(cursor: usize, len: usize, down: usize, up: usize) -> usize {
 /// Lignes choisissables, numérotées dans leur ordre d'affichage.
 pub(super) struct Rows {
     next: usize,
-    cursor: usize,
+    /// La ligne en surbrillance, s'il y en a une.
+    cursor: Option<usize>,
     /// Amener la ligne en surbrillance dans la partie visible.
     scroll: bool,
     clicked: Option<usize>,
@@ -84,7 +85,7 @@ pub(super) struct Rows {
 
 impl Rows {
     /// `scroll` : amener la ligne en surbrillance dans la partie visible.
-    pub(super) fn new(cursor: usize, scroll: bool) -> Self {
+    pub(super) fn new(cursor: Option<usize>, scroll: bool) -> Self {
         Self {
             next: 0,
             cursor,
@@ -105,11 +106,12 @@ impl Rows {
     ) -> egui::Response {
         let i = self.next;
         self.next += 1;
-        let mut r = ui.selectable_label(i == self.cursor, text);
+        let lit = self.cursor == Some(i);
+        let mut r = ui.selectable_label(lit, text);
         if let Some(hover) = hover {
             r = r.on_hover_text(hover);
         }
-        if i == self.cursor && self.scroll {
+        if lit && self.scroll {
             r.scroll_to_me(Some(egui::Align::Center));
         }
         if r.clicked() {
