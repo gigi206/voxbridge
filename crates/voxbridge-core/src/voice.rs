@@ -2,6 +2,9 @@
 
 use std::time::{Duration, Instant};
 
+use crate::config::Side;
+use crate::i18n::tr;
+
 /// Destination de l'audio produit par un moteur : le ring buffer lu par le
 /// thread PipeWire.
 pub struct OutputSink {
@@ -49,20 +52,21 @@ impl OutputSink {
     }
 }
 
+/// Rien ne sort du ring depuis ce délai : personne n'écoute la sortie.
+const NO_CONSUMER: Duration = Duration::from_secs(1);
+
 /// Détecte que personne ne lit la sortie (ex. aucune appli n'utilise « Micro
 /// traduit ») : de l'audio attend dans le ring et rien n'en sort depuis
-/// `timeout`. Un ring vide ne prouve rien : il relance l'attente.
+/// [`NO_CONSUMER`]. Un ring vide ne prouve rien : il relance l'attente.
 pub struct ConsumerWatch {
-    timeout: Duration,
     last_consumed: u64,
     last_progress: Instant,
     absent: bool,
 }
 
 impl ConsumerWatch {
-    pub fn new(timeout: Duration, now: Instant) -> Self {
+    pub fn new(now: Instant) -> Self {
         Self {
-            timeout,
             last_consumed: 0,
             last_progress: now,
             absent: false,
@@ -76,7 +80,7 @@ impl ConsumerWatch {
             self.last_consumed = consumed;
             self.last_progress = now;
         }
-        let absent = now.duration_since(self.last_progress) >= self.timeout;
+        let absent = now.duration_since(self.last_progress) >= NO_CONSUMER;
         (absent != self.absent).then(|| {
             self.absent = absent;
             absent
@@ -85,6 +89,18 @@ impl ConsumerWatch {
 
     pub fn is_absent(&self) -> bool {
         self.absent
+    }
+
+    /// Ce que [`Self::update`] vient de rendre, à dire de la sortie de `side`.
+    pub fn notice(side: Side, absent: bool) -> String {
+        if !absent {
+            return tr!("core_voice.output_played_again").into();
+        }
+        let hint = match side {
+            Side::Outgoing => tr!("core_voice.no_app_is_using_the_translated"),
+            Side::Incoming => tr!("core_voice.audio_output_unavailable"),
+        };
+        tr!("core_voice.output_not_played_the_translation_isnt")
     }
 }
 
@@ -130,7 +146,7 @@ mod tests {
     fn consumer_watch_detects_unread_output_then_its_return() {
         let t0 = Instant::now();
         let ms = |n| t0 + Duration::from_millis(n);
-        let mut w = ConsumerWatch::new(Duration::from_secs(1), t0);
+        let mut w = ConsumerWatch::new(t0);
         // Ring vide : rien ne prouve l'absence, même longtemps.
         assert_eq!(w.update(0, 0, ms(5_000)), None);
         // De l'audio attend et rien ne sort : absent après 1 s.
@@ -146,7 +162,7 @@ mod tests {
     #[test]
     fn consumer_watch_tolerates_slow_cycles() {
         let t0 = Instant::now();
-        let mut w = ConsumerWatch::new(Duration::from_secs(1), t0);
+        let mut w = ConsumerWatch::new(t0);
         // Lecture par cycles de 500 ms (grand quantum) : jamais absent.
         for i in 1..20u64 {
             let now = t0 + Duration::from_millis(100 * i);

@@ -1661,6 +1661,12 @@ hy_mt3_voice = "{asr}, Hy-MT3, voz {voice}"
 [core_validate]
 automatic_detection = "detecção automática"
 
+[core_voice]
+no_app_is_using_the_translated = "nenhum app está usando o microfone traduzido?"
+audio_output_unavailable = "saída de áudio indisponível?"
+output_not_played_the_translation_isnt = "a tradução não está saindo ({hint}): ela não fica guardada para depois"
+output_played_again = "a tradução voltou a sair"
+
 [core_workflow]
 dictate_in_another_language = "Ditar em outro idioma"
 translate_a_text_and_hear_it = "Traduzir um texto e ouvi-lo"
@@ -1708,10 +1714,6 @@ refuses_the_required_json_format_for = "formato JSON dos cartões recusado ({mes
 [gemini_engine]
 connection_refused_by_gemini = "conexão recusada pelo Gemini: {cause}"
 input_silent_silence_is_sent_in = "entrada muda: silêncio é enviado no lugar"
-no_app_is_using_the_translated = "nenhum app está usando o microfone traduzido?"
-audio_output_unavailable = "saída de áudio indisponível?"
-output_not_played_the_translation_isnt = "a tradução não está saindo ({hint}): ela não fica guardada para depois"
-output_played_again = "a tradução voltou a sair"
 connection_closed = "conexão encerrada: {reason}"
 language_not_supported = "idioma “{lang}” não aceito"
 unreadable_audio_received = "áudio ilegível recebido: {e}"

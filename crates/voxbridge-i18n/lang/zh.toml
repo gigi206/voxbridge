@@ -1663,6 +1663,12 @@ hy_mt3_voice = "{asr}、Hy-MT3、{voice} 语音"
 [core_validate]
 automatic_detection = "自动检测"
 
+[core_voice]
+no_app_is_using_the_translated = "没有应用在使用翻译麦克风？"
+audio_output_unavailable = "音频输出不可用？"
+output_not_played_the_translation_isnt = "译文没有输出（{hint}）：不会留待稍后播放"
+output_played_again = "译文已恢复输出"
+
 [core_workflow]
 dictate_in_another_language = "用另一种语言听写"
 translate_a_text_and_hear_it = "翻译文本并收听"
@@ -1710,10 +1716,6 @@ refuses_the_required_json_format_for = "提示卡的 JSON 格式被拒绝（{mes
 [gemini_engine]
 connection_refused_by_gemini = "Gemini 拒绝连接：{cause}"
 input_silent_silence_is_sent_in = "输入无声：改为发送静音"
-no_app_is_using_the_translated = "没有应用在使用翻译麦克风？"
-audio_output_unavailable = "音频输出不可用？"
-output_not_played_the_translation_isnt = "译文没有输出（{hint}）：不会留待稍后播放"
-output_played_again = "译文已恢复输出"
 connection_closed = "连接已关闭：{reason}"
 language_not_supported = "不支持语言“{lang}”"
 unreadable_audio_received = "收到的音频无法读取：{e}"

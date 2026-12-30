@@ -77,10 +77,6 @@ const HELD_MAX: usize = 64;
 /// Attente maximale dans `out_queue` ; au-delà, le plus ancien est jeté.
 /// Au-dessus de la sortie retenue d'un drainage, qui y passe d'un coup.
 const QUEUE_MAX_MS: usize = 20_000;
-/// Rien ne sort du ring depuis ce délai : personne n'écoute la sortie (aucune
-/// appli n'utilise le micro traduit). Plus rien n'est mis en attente, sinon un
-/// auditeur branché plus tard recevrait toute la parole accumulée (vu en J4).
-const NO_CONSUMER: Duration = Duration::from_secs(1);
 
 /// Panne simulée sur la première connexion (crochet de développement).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -503,24 +499,20 @@ impl Driver {
     }
 
     /// Personne ne lit le ring : la file est vidée et plus rien n'y attend
-    /// (voir `play`). Au retour d'un auditeur, le tampon de lecture vide le
+    /// (voir `play`), sinon un auditeur branché plus tard recevrait toute la
+    /// parole accumulée (vu en J4). Au retour d'un auditeur, le tampon de lecture vide le
     /// ring (contenu périmé) : la sortie repart sur de l'audio frais.
     fn watch_consumer(&mut self, now: Instant) {
         let (consumed, buffered) = (self.io.output.consumed(), self.io.output.buffered());
-        match self.consumer.update(consumed, buffered, now) {
-            Some(true) => {
-                self.unheard += self.queued as u64;
-                self.out_queue.clear();
-                self.queued = 0;
-                let hint = match self.side {
-                    Side::Outgoing => tr!("gemini_engine.no_app_is_using_the_translated"),
-                    Side::Incoming => tr!("gemini_engine.audio_output_unavailable"),
-                };
-                self.notice(tr!("gemini_engine.output_not_played_the_translation_isnt"));
-            }
-            Some(false) => self.notice(tr!("gemini_engine.output_played_again").into()),
-            None => {}
+        let Some(absent) = self.consumer.update(consumed, buffered, now) else {
+            return;
+        };
+        if absent {
+            self.unheard += self.queued as u64;
+            self.out_queue.clear();
+            self.queued = 0;
         }
+        self.notice(ConsumerWatch::notice(self.side, absent));
     }
 
     /// Joue un bloc traduit ; un bloc silencieux est jeté si le tampon est
@@ -545,7 +537,7 @@ impl Driver {
             // Personne ne lit : rien n'attend hors du ring. Le ring, lui, reste
             // alimenté jusqu'à `FEED_MAX_MS` : une lecture en pré-remplissage
             // (qui ne consomme rien sous 300 ms) peut toujours redémarrer après
-            // un silence du serveur de plus de `NO_CONSUMER`.
+            // un silence du serveur d'une seconde.
             self.unheard += self.queued as u64;
             self.out_queue.clear();
             self.queued = 0;
@@ -882,7 +874,7 @@ async fn drive(
         dropped_silence: 0,
         out_queue: VecDeque::new(),
         queued: 0,
-        consumer: ConsumerWatch::new(NO_CONSUMER, Instant::now()),
+        consumer: ConsumerWatch::new(Instant::now()),
         unheard: 0,
         late_dropped: 0,
         refusal: None,

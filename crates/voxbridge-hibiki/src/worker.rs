@@ -15,6 +15,7 @@ use voxbridge_core::engine::{
 use voxbridge_core::gapfill::InputGapFiller;
 use voxbridge_core::i18n::tr;
 use voxbridge_core::latency::LatencyTap;
+use voxbridge_core::voice::ConsumerWatch;
 
 use crate::model::{FRAME, HibikiFiles, SAMPLE_RATE, Translator, TranslatorOptions};
 use crate::scheduler::{ResetPolicy, ResetScheduler};
@@ -93,6 +94,7 @@ fn run(engine: HibikiEngine, mut io: EngineIo, events: Sender<EngineEvent>, stop
     let mut gap_due = 0usize;
     // Avant le premier audio (branchement du micro en cours), rien d'anormal.
     let mut input_seen = false;
+    let mut consumer = ConsumerWatch::new(Instant::now());
     while !stop.load(Ordering::Relaxed) {
         if io.input.slots() >= FRAME {
             let chunk = io.input.read_chunk(FRAME).expect("slots() >= FRAME");
@@ -154,6 +156,13 @@ fn run(engine: HibikiEngine, mut io: EngineIo, events: Sender<EngineEvent>, stop
             io.output.write(&silence);
         } else {
             io.output.write(&out.audio);
+        }
+        let (consumed, buffered) = (io.output.consumed(), io.output.buffered());
+        if let Some(absent) = consumer.update(consumed, buffered, Instant::now()) {
+            emit(EngineEvent::Notice {
+                side,
+                message: ConsumerWatch::notice(side, absent),
+            });
         }
         if let Some(event) = tap.levels(Instant::now()) {
             emit(event);
