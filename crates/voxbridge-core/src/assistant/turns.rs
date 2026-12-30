@@ -116,6 +116,28 @@ pub(super) fn current_text(t: &Transcript) -> bool {
         .all(|track| track_current_text(t, track))
 }
 
+/// Fin de la dernière réplique de `track` : sa dernière fin de parole locale,
+/// ou celle des phrases commencées depuis (un « Non. » trop court pour la
+/// détection, que le moteur écrit). Segments vides compris : une phrase
+/// provisoire, coupée ensuite entre deux voix, garde la même fin.
+fn last_end(t: &Transcript, track: Track) -> Option<f64> {
+    let heard = t.last_speech_end(track)?;
+    let since = || {
+        t.entries()
+            .iter()
+            .rev()
+            .take_while(|e| e.at() > heard)
+            .filter(|e| e.track == track && e.start.is_some())
+    };
+    if since().all(|e| e.text.trim().is_empty()) {
+        return Some(heard);
+    }
+    since()
+        .filter_map(|e| e.end)
+        .reduce(f64::max)
+        .or(Some(heard))
+}
+
 /// Où en est la parole d'une piste de l'interlocuteur.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Turn {
@@ -133,7 +155,7 @@ impl Turn {
             return Self {
                 track,
                 speaking: t.speaking(track).is_some(),
-                end: t.last_speech_end(track),
+                end: last_end(t, track),
                 readiness: if t.translating(track) {
                     Readiness::Settled
                 } else {

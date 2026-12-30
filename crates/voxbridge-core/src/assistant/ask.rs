@@ -919,6 +919,57 @@ mod tests {
         }
     }
 
+    /// Un mot trop court pour la détection de la parole, que le moteur écrit :
+    /// la réponse à la réplique d'avant ne passe pas pour la sienne.
+    #[test]
+    fn a_word_too_short_to_be_detected_is_a_new_reply() {
+        let mut t = Transcript::default();
+        let mut a = Anticipation::with_delay(1.0, EarlyPress::AskNow);
+        them_speaks(&mut t, 0, "On se voit lundi ?", 0.0, 2.0);
+        t.apply(Voice::Them, &fin(0, "On se voit lundi ?", 0.0, 2.0), 2.5);
+        let first = asked(a.poll(&t, 3.1));
+        a.answered(first.id);
+        // Une toux, écrite par personne, ne change rien.
+        t.apply(Voice::Them, &fin(1, "", 4.0, 4.2), 4.8);
+        assert_eq!(a.press(&t, 5.0), Action::Show(first.id));
+        t.apply(Voice::Them, &fin(2, "Non.", 6.0, 6.2), 6.8);
+        let pressed = a.press(&t, 7.0);
+        assert!(
+            matches!(&pressed, Action::Ask(req) if req.prompt.contains("Non.")),
+            "{pressed:?}"
+        );
+        // Calculée d'avance sans appui, une seule fois.
+        let mut a = Anticipation::with_delay(1.0, EarlyPress::AskNow);
+        (a.done_for, a.latest) = (Some((Track::Conversation(Voice::Them), 2.0)), None);
+        assert!(a.poll(&t, 7.1).is_none(), "délai après sa fin");
+        let req = asked(a.poll(&t, 7.3));
+        assert!(req.prompt.contains("Non."));
+        assert!(a.poll(&t, 9.0).is_none());
+    }
+
+    /// Cohere réécrit ce mot, coupé entre deux voix : le même texte ne se
+    /// redemande pas, et la réponse reste celle-là.
+    #[test]
+    fn a_rewritten_short_word_is_not_asked_again() {
+        let mut t = Transcript::default();
+        let mut a = Anticipation::with_delay(1.0, EarlyPress::AskNow);
+        them_speaks(&mut t, 0, "On se voit lundi ?", 0.0, 2.0);
+        t.apply(Voice::Them, &fin(0, "On se voit lundi ?", 0.0, 2.0), 2.5);
+        let provisional = SttEvent::Final {
+            id: 1,
+            text: "Non.".into(),
+            start: Some(6.0),
+            end: Some(6.6),
+            provisional: true,
+        };
+        t.apply(Voice::Them, &provisional, 6.9);
+        let first = asked(a.poll(&t, 7.7));
+        t.apply(Voice::Them, &fin(1, "Non !", 6.0, 6.2), 8.0);
+        t.apply(Voice::Them, &fin(2, "", 6.2, 6.6), 8.0);
+        assert!(a.poll(&t, 9.0).is_none());
+        assert_eq!(a.press(&t, 9.5), Action::Show(first.id));
+    }
+
     #[test]
     fn a_lagging_transcription_never_answers_an_older_reply() {
         for early in [EarlyPress::AskNow, EarlyPress::Wait] {
