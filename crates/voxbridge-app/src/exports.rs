@@ -1,12 +1,15 @@
 //! Fichiers demandés à une commande (`--srt`, `--out`…) : leur dossier regardé
 //! avant de commencer, et tous essayés à la fin.
 
+use std::fs::OpenOptions;
 use std::path::Path;
 
-use anyhow::{Result, ensure};
+use anyhow::{Result, anyhow, ensure};
 
-/// Refuse un dossier, et un chemin dont le dossier n'existe pas, sans créer le
-/// fichier (un ancien reste intact).
+use crate::files::writable;
+
+/// Refuse un dossier, un chemin dont le dossier n'existe pas, et ce qu'on n'a
+/// pas le droit d'écrire, sans créer le fichier (un ancien reste intact).
 pub fn check(path: &Path) -> Result<()> {
     ensure!(
         named(path) && !path.is_dir(),
@@ -19,6 +22,15 @@ pub fn check(path: &Path) -> Result<()> {
         "{} : ce dossier n'existe pas",
         folder.unwrap_or(path).display()
     );
+    match std::fs::metadata(path) {
+        Ok(old) if old.is_file() => {
+            let opened = OpenOptions::new().append(true).open(path);
+            opened.map_err(|e| anyhow!("{} : {e}", path.display()))?;
+        }
+        // `/dev/stdout`, un tube : l'ouvrir pourrait attendre un lecteur.
+        Ok(_) => {}
+        Err(_) => writable(folder.unwrap_or(Path::new("."))).map_err(|e| anyhow!(e))?,
+    }
     Ok(())
 }
 
@@ -43,6 +55,9 @@ pub fn write(exports: impl IntoIterator<Item = (impl AsRef<Path>, String)>) -> R
 
 #[cfg(test)]
 mod tests {
+    use std::fs::Permissions;
+    use std::os::unix::fs::PermissionsExt as _;
+
     use super::*;
 
     #[test]
@@ -58,6 +73,20 @@ mod tests {
             assert!(refused.contains("pas un dossier"), "{refused}");
         }
         assert!(!good.exists());
+        // Dossier ou ancien fichier protégés : refusés avant le travail.
+        let (closed, old) = (dir.join("protégé"), dir.join("ancien.srt"));
+        std::fs::create_dir(&closed).unwrap();
+        std::fs::write(&old, "gardé").unwrap();
+        check(&old).unwrap();
+        for (path, mode) in [(&closed, 0o500), (&old, 0o400)] {
+            std::fs::set_permissions(path, Permissions::from_mode(mode)).unwrap();
+        }
+        // Pour l'administrateur, rien n'est protégé.
+        if std::fs::File::create_new(closed.join("b.srt")).is_err() {
+            assert!(check(&closed.join("a.srt")).is_err() && check(&old).is_err());
+        }
+        assert_eq!(std::fs::read_to_string(&old).unwrap(), "gardé");
+        std::fs::set_permissions(&closed, Permissions::from_mode(0o700)).unwrap();
         let failed = write([(&bad, "un".to_owned()), (&good, "deux".to_owned())]);
         assert!(failed.unwrap_err().to_string().contains("a.srt"));
         assert_eq!(std::fs::read_to_string(good).unwrap(), "deux");
