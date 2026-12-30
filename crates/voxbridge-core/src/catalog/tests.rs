@@ -1745,6 +1745,31 @@ fn assistant_settings_are_written_and_read_back() {
     assert_eq!(cfg.assistant.triage.threshold, 33);
 }
 
+/// Le relais de la dictée pris pour écouter n'est plus son propre relais ; celui
+/// qui dort derrière un moteur local reste pour le retour en ligne.
+#[test]
+fn a_dictation_relay_that_becomes_the_choice_is_no_longer_a_relay() {
+    let (d, slot) = (Activity::Dictation, Slot::Listen);
+    let gemini = Pick::gemini(GeminiFamily::Transcribe, "gemini-9-flash");
+    let service = Pick::new(EngineId::Service("s1".into()), Some("ecoute".into()));
+    let cohere = Pick::engine(EngineId::Cohere);
+    let relays = |chain: &Chain| chain.step(slot).unwrap().backups.clone();
+    let with = |relay: &Pick| {
+        let mut chain = choose(
+            d,
+            &from_config(&AppConfig::default(), d),
+            slot,
+            gemini.clone(),
+        )
+        .0;
+        chain.step_mut(slot).unwrap().backups = vec![relay.clone()];
+        chain
+    };
+    assert_eq!(relays(&choose(d, &with(&service), slot, service).0), []);
+    let local = choose(d, &with(&cohere), slot, cohere.clone()).0;
+    assert_eq!(relays(&choose(d, &local, slot, gemini.clone()).0), [cohere]);
+}
+
 #[test]
 fn hibiki_needs_the_graphics_card() {
     // Hibiki n'entend que le français.

@@ -206,8 +206,11 @@ pub fn choose(
         pick.threshold = pick.threshold.or(Some(start.threshold));
         pick.protocol = pick.protocol.or(Some(start.protocol));
     }
-    // Un secours de l'assistant devenu le choix lui-même n'en est plus un.
-    if slot.is_assistant()
+    // Un secours de l'assistant ou un relais de la dictée devenu le choix
+    // lui-même n'en est plus un. Derrière un moteur de cet ordinateur, les
+    // relais de la dictée dorment : ils restent pour le retour en ligne.
+    let online = pick.engine.place() != Place::Local;
+    if (slot.is_assistant() || activity == Activity::Dictation && online)
         && let Some(step) = c.step_mut(slot)
     {
         step.backups.retain(|b| !b.same_choice(&pick));
