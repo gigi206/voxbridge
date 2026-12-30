@@ -130,9 +130,7 @@ impl VoxApp {
 
     /// La page entière.
     pub(super) fn reading_page(&mut self, ui: &mut Ui, ctx: &egui::Context) {
-        if matches!(self.reading.voices, VoiceList::Idle) && self.gemini_source().is_some() {
-            self.load_voices(ctx);
-        }
+        self.load_voices(ctx);
         self.settle_gemini_voice();
         let running = self.reading.running();
         let mut cs = self.registry_state(ACTIVITY, false, running);
@@ -501,9 +499,7 @@ impl VoxApp {
         lang: &Lang,
         current: &str,
     ) -> Option<Option<String>> {
-        if matches!(self.reading.voices, VoiceList::Idle) && self.gemini_source().is_some() {
-            self.load_voices(ui.ctx());
-        }
+        self.load_voices(ui.ctx());
         let voices = match &self.reading.voices {
             VoiceList::Ready(voices) => voices,
             VoiceList::Failed(e) => {

@@ -249,6 +249,9 @@ impl VoxApp {
     }
 
     pub(super) fn load_voices(&mut self, ctx: &egui::Context) {
+        if !matches!(self.reading.voices, VoiceList::Idle) || self.gemini_source().is_none() {
+            return;
+        }
         let Some(key) = self.gemini_value() else {
             return;
         };

@@ -1353,16 +1353,16 @@ impl VoxApp {
     }
 
     /// La voix Gemini d'une étape « Dire », ou de ses secours, parle la langue
-    /// du texte, comme sur la page Lecture ; la liste des voix n'est pas
-    /// demandée pour cela.
-    fn settle_workflow_voice(&self, w: &mut Workflow, i: usize) {
-        let VoiceList::Ready(voices) = &self.reading.voices else {
-            return;
-        };
+    /// du texte, comme sur la page Lecture.
+    fn settle_workflow_voice(&mut self, ctx: &egui::Context, w: &mut Workflow, i: usize) {
         let lang = w.language_at(i);
         let step = &w.steps[i];
         let mut picks = std::iter::once(&step.pick).chain(&step.backups);
         let Some(pick) = picks.find(|p| matches!(p.engine, EngineId::Gemini(_))) else {
+            return;
+        };
+        self.load_voices(ctx);
+        let VoiceList::Ready(voices) = &self.reading.voices else {
             return;
         };
         let mut voiced = step.voiced();
@@ -1375,7 +1375,7 @@ impl VoxApp {
 
     /// La voix d'une étape « Dire » (celle du moteur choisi).
     fn workflow_voice(&mut self, ui: &mut Ui, w: &mut Workflow, i: usize) {
-        self.settle_workflow_voice(w, i);
+        self.settle_workflow_voice(ui.ctx(), w, i);
         let pick = w.steps[i].pick.clone();
         if !matches!(
             pick.engine,
