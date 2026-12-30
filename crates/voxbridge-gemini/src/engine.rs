@@ -733,10 +733,7 @@ impl Driver {
                         self.refusal = Some(error);
                         self.handle(Event::Refused { conn });
                     } else {
-                        self.handle(Event::OpenFailed {
-                            conn,
-                            http_status: status,
-                        });
+                        self.handle(Event::OpenFailed { conn });
                     }
                 }
                 self.last_message.remove(&conn);

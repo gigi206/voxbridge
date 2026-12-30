@@ -58,6 +58,9 @@ pub enum TtsError {
     Network(String),
     #[error("{}", wording::unexpected(.0))]
     Protocol(String),
+    /// Erreur dite par le service dans sa réponse en flux (surcharge, panne).
+    #[error("{}", wording::service_error(.0))]
+    Server(String),
 }
 
 fn quota_reached(message: &str) -> String {
@@ -244,7 +247,7 @@ fn play(
                 }
                 SseEvent::Completed => return Ok(()),
                 SseEvent::Error(message) => {
-                    return Err(TtsError::Protocol(redact(&message, api_key)));
+                    return Err(TtsError::Server(redact(&message, api_key)));
                 }
                 SseEvent::Other => {}
             }
@@ -524,9 +527,12 @@ mod tests {
     #[test]
     fn a_refused_reading_says_why_without_the_key() {
         let refusal = |message: &str| json!({"error": {"message": message}}).to_string();
+        let broken =
+            "data: {\"event_type\":\"error\",\"error\":{\"message\":\"Internal error\"}}\n\n";
         let service = fake(vec![
             Reply::Http(403, "application/json", refusal("clé-secrète inconnue")),
             Reply::Http(429, "application/json", refusal("Please retry in 28s")),
+            Reply::Http(200, "text/event-stream", broken.into()),
         ]);
         let cancel = AtomicBool::new(false);
         let ask = || {
@@ -546,6 +552,7 @@ mod tests {
             ask(),
             Err(TtsError::RateLimited { retry_after: Some(d), .. }) if d.as_secs() == 28
         ));
+        assert_eq!(ask(), Err(TtsError::Server("Internal error".into())));
     }
 
     #[test]

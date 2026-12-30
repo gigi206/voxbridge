@@ -8,6 +8,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async_with_conf
 
 use voxbridge_core::i18n::{net_reason, tr};
 
+use crate::http::body_error;
 use crate::protocol::WS_ENDPOINT;
 use crate::wording;
 
@@ -26,8 +27,8 @@ fn bad_request(e: &str) -> String {
 pub enum ConnectError {
     #[error("{}", bad_request(.0))]
     Request(String),
-    #[error("{}", wording::http_refusal(*.status, .body))]
-    Http { status: u16, body: String },
+    #[error("{}", wording::http_refusal(*.status, .message))]
+    Http { status: u16, message: String },
     /// La cause, déjà en clair ([`net_reason`]).
     #[error("{0}")]
     WebSocket(String),
@@ -100,14 +101,18 @@ pub(crate) async fn connect_to(url: &str, api_key: &str) -> Result<WsStream, Con
         .max_frame_size(Some(MAX_MESSAGE));
     match connect_async_with_config(request, Some(config), false).await {
         Ok((ws, _response)) => Ok(ws),
-        Err(tungstenite::Error::Http(response)) => Err(ConnectError::Http {
-            status: response.status().as_u16(),
-            body: redact(
-                &String::from_utf8_lossy(response.body().as_deref().unwrap_or_default()),
-                api_key,
-            ),
-        }),
+        Err(tungstenite::Error::Http(response)) => Err(refusal(&response, api_key)),
         Err(e) => Err(ConnectError::WebSocket(cause(&e, api_key))),
+    }
+}
+
+/// Refus d'ouvrir la WebSocket. Son corps n'est lu qu'avec les en-têtes : coupé,
+/// il est montré tel quel.
+fn refusal(response: &tungstenite::http::Response<Option<Vec<u8>>>, api_key: &str) -> ConnectError {
+    let body = String::from_utf8_lossy(response.body().as_deref().unwrap_or_default());
+    ConnectError::Http {
+        status: response.status().as_u16(),
+        message: body_error(&redact(&body, api_key)),
     }
 }
 
@@ -135,6 +140,21 @@ pub(crate) mod tests {
         assert!(!is_refusal_close("1000 "));
         assert!([400, 401, 403, 404].into_iter().all(is_permanent_http));
         assert!(![408, 409, 429, 500, 503].into_iter().any(is_permanent_http));
+    }
+
+    /// Le message du refus, pas son JSON ; un corps coupé reste tel quel.
+    #[test]
+    fn a_refused_connection_gives_its_message() {
+        let told = |body: &str| {
+            let response = tungstenite::http::Response::builder()
+                .status(403)
+                .body(Some(body.as_bytes().to_vec()))
+                .unwrap();
+            refusal(&response, "secrète").to_string()
+        };
+        let whole = r#"{"error":{"code":403,"message":"API key secrète blocked."}}"#;
+        assert_eq!(told(whole), "refus HTTP 403\u{a0}: API key *** blocked.");
+        assert!(told(r#"{"error":{"code":403,"mess"#).ends_with(r#""mess"#));
     }
 
     /// Serveur WebSocket local qui envoie ces messages texte à la connexion.

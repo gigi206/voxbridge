@@ -57,7 +57,6 @@ pub enum Event {
     /// L'ouverture ou le setup a échoué.
     OpenFailed {
         conn: ConnId,
-        http_status: Option<u16>,
     },
     /// Refus définitif de la connexion en cours d'ouverture : clé API
     /// invalide ou setup refusé (fermeture 1007 avant `setupComplete`,
@@ -1045,13 +1044,7 @@ mod tests {
         r.handle(Event::Closed { conn: 0 }, t0);
         // Reprise refusée : handle abandonné, nouvel essai après 1 s.
         assert_eq!(
-            r.handle(
-                Event::OpenFailed {
-                    conn: 1,
-                    http_status: Some(409)
-                },
-                t0
-            ),
+            r.handle(Event::OpenFailed { conn: 1 }, t0),
             vec![Action::Status(EngineStatus::Reconnecting { attempt: 1 })]
         );
         assert_eq!(r.handle(Event::Tick, t0 + ms(999)), vec![]);
@@ -1222,16 +1215,7 @@ mod tests {
         let t = t0 + secs(480);
         r.handle(Event::Tick, t);
         // Échec de la suivante : pas de changement d'état visible.
-        assert_eq!(
-            r.handle(
-                Event::OpenFailed {
-                    conn: 1,
-                    http_status: None
-                },
-                t
-            ),
-            vec![]
-        );
+        assert_eq!(r.handle(Event::OpenFailed { conn: 1 }, t), vec![]);
         assert_eq!(r.active_conn(), Some(0));
         assert_eq!(
             r.handle(Event::Tick, t + secs(1)),
@@ -1251,8 +1235,7 @@ mod tests {
         let mut t = t0 + secs(480);
         r.handle(Event::Tick, t);
         for (conn, wait) in (1..).zip([1, 2, 4, 8]) {
-            let http_status = Some(429);
-            r.handle(Event::OpenFailed { conn, http_status }, t);
+            r.handle(Event::OpenFailed { conn }, t);
             r.handle(Event::ServerContent { conn: 0 }, t + ms(250));
             assert_eq!(r.handle(Event::Tick, t + secs(wait) - ms(1)), vec![]);
             t += secs(wait);
@@ -1274,19 +1257,11 @@ mod tests {
         let mut t = t0 + secs(480);
         r.handle(Event::Tick, t);
         for (conn, wait) in (1..).zip([1, 2, 4, 8]) {
-            let http_status = Some(503);
-            r.handle(Event::OpenFailed { conn, http_status }, t);
+            r.handle(Event::OpenFailed { conn }, t);
             t += secs(wait);
             r.handle(Event::Tick, t);
         }
-        let http_status = Some(503);
-        r.handle(
-            Event::OpenFailed {
-                conn: 5,
-                http_status,
-            },
-            t,
-        );
+        r.handle(Event::OpenFailed { conn: 5 }, t);
         r.handle(Event::AudioSent { speech: true }, t);
         let actions = r.handle(Event::Tick, t + secs(3));
         assert!(
