@@ -637,14 +637,16 @@ de|Geöffnet 9.00 – 12.00 Uhr, 8.30-12 Uhr. → Geöffnet neun Uhr bis zwölf 
 nl|Open van 9.00 – 12.00 uur. → Open van negen uur tot twaalf uur.
 en|The code must run for under 5s, all under 5s. Free entry for under 5s; all under 5s eat free. → The code must run for under five seconds, all under five seconds. Free entry for under fives, all under fives eat free.
 en|Free entry for all under 18s. The pool is closed to all under 5s. → Free entry for all under eighteens. The pool is closed to all under fives.
-en|It loads in under 30s. It took over 40s. The server was down for over 45s. → It loads in under thirty seconds. It took over forty seconds. The server was down for over forty-five seconds.
+en|It loads in under 30s. Just under 40s. The server was offline for over 45s. → It loads in under thirty seconds. Just under forty seconds. The server was offline for over forty-five seconds.
+en|Rare in under 40s. The audience is over 60s. Prices are down for over 60s. We take over 60s. → Rare in under forties. The audience is over sixties. Prices are down for over sixties. We take over sixties.
 en|Popular among under 30s. Smoking among under 25s fell. → Popular among under thirties. Smoking among under twenty-fives fell.
-en|Watch a 30s ad. Do 30s intervals. An 80s ad. → Watch a thirty second ad. Do thirty second intervals. An eighties ad.
-en|The Song dynasty (960-1279) ruled China. Call Ann (555-1234). See ANSI X3.159-1989. → The Song dynasty, nine hundred sixty to twelve seventy-nine, ruled China. Call Ann, five five five, one two three four. See ANSI X three.one five nine, one nine eight nine.
-en|Part 1/2, page 1/3. Use 1 part 1/2 inch gravel, as in step 5/6. A 50-50 chance of rain. → Part one of two, page one of three. Use one part one half inch gravel, as in step five six. A fifty-fifty chance of rain.
+en|Watch a 30s ad. Set the 30s timer. Do 30s intervals. An 80s ad. → Watch a thirty second ad. Set the thirty second timer. Do thirty second intervals. An eighties ad.
+en|The Song dynasty (960-1279) ruled China. Ann (555-1234). Call Bob (415-1200). See ANSI X3.159-1989. → The Song dynasty, nine hundred sixty to twelve seventy-nine, ruled China. Ann, five five five, one two three four. Call Bob, four one five, one two zero zero. See ANSI X three.one five nine, one nine eight nine.
+en|Lesson 4 part 1/2 of two, page 1/3. One part 1/2 inch gravel, each part 3/8 inch, as in step 5/6. → Lesson four part one of two of two, page one of three. One part one half inch gravel, each part three eighths inch, as in step five six.
+en|A 50-50 chance of rain. Prices of $2.50-50 apply. → A fifty-fifty chance of rain. Prices of two point five zero to fifty dollars apply.
 en|He called it "a great success."[3] The film won two awards[nb 1]. The label "[1]" stays. → He called it a great success. The film won two awards. The label, one, stays.
-fr|Page 1/3, partie 1/2. J'ai lu une page 1/2 et 1/3 des livres. → Page un sur trois, partie un sur deux. J'ai lu une page un demi et un tiers des livres.
-fr|On partage 50/50, c'est du 50-50, soit 50/50 kg. → On partage cinquante-cinquante, c'est du cinquante-cinquante, soit cinquante cinquante kilos.
-fr|Ouvert 7 jours/7 et 24 heures/24, ou 6j/7. → Ouvert sept jours sur sept et vingt-quatre heures sur vingt-quatre, ou six jours sur sept.
+fr|Page 1/3, saison 2 épisode 1/2. Une page 1/2 et 1/3 des livres. → Page un sur trois, saison deux épisode un sur deux. Une page un demi et un tiers des livres.
+fr|On partage 50/50, c'est du 50-50, soit 50/50 kg. Noté 50/50, puis 47,50/50. → On partage cinquante-cinquante, c'est du cinquante-cinquante, soit cinquante cinquante kilos. Noté cinquante sur cinquante, puis quarante-sept virgule cinquante sur cinquante.
+fr|Ouvert 7 jours/7 et 24 heures/24, 7J/7, ou 6j/7. Bilan à 6 j/7 j, 24 h/24 h et 7 j/7 j. → Ouvert sept jours sur sept et vingt-quatre heures sur vingt-quatre, sept jours sur sept, ou six jours sur sept. Bilan à six jours sept jours, vingt-quatre heures sur vingt-quatre et sept jours sur sept.
 fr|Un budget de 5 millions d'€, 3 millions de $, le cours de l'€, des milliers d'€. → Un budget de cinq millions d'euros, trois millions de dollars, le cours de l'euro, des milliers d'euros.
-fr|Une densité de 105 hab./km², un menu à 25 €/pers. La ville a 3 000 hab. Elle grandit. → Une densité de cent cinq habitants par kilomètre carré, un menu à vingt-cinq euros par personne. La ville a trois mille habitants. Elle grandit.
+fr|Une densité de 105 hab./km², un menu à 25 €/pers, 1 200 €/hab. La ville a 3 000 hab. Elle grandit. → Une densité de cent cinq habitants par kilomètre carré, un menu à vingt-cinq euros par personne, mille deux cents euros par habitant. La ville a trois mille habitants. Elle grandit.

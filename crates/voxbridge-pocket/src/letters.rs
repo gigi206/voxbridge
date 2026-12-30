@@ -650,7 +650,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         // « Page 1/3 », « partie 1/2 » : un rang et un total ; pas « une page
         // 1/2 ».
         rule(
-            r"(\b(?:une|\d+)~)?\b([pP]age|[pP]artie|[éÉeE]tape|[éÉ]pisode)~(\d{1,3})/(\d{1,3})\b",
+            r"(\b(?:[uU]ne?|1)~)?\b([pP]age|[pP]artie|[éÉeE]tape|[éÉ]pisode)~(\d{1,3})/(\d{1,3})\b",
             |c| match c.get(1) {
                 Some(_) => c[0].into(),
                 None => format!("{} {} sur {}", &c[2], &c[3], &c[4]),
@@ -757,14 +757,11 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         // Versions : « 1.100.1 » ; puis décimale à l'anglaise.
         rule(r"\b\d+(?:\.\d+)+\b", |c| version(&c[0])),
         rule(rules::SERIES, rules::series),
-        // « On partage 50/50 », pas « 50/50 kg ».
-        rule(
-            &format!(r"\b50[-–/]50\b({})?", rules::MEASURED),
-            |c| match c.get(1) {
-                Some(_) => c[0].into(),
-                None => "cinquante-cinquante".into(),
-            },
-        ),
+        // « On partage 50/50 ».
+        rule(&rules::halves("[-–/]"), |c| match c.get(1).or(c.get(2)) {
+            Some(_) => c[0].into(),
+            None => "cinquante-cinquante".into(),
+        }),
         // Intervalles, avant que les heures, unités et monnaies n'écrivent
         // le second nombre en mots (« 10-20 km »).
         rule(r"(\d)~[-–](\d)", |c| format!("{} à {}", &c[1], &c[2])),
@@ -803,7 +800,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         // « 35 h/semaine », « 3 fois/jour » ; pas « 1 jour/semaine/mois », un
         // choix.
         rule(
-            r"(\d~\p{L}+)/(jour|nuit|heure|semaine|mois|an|personne|km²)($|[^/\p{L}])",
+            r"(\d~\p{L}+)/(jour|nuit|heure|semaine|mois|an|personne|habitant|km²)($|[^/\p{L}])",
             |c| {
                 // « le 5 mai/jour de fête ».
                 let month = c[1]
@@ -815,12 +812,18 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             },
         ),
         // Heures (féminin, zéro de tête muet).
-        rule(r"\b24~h(?:eures?)?~/~24\b", |_| {
-            "vingt-quatre heures sur vingt-quatre".into()
-        }),
-        rule(r"\b([5-7])~j(?:ours?)?~/~7\b", |c| {
-            format!("{} jours sur sept", &c[1])
-        }),
+        rule(
+            r"\b24~[hH](?:eures?)?~/~24\b(?:~[hH](?:eures?)?\b)?",
+            |_| "vingt-quatre heures sur vingt-quatre".into(),
+        ),
+        // « 6j/7 », « 7 j/7 j », pas « à 6 j/7 j ».
+        rule(
+            r"\b([5-7])~[jJ](?:ours?)?~/~7\b(~j(?:ours?)?\b)?",
+            |c| match (&c[1], c.get(2)) {
+                ("5" | "6", Some(_)) => c[0].into(),
+                (days, _) => format!("{days} jours sur sept"),
+            },
+        ),
         rule(
             r"\b<N>~[hH](?:~([0-5]\d)(?:~min(~\d{1,2}~s\b)?)?)?\b",
             |c| {

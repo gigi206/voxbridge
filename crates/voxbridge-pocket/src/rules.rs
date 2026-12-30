@@ -150,8 +150,14 @@ pub(crate) fn dotted_thousands(number: &str) -> bool {
         && rest.iter().all(|g| g.len() == 3)
 }
 
-/// Une unité ou un signe derrière un nombre, qui en fait une mesure.
-pub(crate) const MEASURED: &str = r"~(?:[ckmd]?[glm]\b|[€$£%°])";
+/// « 50-50 », moitié-moitié. Devant (groupe 1) ou derrière (groupe 2), ce qui en
+/// fait autre chose : un nombre plus long (« 47,50/50 »), une note (« noté
+/// 50/50 »), une mesure (« 50-50 kg »).
+pub(crate) fn halves(between: &str) -> String {
+    format!(
+        r"(\d[.,/–-]|\b(?:(?:[nN]ote|[sS]core)~de|[nN]otée?|obtenu|eu)~)?\b50{between}50\b([.,/–-]\d|~(?:[ckmd]?[glm]\b|[€$£%°]))?"
+    )
+}
 
 /// Une monnaie sans montant (« indiqué en € », « le cours de l'€ », « the € fell ») ;
 /// « $ » n'en est pas toujours une (« $ cargo build »).
