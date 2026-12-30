@@ -346,6 +346,72 @@ fn shown(neutral: &str, written: &str) -> String {
     }
 }
 
+/// Dernier mot de `text`, s'il n'est suivi de rien.
+fn last_word(text: &str) -> &str {
+    let start = text
+        .char_indices()
+        .rev()
+        .take_while(|(_, c)| joins(*c))
+        .last()
+        .map_or(text.len(), |(at, _)| at);
+    &text[start..]
+}
+
+/// `name` commence-t-il par une voyelle ? Rien pour un « h », qui s'élide ou
+/// non selon le nom.
+fn starts_with_vowel(name: &str) -> Option<bool> {
+    let vowel = |c: char| "aàâäæeéèêëiîïoôöœuùûü".contains(c);
+    let mut letters = name.chars().flat_map(char::to_lowercase);
+    match letters.next()? {
+        'h' => None,
+        // « d'Yves », « de Yann ».
+        'y' => Some(!letters.next().is_some_and(vowel)),
+        c => Some(vowel(c)),
+    }
+}
+
+/// Pose `name` au bout de `out`, là où la réponse dit « interlocuteur » :
+/// l'article ou le possessif s'en va (« l'interlocuteur 2 » → « Alex ») et, en
+/// français, l'élision suit le nom (« l'avis d'Interlocuteur 2 » → « l'avis de
+/// Paul »).
+fn push_name(out: &mut String, name: &str) {
+    let mut bare = false;
+    for (article, after) in [("l", '\''), ("l", '’'), ("ton", ' '), ("votre", ' ')] {
+        if let Some(before) = out.strip_suffix(after)
+            && last_word(before).to_lowercase() == article
+        {
+            out.truncate(before.len() - article.len());
+            bare = true;
+            break;
+        }
+    }
+    if i18n::ui() == Ui::Fr {
+        match starts_with_vowel(name) {
+            Some(false) => {
+                if let Some(before) = out.strip_suffix(['\'', '’']) {
+                    let word = last_word(before).to_lowercase();
+                    if word == "d" || word.ends_with("qu") {
+                        out.truncate(before.len());
+                        out.push_str("e ");
+                    }
+                }
+            }
+            // Mots entiers : pas « indique l'interlocuteur 2 ».
+            Some(true) if bare => {
+                if let Some(before) = out.strip_suffix("e ") {
+                    let word = last_word(before).to_lowercase();
+                    if ["d", "qu", "lorsqu", "puisqu", "quoiqu"].contains(&word.as_str()) {
+                        out.truncate(before.len());
+                        out.push('\'');
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out.push_str(name);
+}
+
 /// Réponse avec les noms donnés à la place de « Interlocuteur 2 » (et de
 /// « Interlocuteur » quand il n'y a qu'une voix), noms actuels ; une voix sans
 /// nom et l'appli traduite sont dites dans la langue de l'interface.
@@ -374,14 +440,7 @@ pub fn with_names(t: &Transcript, text: &str) -> String {
                 .map(|n: usize| t.speaker_name(Voice::Them, n).trim())
                 .filter(|n| !n.is_empty());
             if let Some(name) = name {
-                // « l'interlocuteur 2 » → « Alex ».
-                for article in ["l'", "L'", "l’", "L’"] {
-                    if out.ends_with(article) {
-                        out.truncate(out.len() - article.len());
-                        break;
-                    }
-                }
-                out.push_str(name);
+                push_name(&mut out, name);
             } else {
                 // Voix sans nom.
                 let neutral = if digits > 0 {
@@ -743,6 +802,67 @@ mod tests {
                 "L'interlocuteur 2 réserve pour Interlocuteur 1. Interlocuteur 2. Interlocuteur ?"
             ),
             "Zoé réserve pour Interlocuteur 1. Zoé. Interlocuteur ?"
+        );
+    }
+
+    /// Le modèle accorde sa phrase avec « Interlocuteur » ; le nom qui le
+    /// remplace ne commence pas forcément par une voyelle.
+    #[test]
+    fn a_given_name_takes_the_right_elision() {
+        let named = |name: &str, answer: &str| {
+            let mut t = conversation();
+            t.name_speaker(Voice::Them, 2, name);
+            with_names(&t, answer)
+        };
+        for (answer, paul, alex) in [
+            (
+                "La proposition d'Interlocuteur 2",
+                "La proposition de Paul",
+                "La proposition d'Alex",
+            ),
+            (
+                "Ce qu’Interlocuteur 2 demande",
+                "Ce que Paul demande",
+                "Ce qu’Alex demande",
+            ),
+            (
+                "L'avis de l'interlocuteur 2",
+                "L'avis de Paul",
+                "L'avis d'Alex",
+            ),
+            (
+                "Lorsque l’interlocuteur 2 arrive",
+                "Lorsque Paul arrive",
+                "Lorsqu'Alex arrive",
+            ),
+            // Un verbe ne s'élide pas ; le nom d'une voix non plus.
+            (
+                "Comme l'indique l'interlocuteur 2",
+                "Comme l'indique Paul",
+                "Comme l'indique Alex",
+            ),
+            (
+                "Que demande l'interlocuteur 2 ?",
+                "Que demande Paul ?",
+                "Que demande Alex ?",
+            ),
+        ] {
+            assert_eq!(named("Paul", answer), paul);
+            assert_eq!(named("Alex", answer), alex);
+        }
+        assert_eq!(named("Yann", "d'Interlocuteur 2"), "de Yann");
+        assert_eq!(named("Yves", "d'Interlocuteur 2"), "d'Yves");
+        assert_eq!(named("Hugo", "d'Interlocuteur 2"), "d'Hugo");
+        // L'article d'une autre langue n'est pas coupé en deux.
+        assert_eq!(named("Paul", "dell'Interlocuteur 2"), "dell'Paul");
+
+        let mut t = Transcript::default();
+        t.speaker_span(Voice::Them, 0.0, 4.0, 0);
+        t.confirm_speaker(Voice::Them, 0);
+        t.name_speaker(Voice::Them, 1, "Paul");
+        assert_eq!(
+            with_names(&t, "Ton interlocuteur propose lundi à votre interlocuteur."),
+            "Paul propose lundi à Paul."
         );
     }
 
