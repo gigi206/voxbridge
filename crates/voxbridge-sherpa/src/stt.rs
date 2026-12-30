@@ -864,7 +864,8 @@ fn part_text(text: &str) -> &str {
         .trim_start_matches(|c: char| terminal(c) || ",;:、，；：".contains(c) || c.is_whitespace())
 }
 
-/// Texte de chaque voix, dans l'ordre ; une voix sans aucun mot n'y est pas.
+/// Texte de chaque voix, dans l'ordre. Une voix sans aucun mot n'y est pas, sauf
+/// la dernière, vide : sa parole est lue, plus rien ne l'attend.
 fn split_text(segment: &Ended, ranges: &[Range<usize>]) -> Vec<(Range<usize>, String)> {
     let mut parts = Vec::new();
     let mut from = 0;
@@ -875,13 +876,10 @@ fn split_text(segment: &Ended, ranges: &[Range<usize>]) -> Vec<(Range<usize>, St
             cut_at(&segment.text, &segment.words, range.end).max(from)
         };
         let text = part_text(&segment.text[from..to]);
-        if !text.is_empty() {
+        if !text.is_empty() || i + 1 == ranges.len() {
             parts.push((range.clone(), text.to_owned()));
         }
         from = to;
-    }
-    if parts.is_empty() {
-        parts.push((segment.range.clone(), String::new()));
     }
     parts
 }
@@ -1203,16 +1201,16 @@ mod tests {
         assert_eq!(parts(&[a..b, b..c]), ["mais donc quid", "et bah oui"]);
         assert_eq!(part_text("?  Jamais ?"), "Jamais ?");
         assert_eq!(part_text("。、はい。"), "はい。");
-        // Dernière voix sans aucun mot : rien à écrire pour elle.
-        assert_eq!(parts(&[a..at(13.5), at(13.5)..c]), [text]);
+        // Dernière voix sans aucun mot : vide, mais dite lue jusqu'au bout.
+        assert_eq!(parts(&[a..at(13.5), at(13.5)..c]), [text, ""]);
         // Heures inconnues : tout à la première voix, rien de perdu.
         let unknown = Ended {
             words: Vec::new(),
             ..segment
         };
-        let whole = split_text(&unknown, &[a..b, b..c]);
-        assert_eq!(whole.len(), 1);
+        let whole = split_text(&unknown, &[a..b, b..c.clone()]);
         assert_eq!(whole[0].1, text);
+        assert_eq!(whole[1..], [(b..c, String::new())]);
     }
 
     #[test]

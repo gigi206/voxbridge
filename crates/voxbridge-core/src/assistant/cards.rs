@@ -722,6 +722,20 @@ mod tests {
         );
     }
 
+    /// Un « hum » d'une autre voix, que le moteur n'a pas écrit : sa partie vide
+    /// dit qu'elle est lue, et la fiche part sans attendre [`AUTO_MAX_WAIT`].
+    #[test]
+    fn a_voice_without_a_word_does_not_hold_the_cards() {
+        let mut t = Transcript::default();
+        let mut auto = Auto::new();
+        t.speech(Voice::Them, true, 1.0);
+        t.speech(Voice::Them, false, 5.0);
+        t.apply(Voice::Them, &fin(0, "La tour Eiffel.", 1.0, 4.2), 5.8);
+        assert!(auto.next(&t, 5.9).is_none());
+        t.apply(Voice::Them, &fin(1, "", 4.2, 5.0), 5.8);
+        assert!(auto.next(&t, 5.9).is_some());
+    }
+
     #[test]
     fn failed_replies_are_carried_over_and_retries_are_spaced() {
         let mut t = dialogue();
