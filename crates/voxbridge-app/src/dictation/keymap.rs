@@ -26,12 +26,38 @@ const LEVEL3_MASK: u16 = 0x80;
 const SHIFT_L: u32 = 0xffe1;
 const CAPS_LOCK: u32 = 0xffe5;
 const ISO_LEVEL3_SHIFT: u32 = 0xfe03;
-/// Touche Maj gauche (evdev) si la disposition ne la nomme pas.
+/// Maj gauche (evdev), préférée pour Maj, et à défaut de toute touche nommée.
 const KEY_LEFTSHIFT: u32 = 42;
+/// Verr. Maj (evdev), préférée de même.
+const KEY_CAPSLOCK: u32 = 58;
 /// AltGr (evdev), préférée pour le niveau 3 : XKB déclare aussi une touche
 /// virtuelle `<LVL3>` (evdev 84) qu'aucun clavier ne porte ; la frappe
 /// validée au spike S-h §7 passait par 100.
 const KEY_RIGHTALT: u32 = 100;
+
+/// Touche où taper un signe : pas une touche de commande (Échap, Retour
+/// arrière, Tab, Entrée, modificateurs, F1 à F12, flèches, multimédia). La
+/// table vient de XWayland, où toute appli X11 peut la changer (`xmodmap`) : une
+/// espace qui y serait posée sur Entrée validerait le texte à chaque mot dicté,
+/// GNOME ne connaissant que la vraie table. Parmi les dispositions installées
+/// (xkeyboard-config), les signes posés là le sont aussi ailleurs, sauf
+/// d'anciens claviers (machine à écrire russe, APL).
+fn types_signs(code: u32) -> bool {
+    match code {
+        1 | 14 | 15 | 28 | 29 | 42 | 54 | 56 | 58..=70 | 87 | 88 => false,
+        // Au-delà du clavier de lettres : le pavé numérique (÷ = ± , ( )) et le
+        // yen japonais.
+        96.. => matches!(code, 98 | 117 | 118 | 121 | 124 | 179 | 180),
+        _ => true,
+    }
+}
+
+/// Garde la touche `code` d'un modificateur : la première, ou l'habituelle.
+fn prefer(kept: &mut Option<u32>, code: u32, usual: u32) {
+    if kept.is_none() || code == usual {
+        *kept = Some(code);
+    }
+}
 
 /// Une touche de la disposition : code evdev, puis par niveau le keysym et
 /// les modificateurs qui y mènent (`None` : niveau inaccessible).
@@ -169,19 +195,14 @@ impl Keymap {
                 };
                 if mods == 0 {
                     match keysym {
-                        SHIFT_L => {
-                            shift.get_or_insert(key.code);
-                        }
-                        ISO_LEVEL3_SHIFT if level3 != Some(KEY_RIGHTALT) => {
-                            if level3.is_none() || key.code == KEY_RIGHTALT {
-                                level3 = Some(key.code);
-                            }
-                        }
-                        CAPS_LOCK => {
-                            caps_lock.get_or_insert(key.code);
-                        }
+                        SHIFT_L => prefer(&mut shift, key.code, KEY_LEFTSHIFT),
+                        ISO_LEVEL3_SHIFT => prefer(&mut level3, key.code, KEY_RIGHTALT),
+                        CAPS_LOCK => prefer(&mut caps_lock, key.code, KEY_CAPSLOCK),
                         _ => {}
                     }
+                }
+                if !types_signs(key.code) {
+                    continue;
                 }
                 if (0xfe50..=0xfe8f).contains(&keysym) {
                     keep_simplest(dead.entry(keysym), stroke);
@@ -580,7 +601,7 @@ mod tests {
             levels: keysyms.iter().map(|&k| (k, Some(0))).collect(),
         };
         let one_each = |keysyms: &[u32]| -> Vec<KeyLevels> {
-            let codes = 1..;
+            let codes = 16..;
             codes.zip(keysyms).map(|(c, &k)| key(c, &[k])).collect()
         };
         let types = |keysyms: &[u32], text: &str| {
@@ -658,6 +679,37 @@ mod tests {
         // Touches : Tab, Entrée, chiffre du pavé numérique.
         for key in [0xff09, 0xff0d, 0xffb1] {
             assert_eq!(keysym_char(key), None);
+        }
+    }
+
+    /// Une table changée sur XWayland (`xmodmap`) ne fait pas valider, effacer
+    /// ni lancer un raccourci à la place d'un signe.
+    #[test]
+    fn a_sign_is_never_typed_by_a_command_key() {
+        let key = |code, keysym| KeyLevels {
+            code,
+            levels: vec![(keysym, Some(0))],
+        };
+        // L'espace posée aussi sur Entrée, Maj et Verr. Maj aussi sur Ctrl.
+        let mut keys = azerty();
+        keys.insert(0, key(28, 0x20));
+        keys.insert(0, key(29, SHIFT_L));
+        keys.insert(0, key(29, CAPS_LOCK));
+        let changed = Keymap::from_keys(&keys, true);
+        let kept = Keymap::from_keys(&azerty(), true);
+        assert_eq!(changed.events("A e"), kept.events("A e"));
+        // Seulement là : elle manque, et c'est dit.
+        for code in [1, 14, 15, 28, 96, 103, 125, 135, 164] {
+            keys.retain(|k| k.code != 57);
+            keys.insert(0, key(code, 0x20));
+            let (events, missing) = Keymap::from_keys(&keys, false).events("e e");
+            assert_eq!(missing, [' '], "{code}");
+            assert!(events.iter().all(|e| e.0 == 18), "{code}");
+        }
+        // Le pavé numérique et la touche yen portent bien des signes.
+        for code in [55, 57, 86, 89, 98, 124] {
+            let map = Keymap::from_keys(&[key(code, 0xf7)], false);
+            assert_eq!(map.events("÷").0, [(code, true), (code, false)]);
         }
     }
 
