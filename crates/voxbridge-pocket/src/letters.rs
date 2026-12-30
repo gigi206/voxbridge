@@ -819,11 +819,24 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             |_| "vingt-quatre heures sur vingt-quatre".into(),
         ),
         // « 6j/7 », « 7 j/7 j », pas « à 6 j/7 j ».
-        rule(
-            r"\b([5-7])~[jJ](?:ours?)?~/~7\b(~j(?:ours?)?\b)?",
-            |c| match (&c[1], c.get(2)) {
-                ("5" | "6", Some(_)) => c[0].into(),
-                (days, _) => format!("{days} jours sur sept"),
+        rule_before(
+            r"\b([5-7])~[jJ](ours?)?~/~7\b(~j(ours?)?\b)?",
+            |c, after| {
+                let said = format!("{} jours sur sept", &c[1]);
+                let Some(last) = c.get(3) else {
+                    return said;
+                };
+                // « 7j/7 jours fériés compris », « 7j/7 j'ouvre » : la suite de
+                // la phrase. « 5 jours/7 jours » : deux durées.
+                let next = match c.get(4) {
+                    Some(_) => &c[1] == "7" || c.get(2).is_none(),
+                    None => after.starts_with(['\'', '’']),
+                };
+                match &c[1] {
+                    _ if next => said + last.as_str(),
+                    "7" => said,
+                    _ => c[0].into(),
+                }
             },
         ),
         rule(
