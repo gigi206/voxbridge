@@ -5,7 +5,7 @@
 use eframe::egui::{self, Ui};
 use voxbridge_audio_pw::REDIRECT_SINK;
 use voxbridge_core::catalog::Activity;
-use voxbridge_core::config::{AppConfig, AudioConfig, OWN_APP_NAME, VIRTUAL_MIC_NODE_NAME};
+use voxbridge_core::config::{AppConfig, AudioConfig, OWN_APP_NAME};
 
 use super::VoxApp;
 use super::chain::{Tile, TileKind};
@@ -111,11 +111,7 @@ impl VoxApp {
     pub(super) fn mics(&self) -> Vec<(String, String)> {
         self.nodes
             .iter()
-            .filter(|n| {
-                n.class.starts_with("Audio/Source")
-                    && n.name != VIRTUAL_MIC_NODE_NAME
-                    && n.app != OWN_APP_NAME
-            })
+            .filter(|n| n.is_real_mic())
             .map(|n| (n.name.clone(), n.description.clone()))
             .collect()
     }

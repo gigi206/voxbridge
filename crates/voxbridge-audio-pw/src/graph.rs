@@ -25,6 +25,13 @@ impl NodeInfo {
     pub fn is_foreign_app_stream(&self) -> bool {
         self.class == "Stream/Output/Audio" && self.app != OWN_APP_NAME
     }
+
+    /// Micro que l'on peut écouter (le micro virtuel de voxbridge exclu).
+    pub fn is_real_mic(&self) -> bool {
+        self.class.starts_with("Audio/Source")
+            && self.name != VIRTUAL_MIC_NODE_NAME
+            && self.app != OWN_APP_NAME
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -177,6 +184,19 @@ mod tests {
         };
         assert!(stream("Firefox").is_foreign_app_stream());
         assert!(!stream(OWN_APP_NAME).is_foreign_app_stream());
+    }
+
+    #[test]
+    fn our_virtual_microphone_is_not_offered() {
+        let node = |class: &str, name: &str| NodeInfo {
+            class: class.into(),
+            name: name.into(),
+            ..Default::default()
+        };
+        assert!(node("Audio/Source", "alsa_input").is_real_mic());
+        assert!(node("Audio/Source/Virtual", "effet").is_real_mic());
+        assert!(!node("Audio/Sink", "alsa_output").is_real_mic());
+        assert!(!node("Audio/Source", VIRTUAL_MIC_NODE_NAME).is_real_mic());
     }
 
     #[test]

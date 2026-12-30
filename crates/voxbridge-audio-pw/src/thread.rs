@@ -101,7 +101,7 @@ pub(crate) enum Command {
         target: String,
         rate: u32,
         producer: rtrb::Producer<f32>,
-        reply: mpsc::Sender<Result<u32, AudioError>>,
+        reply: mpsc::Sender<Result<RecordMic, AudioError>>,
     },
     StopRecordMic(u32, mpsc::Sender<()>),
     StopOutgoing(mpsc::Sender<()>),
@@ -115,6 +115,14 @@ pub(crate) enum Command {
 pub struct AppCapture {
     pub id: u32,
     pub stats: Arc<AppCaptureStats>,
+}
+
+/// Micro pris pour l'enregistrement : son numéro (pour le rendre) et ses
+/// compteurs.
+#[derive(Clone)]
+pub struct RecordMic {
+    pub id: u32,
+    pub stats: Arc<CaptureStats>,
 }
 
 pub struct PwThread {
@@ -276,7 +284,7 @@ impl PwThread {
         target: &str,
         rate: u32,
         producer: rtrb::Producer<f32>,
-    ) -> Result<u32, AudioError> {
+    ) -> Result<RecordMic, AudioError> {
         let target = target.to_owned();
         self.request(|reply| Command::StartRecordMic {
             target,
@@ -633,6 +641,81 @@ mod tests {
         pw.stop_outgoing().unwrap();
     }
 
+    /// À l'arrêt, l'appli traduite retrouve sa sortie ; envoyée ailleurs
+    /// entre-temps par un mélangeur (`pactl`, comme pavucontrol), elle y reste.
+    /// Demande une appli `essai-appli` qui joue.
+    #[test]
+    #[ignore = "serveur PipeWire"]
+    fn an_app_moved_during_the_translation_stays_there() {
+        let pactl = |args: &[&str]| {
+            let out = std::process::Command::new("pactl")
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "pactl {args:?}");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        // Numéro et nom de la sortie de l'appli.
+        let app = || {
+            let inputs = pactl(&["list", "short", "sink-inputs"]);
+            let app = inputs.lines().next().expect("appli muette");
+            let mut fields = app.split('\t').map(str::to_owned);
+            let (id, sink) = (fields.next().unwrap(), fields.next().unwrap());
+            let sinks = pactl(&["list", "short", "sinks"]);
+            let named = sinks.lines().find_map(|l| {
+                let mut fields = l.split('\t');
+                (fields.next()? == sink).then(|| fields.next().unwrap().to_owned())
+            });
+            (id, named.unwrap_or_default())
+        };
+        let wait = |sink: &str| {
+            for _ in 0..50 {
+                if app().1 == sink {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            panic!("sur « {} », et non « {sink} »", app().1);
+        };
+        let pw = PwThread::spawn().unwrap();
+        let ring = || rtrb::RingBuffer::<f32>::new(48_000);
+        let start = || {
+            let setup = IncomingSetup {
+                app: "essai-appli".into(),
+                output: None,
+                mode: OriginalMix::Ducked { level: 0.2 },
+                engine_rate: 16_000,
+                translation_rate: 24_000,
+                playout: PlayoutConfig::from_ms(24_000, 100, 100, 300),
+            };
+            pw.start_incoming(setup, Some(ring().0), ring().1).unwrap();
+        };
+        let module = pactl(&["load-module", "module-null-sink", "sink_name=autre_sortie"]);
+        let before = app().1;
+        // Arrêtée aussitôt lancée, ou une fois redirigée : elle revient.
+        start();
+        pw.stop_incoming().unwrap().wait().unwrap();
+        std::thread::sleep(Duration::from_secs(1));
+        wait(&before);
+        start();
+        wait(crate::REDIRECT_SINK);
+        pw.stop_incoming().unwrap().wait().unwrap();
+        wait(&before);
+        // Déplacée pendant la traduction, d'une sortie déjà choisie : elle reste
+        // où elle est.
+        pactl(&["move-sink-input", &app().0, &before]);
+        start();
+        wait(crate::REDIRECT_SINK);
+        pactl(&["move-sink-input", &app().0, "autre_sortie"]);
+        wait("autre_sortie");
+        pw.stop_incoming().unwrap().wait().unwrap();
+        std::thread::sleep(Duration::from_secs(1));
+        let after = app().1;
+        pactl(&["move-sink-input", &app().0, &before]);
+        pactl(&["unload-module", module.trim()]);
+        assert_eq!(after, "autre_sortie");
+    }
+
     /// Chaque flux ouvert puis fermé, plusieurs fois : rien n'écrit dans la
     /// mémoire d'un flux parti (`MALLOC_PERTURB_` le ferait planter). Demande
     /// une source `faux_micro` et une appli `essai-appli` qui joue.
@@ -649,7 +732,10 @@ mod tests {
                 .unwrap();
             pw.start_subtitle_mic("faux_micro", 16_000, ring().0)
                 .unwrap();
-            let record = pw.start_record_mic("faux_micro", 48_000, ring().0).unwrap();
+            let record = pw
+                .start_record_mic("faux_micro", 48_000, ring().0)
+                .unwrap()
+                .id;
             let app = pw
                 .start_app_capture("essai-appli", 16_000, ring().0)
                 .unwrap();

@@ -18,7 +18,7 @@ mod presses;
 pub mod service;
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -33,7 +33,7 @@ use voxbridge_gemini::stt::{GeminiStt, Mode, TranscribeConfig};
 use voxbridge_gemini::text;
 
 use crate::assistant::count_call;
-use crate::flows::{SharedPw, lock};
+use crate::flows::{SharedPw, lock, mic_or_default};
 use crate::guarded::crash_of;
 use crate::i18n::{self, tr};
 use crate::listen_setup::gemini_languages;
@@ -268,11 +268,10 @@ pub enum Gap {
 
 impl Gap {
     fn of(mic: &CaptureStats, server_lost: bool) -> Option<Self> {
-        let read = |n: &AtomicU64| n.load(Ordering::Relaxed);
-        if server_lost || mic.unplugged.load(Ordering::Relaxed) || read(&mic.replugs) > 0 {
+        if server_lost || mic.went_away() {
             Some(Self::MicLost)
         } else {
-            (read(&mic.overflow) > 0).then_some(Self::TooSlow)
+            (mic.overflow.load(Ordering::Relaxed) > 0).then_some(Self::TooSlow)
         }
     }
 
@@ -843,15 +842,7 @@ impl Worker {
             self.send(DictationEvent::Failed(reason.clone()));
             return None;
         }
-        let target = match &self.settings.mic {
-            Some(mic) => Ok(mic.clone()),
-            None => match lock(&self.pw).default_source() {
-                Ok(Some(source)) => Ok(source),
-                Ok(None) => Err(i18n::no_mic().to_owned()),
-                Err(e) => Err(e.to_string()),
-            },
-        };
-        let target = match target {
+        let target = match mic_or_default(&self.pw, self.settings.mic.clone()) {
             Ok(target) => target,
             Err(e) => {
                 self.send(DictationEvent::Failed(e));

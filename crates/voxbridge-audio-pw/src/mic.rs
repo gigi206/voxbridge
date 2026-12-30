@@ -41,6 +41,11 @@ impl CaptureStats {
             self.overflow.load(Ordering::Relaxed),
         )
     }
+
+    /// Le micro a disparu, ne serait-ce qu'un moment : une partie manque.
+    pub fn went_away(&self) -> bool {
+        self.unplugged.load(Ordering::Relaxed) || self.replugs.load(Ordering::Relaxed) > 0
+    }
 }
 
 struct MicData {

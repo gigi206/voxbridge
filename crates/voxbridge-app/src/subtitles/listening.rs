@@ -28,8 +28,7 @@ use voxbridge_core::stt::{STT_RATE, SttEvent};
 
 use super::Source;
 use super::lane::Lane;
-use crate::flows::{SharedPw, lock};
-use crate::i18n;
+use crate::flows::{SharedPw, lock, mic_or_default};
 
 pub use self::engine::Hearing;
 use self::owners::shift;
@@ -174,13 +173,7 @@ impl Running {
                 (capture, captured, hearing.source.key(None))
             }
             Source::Mic(mic) => {
-                let target = match mic {
-                    Some(mic) => mic.clone(),
-                    None => lock(&pw)
-                        .default_source()
-                        .map_err(|e| e.to_string())?
-                        .ok_or(i18n::no_mic())?,
-                };
+                let target = mic_or_default(&pw, mic.clone())?;
                 let captured = lock(&pw)
                     .start_subtitle_mic(&target, STT_RATE, producer)
                     .map_err(|e| e.to_string())?;

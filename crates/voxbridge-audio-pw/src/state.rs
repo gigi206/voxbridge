@@ -24,7 +24,7 @@ use crate::graph::{Graph, NodeInfo, PortInfo};
 use crate::incoming::{self, IncomingSession, IncomingSetup, IncomingStats};
 use crate::mic::{self, CaptureStats, MicCapture};
 use crate::speech::{self, SpeechStats};
-use crate::thread::{AppCapture, AudioError, Command, Keepalive};
+use crate::thread::{AppCapture, AudioError, Command, Keepalive, RecordMic};
 use crate::virtual_mic::{PlayoutCounters, VirtualMic};
 
 /// Attente maximale du retour des applis redirigées avant de retirer la sortie
@@ -314,8 +314,8 @@ impl Loop {
                 reply,
             } => {
                 let result = self.start_record_mic(&target, rate, producer);
-                if let Some(id) = answer(&reply, result) {
-                    self.mics.recording.remove(&id);
+                if let Some(mic) = answer(&reply, result) {
+                    self.mics.recording.remove(&mic.id);
                 }
             }
             Command::StopRecordMic(id, reply) => {
@@ -390,7 +390,7 @@ impl Loop {
     pub(crate) fn shut_down(&mut self) {
         self.finish_closing(true);
         if let Some(mut session) = self.session.take() {
-            session.restore(self.metadata());
+            session.restore(self.metadata(), &self.graph.borrow().targets);
             session.stop();
         }
         self.mics = Mics::default();
@@ -458,14 +458,14 @@ impl Loop {
         target: &str,
         rate: u32,
         producer: rtrb::Producer<f32>,
-    ) -> Result<u32, AudioError> {
+    ) -> Result<RecordMic, AudioError> {
         let node = self.graph.borrow().mic_target(target)?;
         let id = self.mics.next_recording;
         let name = format!("voxbridge_record_mic_{id}");
-        let (capture, _) = mic::start(&self.core, &name, target, node, rate, producer)?;
+        let (capture, stats) = mic::start(&self.core, &name, target, node, rate, producer)?;
         self.mics.next_recording += 1;
         self.mics.recording.insert(id, capture);
-        Ok(id)
+        Ok(RecordMic { id, stats })
     }
 
     fn start_virtual_mic(
@@ -550,7 +550,7 @@ impl Loop {
             let _ = reply.send(());
             return;
         };
-        session.restore(self.metadata());
+        session.restore(self.metadata(), &self.graph.borrow().targets);
         if session.redirects() {
             let wait = Wait::new(Instant::now());
             self.closing = Some(Closing {

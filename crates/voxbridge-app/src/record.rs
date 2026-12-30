@@ -11,6 +11,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use jiff::civil::DateTime;
+use voxbridge_audio_pw::{CaptureStats, RecordMic};
 use voxbridge_core::config::{RecordFormat, RecordingConfig};
 use voxbridge_core::stt::STT_RATE;
 use voxbridge_core::sync::LockExt as _;
@@ -91,28 +92,31 @@ impl Sounds for SharedPw {
                     let _ = pw.locked().stop_app_capture(capture.id);
                 })
             }
-            Source::Mic(Some(mic)) => return mic_capture(self, mic, RECORD_RATE, producer),
+            // Un trou de la capture est comblé par du silence : rien à dire.
+            Source::Mic(Some(mic)) => mic_capture(self, mic, RECORD_RATE, producer)?.0,
             Source::Mic(None) => return Err(i18n::no_mic().to_string()),
         };
         Ok(release)
     }
 }
 
-/// Capture le micro `mic` à `rate` Hz, à côté de ceux qui l'écoutent déjà.
+/// Capture le micro `mic` à `rate` Hz, à côté de ceux qui l'écoutent déjà : de
+/// quoi le rendre, et ses compteurs.
 pub(crate) fn mic_capture(
     pw: &SharedPw,
     mic: &str,
     rate: u32,
     producer: rtrb::Producer<f32>,
-) -> Result<Release, String> {
-    let id = pw
+) -> Result<(Release, Arc<CaptureStats>), String> {
+    let RecordMic { id, stats } = pw
         .locked()
         .start_record_mic(mic, rate, producer)
         .map_err(|e| e.to_string())?;
     let pw = pw.clone();
-    Ok(Box::new(move || {
+    let release: Release = Box::new(move || {
         let _ = pw.locked().stop_record_mic(id);
-    }))
+    });
+    Ok((release, stats))
 }
 
 /// Longueur d'une prise au micro, au plus : elle reste en mémoire.
@@ -125,12 +129,13 @@ pub(crate) struct MicTake {
     stop: Arc<AtomicBool>,
     reading: Option<JoinHandle<Vec<f32>>>,
     started: Instant,
+    stats: Arc<CaptureStats>,
 }
 
 impl MicTake {
     pub fn start(pw: &SharedPw, mic: &str) -> Result<Self, String> {
         let (producer, consumer) = rtrb::RingBuffer::new(STT_RATE as usize * RING_SECS);
-        let release = mic_capture(pw, mic, STT_RATE, producer)?;
+        let (release, stats) = mic_capture(pw, mic, STT_RATE, producer)?;
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
         let most = TAKE_MOST.as_secs() as usize * STT_RATE as usize;
@@ -142,6 +147,7 @@ impl MicTake {
             stop,
             reading: None,
             started: Instant::now(),
+            stats,
         };
         // Si le fil ne part pas, la prise abandonnée rend le micro.
         take.reading = Some(reading.map_err(|e| e.to_string())?);
@@ -150,6 +156,11 @@ impl MicTake {
 
     pub fn elapsed(&self) -> Duration {
         self.started.elapsed()
+    }
+
+    /// Le micro a disparu un moment : les mots dits alors manquent.
+    pub fn cut(&self) -> bool {
+        self.stats.went_away()
     }
 
     /// Rend le micro et donne ce qui a été pris.

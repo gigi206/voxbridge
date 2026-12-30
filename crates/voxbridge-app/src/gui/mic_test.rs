@@ -117,7 +117,7 @@ impl VoxApp {
             self.mic_test_error = None;
             let (producer, input) = rtrb::RingBuffer::new(RATE as usize);
             match mic_capture(&self.pw, mic, RATE, producer) {
-                Ok(release) => {
+                Ok((release, _)) => {
                     self.mic_test = Some(MicTest::new(mic, input, release, pass));
                     ui.ctx().request_repaint();
                 }

@@ -78,9 +78,7 @@ pub(super) struct WorkflowUi {
 struct Take {
     /// Le workflow qu'elle lancera.
     workflow: String,
-    /// Micro pris (`node.name`).
-    mic: String,
-    /// Le micro a disparu un moment : une partie manque.
+    /// Le micro ou le son du système a disparu un moment : une partie manque.
     cut: bool,
     samples: MicTake,
 }
@@ -644,7 +642,6 @@ impl VoxApp {
                     Ok(samples) => {
                         self.workflows.take = Some(Take {
                             workflow: w.id.clone(),
-                            mic,
                             cut: false,
                             samples,
                         });
@@ -655,6 +652,7 @@ impl VoxApp {
             }
             TakeOrder::Abandon => self.workflows.take = None,
             TakeOrder::Finish => {
+                self.watch_take();
                 let Some(take) = self.workflows.take.take() else {
                     return;
                 };
@@ -696,12 +694,8 @@ impl VoxApp {
     /// Le micro d'une prise a disparu (débranché, son du système arrêté) :
     /// noté même si on regarde une autre page.
     fn watch_take(&mut self) {
-        let Some(take) = &self.workflows.take else {
-            return;
-        };
-        let gone = self.pw_lost.load(Ordering::Relaxed) || self.mic_unplugged(Some(&take.mic));
-        if gone && let Some(take) = &mut self.workflows.take {
-            take.cut = true;
+        if let Some(take) = &mut self.workflows.take {
+            take.cut |= self.pw_lost.load(Ordering::Relaxed) || take.samples.cut();
         }
     }
 

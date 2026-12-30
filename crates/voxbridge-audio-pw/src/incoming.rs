@@ -229,11 +229,19 @@ impl IncomingSession {
         self.links.on_removed(id);
     }
 
-    /// Remet chaque flux redirigé sur son routage d'origine.
-    pub(crate) fn restore(&mut self, metadata: Option<&pw::metadata::Metadata>) {
+    /// Remet chaque flux redirigé sur son routage d'origine, sauf ceux que
+    /// l'utilisateur a déplacés entre-temps. `targets` : cibles en place.
+    pub(crate) fn restore(
+        &mut self,
+        metadata: Option<&pw::metadata::Metadata>,
+        targets: &BTreeMap<u32, Target>,
+    ) {
         if let Some(metadata) = metadata {
+            let serial = self.sink_serial.as_deref();
             for (id, before) in std::mem::take(&mut self.redirected) {
-                set_target(metadata, id, before.as_ref());
+                if !moved_by_someone_else(targets.get(&id), before.as_ref(), serial) {
+                    set_target(metadata, id, before.as_ref());
+                }
             }
         }
         if self.method == CaptureMethod::NullSinkRedirect {
@@ -604,6 +612,19 @@ fn parse_state(text: &str) -> Option<Stale> {
     })
 }
 
+/// Un flux redirigé vers `serial` a-t-il été déplacé par un autre que nous ?
+/// Pas si sa cible est celle d'avant, ou aucune : arrêté juste après le départ,
+/// l'écho de notre redirection n'est pas encore revenu.
+fn moved_by_someone_else(
+    current: Option<&Target>,
+    before: Option<&Target>,
+    serial: Option<&str>,
+) -> bool {
+    current.is_some_and(|t| {
+        Some(t.value.as_str()) != serial && t.value != REDIRECT_SINK && Some(t) != before
+    })
+}
+
 /// Rend leur cible d'avant aux flux qui pointent encore vers l'ancien null sink.
 pub(crate) fn clean_stale_redirects(
     metadata: &pw::metadata::Metadata,
@@ -624,6 +645,25 @@ pub(crate) fn clean_stale_redirects(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// À l'arrêt, une appli que l'utilisateur vient d'envoyer ailleurs y reste.
+    #[test]
+    fn only_an_app_moved_by_the_user_stays_where_it_is() {
+        let target = |value: &str| Target {
+            kind: Some("Spa:Id".into()),
+            value: value.into(),
+        };
+        let (ours, before, chosen) = (target("90"), target("77"), target("81"));
+        let by_name = target(REDIRECT_SINK);
+        let moved =
+            |current, before| moved_by_someone_else(current, before, Some(ours.value.as_str()));
+        assert!(moved(Some(&chosen), Some(&before)));
+        assert!(moved(Some(&chosen), None));
+        assert!(!moved(Some(&ours), Some(&before)));
+        assert!(!moved(Some(&by_name), None));
+        assert!(!moved(Some(&before), Some(&before)));
+        assert!(!moved(None, Some(&before)));
+    }
 
     #[test]
     fn state_format_roundtrip() {

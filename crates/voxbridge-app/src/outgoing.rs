@@ -10,11 +10,7 @@ use crate::{EngineArg, OutgoingArgs, flows, monitor, secrets};
 pub fn list_mics() -> Result<()> {
     let pw = PwThread::spawn()?;
     let default = pw.default_source()?;
-    for node in pw
-        .list_nodes()?
-        .into_iter()
-        .filter(|n| n.class.starts_with("Audio/Source"))
-    {
+    for node in pw.list_nodes()?.iter().filter(|n| n.is_real_mic()) {
         let mark = if default.as_deref() == Some(node.name.as_str()) {
             " (par défaut)"
         } else {

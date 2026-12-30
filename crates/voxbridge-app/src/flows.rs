@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use voxbridge_audio_pw::{
-    AudioError, CaptureStats, IncomingSetup, IncomingStats, PlayoutCounters, PwThread,
+    AudioError, CaptureStats, IncomingSetup, IncomingStats, NodeInfo, PlayoutCounters, PwThread,
 };
 use voxbridge_core::config::{AppConfig, AppSelector, EngineKind, HibikiWeights, Side};
 use voxbridge_core::engine::{EngineEvent, EngineIo, EngineStatus, TranslationEngine};
@@ -236,6 +236,25 @@ pub(crate) fn lock(pw: &SharedPw) -> std::sync::MutexGuard<'_, PwThread> {
     pw.locked()
 }
 
+/// Micro à écouter : `chosen`, sinon celui par défaut du système. Le nôtre,
+/// « Micro traduit », peut l'être : d'autres sont alors branchés, à choisir.
+pub fn mic_or_default(pw: &SharedPw, chosen: Option<String>) -> Result<String, String> {
+    if let Some(mic) = chosen {
+        return Ok(mic);
+    }
+    let pw = lock(pw);
+    if let Some(mic) = pw.default_source().map_err(|e| e.to_string())? {
+        return Ok(mic);
+    }
+    let nodes = pw.list_nodes().map_err(|e| e.to_string())?;
+    Err(if nodes.iter().any(NodeInfo::is_real_mic) {
+        crate::i18n::tr!("flows.no_default_source_pick_a_microphone")
+    } else {
+        crate::i18n::no_mic()
+    }
+    .to_owned())
+}
+
 /// Branchement audio différé jusqu'à ce que le moteur soit prêt (sinon l'audio
 /// du chargement déborde des rings).
 enum PendingAudio {
@@ -298,12 +317,8 @@ fn run(
     let _audio = HeldAudio { side, pw };
     let mut pending = match side {
         Side::Outgoing => {
-            let name = match cfg.mic_of(&cfg.outgoing.mic) {
-                Some(mic) => mic,
-                None => lock(pw).default_source()?.context(crate::i18n::tr!(
-                    "flows.no_default_source_pick_a_microphone"
-                ))?,
-            };
+            let name =
+                mic_or_default(pw, cfg.mic_of(&cfg.outgoing.mic)).map_err(anyhow::Error::msg)?;
             // Délai dépassé : la commande peut encore s'exécuter ; l'arrêt,
             // traité après elle, la détache du micro virtuel.
             let playout =
