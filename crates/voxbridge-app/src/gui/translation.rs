@@ -443,8 +443,11 @@ impl VoxApp {
             if flow.phase == Phase::Restarting {
                 flow.phase = Phase::Idle;
                 if !blocked {
+                    // Un seul « Démarrer » : la dépense affichée continue.
+                    let tokens = flow.tokens;
                     self.start(side, ctx);
                     let flow = self.flow_mut(side);
+                    flow.tokens = tokens;
                     if flow.running() {
                         flow.notice = Some(tr!("window.restarted_with_the_new_settings").into());
                     }
