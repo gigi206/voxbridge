@@ -532,13 +532,15 @@ impl Hosting {
         self.ready.get().map_or(Duration::ZERO, Instant::elapsed)
     }
 
-    /// En service ; sinon, attend qu'il ait rendu la carte au suivant.
+    /// En service ; sinon, attend qu'il ait rendu la carte au suivant, et ne
+    /// lui en réserve plus : un second traducteur le tient peut-être encore.
     fn serving(&self) -> bool {
         if self.exited().is_none() {
             return true;
         }
         let ended = || self.join.as_ref().is_none_or(JoinHandle::is_finished);
         within(GONE_WAIT, || ended().then_some(()));
+        self.loading.locked().take();
         false
     }
 
@@ -1306,6 +1308,8 @@ mod tests {
         for has_served in [true, false] {
             let trial = Trial::new("essai-hôte", file.clone());
             let launched = trial.clone();
+            let loading = Loading::for_test();
+            let held = loading.held();
             let start = move || {
                 let child = std::process::Command::new("sh")
                     .args(["-c", "sleep 0.3; exit 1"])
@@ -1315,7 +1319,7 @@ mod tests {
                     child: child.map_err(|e| e.to_string())?,
                     log: None,
                     key: String::new(),
-                    loading: Loading::for_test(),
+                    loading,
                 })
             };
             let hosting = Hosting::host(1, start).unwrap();
@@ -1328,6 +1332,8 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(10));
             }
             assert_eq!(trial.is_aside(), !has_served);
+            // Mort en se chargeant, encore tenu : sa mémoire est au suivant.
+            assert!(held() && !hosting.serving() && !held());
         }
         std::fs::remove_file(file).unwrap();
     }
