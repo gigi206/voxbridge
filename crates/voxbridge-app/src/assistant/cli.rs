@@ -12,7 +12,8 @@ use std::sync::{Arc, mpsc};
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
 use voxbridge_core::config::{
-    DecisionRef, EndpointError, TextEndpoint, TriageConfig, TriageProtocol, find_service,
+    AssistantConfig, DecisionRef, EndpointError, TextEndpoint, TriageConfig, TriageProtocol,
+    find_service,
 };
 use voxbridge_core::transcript::Voice;
 use voxbridge_gemini::assist::Backend;
@@ -132,9 +133,12 @@ fn triage_from(
     triage.enabled |= args.tri || args.tri_passerelle || args.tri_service.is_some();
     if let Some(url) = &args.tri_adresse {
         triage.base_url = url.clone();
-        // Cette adresse, pas le service des réglages : les répliques ne
-        // partent pas ailleurs.
+        // Cette adresse, ni le service des réglages ni leur secours : les
+        // répliques ne partent pas ailleurs.
         triage.service = None;
+        if args.tri_secours.is_none() {
+            triage.backup = None;
+        }
         if !args.tri_passerelle {
             triage.protocol = TriageProtocol::SystemOne;
         }
@@ -146,6 +150,31 @@ fn triage_from(
         triage.threshold = threshold;
     }
     Ok(triage)
+}
+
+/// Modèles de texte des réglages, changés par les options de la commande.
+fn models_from(
+    args: &AssistantArgs,
+    cfg: &mut AssistantConfig,
+    service_id: impl Fn(&Option<String>) -> Result<Option<String>>,
+) -> Result<()> {
+    if let Some(model) = &args.assistant_model {
+        cfg.model = model.clone();
+        cfg.service = service_id(&args.assistant_service)?;
+        // « À dire » aussi, au lieu du modèle à part des réglages : le texte ne
+        // part pas à un autre service que celui demandé.
+        cfg.per_mode = false;
+    }
+    if let Some(model) = &args.secours {
+        cfg.backup_model = Some(model.clone());
+        cfg.backup_service = service_id(&args.secours_service)?;
+    }
+    if let Some(model) = &args.modele_a_dire {
+        cfg.per_mode = true;
+        cfg.ask_model = model.clone();
+        cfg.ask_service = service_id(&args.service_a_dire)?;
+    }
+    Ok(())
 }
 
 pub fn run(args: AssistantArgs) -> Result<()> {
@@ -164,19 +193,7 @@ pub fn run(args: AssistantArgs) -> Result<()> {
     };
     cfg.auto |= args.auto;
     cfg.solicited &= !args.sans_sollicite;
-    if let Some(model) = &args.assistant_model {
-        cfg.model = model.clone();
-        cfg.service = service_id(&args.assistant_service)?;
-    }
-    if let Some(model) = &args.secours {
-        cfg.backup_model = Some(model.clone());
-        cfg.backup_service = service_id(&args.secours_service)?;
-    }
-    if let Some(model) = &args.modele_a_dire {
-        cfg.per_mode = true;
-        cfg.ask_model = model.clone();
-        cfg.ask_service = service_id(&args.service_a_dire)?;
-    }
+    models_from(&args, &mut cfg, service_id)?;
     cfg.immediate_press |= args.appui_immediat;
     if let Some(context) = &args.contexte {
         cfg.context = context.clone();
@@ -579,8 +596,6 @@ impl Companion for AssistantCli {
 
 #[cfg(test)]
 mod tests {
-    use voxbridge_core::config::{AssistantConfig, DecisionRef};
-
     use super::*;
     use clap::Parser as _;
 
@@ -597,6 +612,12 @@ mod tests {
             enabled: true,
             service: Some("en-ligne".into()),
             protocol: TriageProtocol::Chat,
+            backup: Some(DecisionRef {
+                service: Some("en-ligne".into()),
+                base_url: String::new(),
+                model: "secours".into(),
+                threshold: 30,
+            }),
             ..TriageConfig::local()
         };
         let triage = |options: &[&str]| {
@@ -609,8 +630,8 @@ mod tests {
         let url = "http://127.0.0.1:8899/v1";
         let local = triage(&["--tri-adresse", url, "--tri-modele", "d3-mini"]).unwrap();
         assert_eq!(
-            (local.service, local.protocol),
-            (None, TriageProtocol::SystemOne)
+            (local.service, local.backup, local.protocol),
+            (None, None, TriageProtocol::SystemOne)
         );
         assert_eq!(local.base_url, url);
         let gateway = [
@@ -621,6 +642,9 @@ mod tests {
             "m",
         ];
         assert_eq!(triage(&gateway).unwrap().protocol, TriageProtocol::Chat);
+        // Un secours demandé avec elle reste.
+        let backed = ["--tri-adresse", url, "--tri-secours", "d3-mini"];
+        assert_eq!(triage(&backed).unwrap().backup.unwrap().model, "d3-mini");
         // Rien de demandé : le tri des réglages.
         assert_eq!(triage(&[]).unwrap(), settings);
         assert!(
@@ -634,6 +658,36 @@ mod tests {
             ])
             .is_err()
         );
+    }
+
+    /// Le modèle demandé sert aussi « à dire », sauf si le sien l'est aussi.
+    #[test]
+    fn the_asked_model_serves_both_modes() {
+        let settings = AssistantConfig {
+            model: "fiches".into(),
+            per_mode: true,
+            ask_model: "en-ligne".into(),
+            ..AssistantConfig::default()
+        };
+        let models = |options: &[&str]| {
+            let options = std::iter::once("assistant").chain(options.iter().copied());
+            let args = Cli::try_parse_from(options).unwrap().args;
+            let mut cfg = settings.clone();
+            models_from(&args, &mut cfg, |name| Ok(name.clone())).unwrap();
+            let ask = if cfg.per_mode {
+                cfg.ask_model
+            } else {
+                cfg.model.clone()
+            };
+            (cfg.model, ask)
+        };
+        let own = |cards: &str, ask: &str| (cards.to_owned(), ask.to_owned());
+        assert_eq!(models(&[]), own("fiches", "en-ligne"));
+        assert_eq!(models(&["--assistant-model", "ici"]), own("ici", "ici"));
+        let ask = ["--modele-a-dire", "là"];
+        assert_eq!(models(&ask), own("fiches", "là"));
+        let both = [&["--assistant-model", "ici"][..], &ask].concat();
+        assert_eq!(models(&both), own("ici", "là"));
     }
 
     /// Le service du tri retiré, son secours sert : le dire, et non « sans
