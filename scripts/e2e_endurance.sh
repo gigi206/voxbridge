@@ -73,7 +73,7 @@ PLAY_PID=$!
 CODE=0
 END=$((SECONDS + DURATION))
 while ((SECONDS < END)); do
-    kill -0 "$VB_PID" 2>/dev/null || { echo "voxbridge s'est arrêté avant la fin"; CODE=1; break; }
+    kill -0 "$VB_PID" 2>/dev/null || break
     {
         echo "=== $(date +%T) RSS $(ps -o rss= -p "$VB_PID") ko"
         [[ $ENGINE == hibiki ]] && nvidia-smi --query-gpu=memory.used --format=csv,noheader
@@ -81,6 +81,11 @@ while ((SECONDS < END)); do
     } >>"$SYS" 2>&1
     sleep 60
 done
+# Fini tout seul : par sa durée (code 0), ou en panne.
+if ! kill -0 "$VB_PID" 2>/dev/null; then
+    wait "$VB_PID" || { echo "voxbridge s'est arrêté avant la fin"; CODE=1; }
+    VB_PID=""
+fi
 stop_player
 sleep 8
 kill -INT "$REC_PID"
