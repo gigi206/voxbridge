@@ -144,7 +144,12 @@ fn take(files: &[PathBuf], stop: &AtomicBool) -> Result<(Vec<f32>, Option<String
         anyhow::bail!("un --file, et un seul, joue la prise");
     };
     let cancelled = || stop.load(Ordering::Relaxed);
-    analyze::read_sound(file, &cancelled, &|_| {}).map_err(anyhow::Error::msg)
+    let report = |progress| {
+        if let analyze::Progress::Notice(n) = progress {
+            tell!("{n}");
+        }
+    };
+    analyze::read_sound(file, &cancelled, &report).map_err(anyhow::Error::msg)
 }
 
 /// Chaque fichier et sa voix. Le micro sans autre son, même en plusieurs prises,
