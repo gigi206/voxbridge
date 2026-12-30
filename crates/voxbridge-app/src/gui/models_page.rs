@@ -346,7 +346,6 @@ impl VoxApp {
             self.open_add_service();
         }
         ui.add_space(12.0);
-        self.collect_service_results();
         // Trousseau pas lu : on ne sait pas ce qui est déclaré.
         let hidden = self.keyring_notice(ui);
         // Choisi dans une activité sans être déclaré : le dire, et l'offrir.

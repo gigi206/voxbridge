@@ -23,6 +23,13 @@ fn explained_below(usage: &str) -> bool {
     .contains(&usage)
 }
 
+/// Le résumé et les questions passent par `declared`, même quand ils suivent
+/// le modèle de l'assistant.
+fn recap_uses(list: &[usages::Usage], declared: &Declared) -> bool {
+    list.iter()
+        .any(|u| u.name == usages::RECAP && declared_serves(declared, &u.choice))
+}
+
 impl VoxApp {
     /// « Retirer le service ? » : sa clé, s'il en a une, quitte le
     /// trousseau ; le tri et l'assistant qui s'en servent gardent leur choix
@@ -50,9 +57,9 @@ impl VoxApp {
         let text_used = is(a.service.as_ref()) || (a.per_mode && is(a.ask_service.as_ref()));
         // Seulement le secours : c'est lui qui disparaît.
         let backup_only = !text_used && is(a.backup_service.as_ref());
-        let recap_used = is(a.recap_service.as_ref());
         let declared = Declared::Service(id.clone());
         let uses = self.uses();
+        let recap_used = recap_uses(&uses.list, &declared);
         // L'assistant et le résumé ont leurs propres lignes.
         let others: Vec<usages::Usage> = uses
             .list
@@ -161,5 +168,39 @@ impl VoxApp {
         if answer.is_some() {
             self.services_ui.remove = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use voxbridge_core::catalog::Chains;
+    use voxbridge_core::config::{AppConfig, ServiceModel};
+
+    use super::*;
+
+    #[test]
+    fn a_summary_that_follows_the_assistant_is_named() {
+        let mut service = crate::gui::declared::tests::hosted();
+        service.models = vec![ServiceModel {
+            id: "m1".into(),
+            ..Default::default()
+        }];
+        let mut cfg = AppConfig {
+            services: vec![service],
+            ..AppConfig::default()
+        };
+        let declared = Declared::Service("s1".into());
+        let uses = |cfg: &AppConfig| {
+            let list = usages::usages(cfg, &Chains::from_config(cfg));
+            recap_uses(&list, &declared)
+        };
+        assert!(!uses(&cfg));
+        // Comme « À dire », donc comme les fiches.
+        cfg.assistant.model = "m1".into();
+        cfg.assistant.service = Some("s1".into());
+        assert!(uses(&cfg));
+        // Son propre modèle, ailleurs.
+        cfg.assistant.recap_model = "gemini-3.5-flash".into();
+        assert!(!uses(&cfg));
     }
 }

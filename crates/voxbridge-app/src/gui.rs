@@ -577,6 +577,7 @@ impl VoxApp {
         self.drain_local_models();
         self.drain_reading();
         self.drain_models(ctx);
+        self.collect_service_results();
         self.drain_dictation(ctx);
         self.guard_logout(ctx);
         self.dev_due(ctx);

@@ -187,7 +187,13 @@ impl ModelList {
                 .show_rows(ui, MODEL_ROW, shown.len(), |ui, rows| {
                     for m in &shown[rows] {
                         let trying = self.trials.contains_key(&m.id);
-                        if let Some(action) = model_row(ui, m, trying, removable, declarable) {
+                        // Ses boutons, et la fenêtre qu'ils ouvrent, le suivent
+                        // quand la liste se retrie : un identifiant qui ne
+                        // tient pas à son rang.
+                        let own = egui::UiBuilder::new().id(ui.id().with(&m.id));
+                        let row =
+                            |ui: &mut egui::Ui| model_row(ui, m, trying, removable, declarable);
+                        if let Some(action) = ui.scope_builder(own, row).inner {
                             wanted = Some(action);
                         }
                     }
@@ -504,6 +510,70 @@ mod tests {
             std::thread::yield_now();
         }
         assert_eq!(saved[0].capability, Capability::Text);
+    }
+
+    /// « Sert à… » ouvert sur un modèle reste le sien quand un autre répond
+    /// et passe devant.
+    #[test]
+    fn what_a_model_is_for_goes_to_the_model_it_was_asked_for() {
+        /// Où est écrit `text`, de haut en bas.
+        fn find(output: &egui::FullOutput, text: &str) -> Vec<egui::Pos2> {
+            let written = |shape: &egui::Shape| match shape {
+                egui::Shape::Text(t) if t.galley.text() == text => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            };
+            let mut at: Vec<_> = output
+                .shapes
+                .iter()
+                .filter_map(|s| written(&s.shape))
+                .collect();
+            at.sort_by(|a, b| a.y.total_cmp(&b.y));
+            at
+        }
+        let untried = ["x", "b", "a"].map(|id| ServiceModel {
+            id: id.into(),
+            ..ServiceModel::default()
+        });
+        let mut answered = untried.clone();
+        answered[2].capability = Capability::Text;
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let mut list = ModelList::default();
+        let mut frame = |models: &[ServiceModel], events| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut wanted = None;
+            let mut output = ctx.run_ui(input, |ui| {
+                wanted = wanted
+                    .take()
+                    .or(list.show(ui, "liste", models, 300.0, false, true));
+            });
+            output.textures_delta.clear();
+            (output, wanted)
+        };
+        let mut click = |models: &[ServiceModel], text: &str, nth: usize| {
+            frame(models, vec![]);
+            let (output, _) = frame(models, vec![]);
+            let pos = find(&output, text)[nth];
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(models, vec![egui::Event::PointerMoved(pos)]);
+            frame(models, vec![button(true)]);
+            frame(models, vec![button(false)]).1
+        };
+        assert!(click(&untried, tr!("options.used_for"), 1).is_none());
+        match click(&answered, tr!("chain.voice"), 0) {
+            Some(RowAction::Declare(id, Capability::Speech)) => assert_eq!(id, "b"),
+            _ => panic!("rien de choisi"),
+        }
     }
 
     /// Une clé remplacée sans essai ne laisse pas ses refus ; ce que le modèle

@@ -64,6 +64,44 @@ impl ServicesUi {
         self.messages.retain(|(d, _)| *d != of);
         self.messages.extend(what.map(|m| (of, m)));
     }
+
+    /// Range dans `services` les découvertes et les essais finis ; vrai si
+    /// l'un d'eux a fini.
+    fn collect(&mut self, services: &mut [ServiceConfig]) -> bool {
+        let done: Vec<(String, Result<Discovery, String>)> = self
+            .rediscover
+            .iter()
+            .filter_map(|(id, slot)| Some((id.clone(), slot.result()?)))
+            .collect();
+        let mut changed = false;
+        for (id, result) in done {
+            self.rediscover.remove(&id);
+            let message = match result {
+                Ok(mut d) => {
+                    let mut unread = None;
+                    if let Some(s) = services.iter_mut().find(|s| s.id == id) {
+                        // Essais finis pendant la découverte.
+                        d.keep_trials(&s.models, true);
+                        if let Some(why) = &d.audio_unread {
+                            discovery::keep_audio(&mut d.models, &s.models);
+                            unread = Some(tr!("services_discovery.audio_lists_unread"));
+                        }
+                        s.models = d.models;
+                    }
+                    changed = true;
+                    unread
+                }
+                Err(e) => Some(e),
+            };
+            self.tell(Declared::Service(id), message);
+        }
+        for s in services {
+            if let Some(list) = self.lists.get_mut(&s.id) {
+                changed |= list.collect(&mut s.models);
+            }
+        }
+        changed
+    }
 }
 
 impl VoxApp {
@@ -108,41 +146,11 @@ impl VoxApp {
             .collect()
     }
 
-    /// Découvertes et essais finis : leurs modèles rejoignent les services.
+    /// Découvertes et essais finis : leurs modèles rejoignent les services,
+    /// quelle que soit la page affichée.
     pub(super) fn collect_service_results(&mut self) {
-        let done: Vec<(String, Result<Discovery, String>)> = self
-            .services_ui
-            .rediscover
-            .iter()
-            .filter_map(|(id, slot)| Some((id.clone(), slot.result()?)))
-            .collect();
-        for (id, result) in done {
-            self.services_ui.rediscover.remove(&id);
-            let message = match result {
-                Ok(mut d) => {
-                    let mut unread = None;
-                    if let Some(s) = self.cfg.services.iter_mut().find(|s| s.id == id) {
-                        // Essais finis pendant la découverte.
-                        d.keep_trials(&s.models, true);
-                        if let Some(why) = &d.audio_unread {
-                            discovery::keep_audio(&mut d.models, &s.models);
-                            unread = Some(tr!("services_discovery.audio_lists_unread"));
-                        }
-                        s.models = d.models;
-                    }
-                    self.assistant.keys_changed();
-                    unread
-                }
-                Err(e) => Some(e),
-            };
-            self.services_ui.tell(Declared::Service(id), message);
-        }
-        for s in &mut self.cfg.services {
-            if let Some(list) = self.services_ui.lists.get_mut(&s.id)
-                && list.collect(&mut s.models)
-            {
-                self.assistant.keys_changed();
-            }
+        if self.services_ui.collect(&mut self.cfg.services) {
+            self.assistant.keys_changed();
         }
     }
 
@@ -180,6 +188,36 @@ mod tests {
             models: Vec::new(),
             keyless: false,
         }
+    }
+
+    /// Une découverte finie rejoint son service, sans la page qui l'a
+    /// demandée ; ratée, elle dit pourquoi.
+    #[test]
+    fn a_finished_discovery_joins_its_service() {
+        let mut ui = ServicesUi::default();
+        let mut services = [hosted()];
+        assert!(!ui.collect(&mut services));
+        let found = Discovery {
+            models: vec![voxbridge_core::config::ServiceModel {
+                id: "m1".into(),
+                ..Default::default()
+            }],
+            errors: Vec::new(),
+            passing: Vec::new(),
+            untested: 0,
+            without_chat: 0,
+            audio_unread: None,
+        };
+        ui.rediscover
+            .insert("s1".into(), DiscoverySlot::done(Some(Ok(found))));
+        assert!(ui.collect(&mut services));
+        assert_eq!(services[0].models[0].id, "m1");
+        assert!(ui.rediscover.is_empty() && ui.messages.is_empty());
+        ui.rediscover
+            .insert("s1".into(), DiscoverySlot::done(Some(Err("panne".into()))));
+        assert!(!ui.collect(&mut services));
+        assert_eq!(services[0].models.len(), 1);
+        assert_eq!(ui.messages.len(), 1);
     }
 
     /// L'échec d'un service s'efface avec lui seul.
