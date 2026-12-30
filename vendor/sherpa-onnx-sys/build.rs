@@ -263,6 +263,7 @@ fn download_prebuilt_libs(
         fs::remove_dir_all(&extracted_dir)?;
     }
 
+    let part_dir = cache_root.join(format!("{archive_stem}.part"));
     let unpack_result: Result<(), DynError> = (|| {
         if archive_name.ends_with(".xcframework.zip") {
             // Rustine voxbridge : crate zip retiré (versions 2.x retirées de
@@ -272,13 +273,26 @@ fn download_prebuilt_libs(
             let tar_file = File::open(&archive_path)?;
             let decoder = BzDecoder::new(tar_file);
             let mut archive = Archive::new(decoder);
-            archive.unpack(&cache_root)?;
+            // Rustine voxbridge : extraite à côté, puis mise à sa place d'un
+            // coup. Interrompue, une extraction laisserait `lib/` incomplet, et
+            // les compilations suivantes le croiraient entier.
+            if part_dir.exists() {
+                fs::remove_dir_all(&part_dir)?;
+            }
+            fs::create_dir(&part_dir)?;
+            archive.unpack(&part_dir)?;
+            for entry in fs::read_dir(&part_dir)? {
+                let entry = entry?;
+                fs::rename(entry.path(), cache_root.join(entry.file_name()))?;
+            }
+            fs::remove_dir(&part_dir)?;
         }
         Ok(())
     })();
     if let Err(err) = unpack_result {
         let _ = fs::remove_file(&archive_path);
         let _ = fs::remove_dir_all(&extracted_dir);
+        let _ = fs::remove_dir_all(&part_dir);
         return Err(format!(
             "Failed to unpack cached archive {}: {err}",
             archive_path.display()
