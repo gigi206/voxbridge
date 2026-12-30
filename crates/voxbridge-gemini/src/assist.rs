@@ -434,7 +434,8 @@ fn relay(e: &TextError) -> bool {
         | TextError::Network(_)
         | TextError::Server(_)
         | TextError::Refused(_)
-        | TextError::Unsupported(_) => true,
+        | TextError::Unsupported(_)
+        | TextError::Key(_) => true,
         // Panne, clé refusée, modèle retiré : l'autre modèle peut répondre.
         // Une demande mal formée (400) le resterait.
         TextError::Http { status, .. } => *status >= 500 || matches!(status, 401 | 403 | 404),
@@ -1642,17 +1643,21 @@ pub(crate) mod tests {
     /// Modèle retiré, ou clé révoquée : le secours répond.
     #[test]
     fn a_model_that_is_gone_leaves_the_backup_to_answer() {
-        let fake = fake(vec![
-            Reply::Http(
-                404,
-                "application/json",
-                r#"{"error":{"message":"not found"}}"#.into(),
+        for (status, refusal) in [
+            (404, r#"{"error":{"message":"not found"}}"#),
+            (
+                400,
+                r#"{"error":{"code":400,"message":"API key not valid.","status":"INVALID_ARGUMENT"}}"#,
             ),
-            Reply::Http(200, "application/json", answer(r#"{"fiches":[]}"#)),
-        ]);
-        let (c, calls) = client(&fake, Some("secours"));
-        assert!(c.cards("p", &AtomicBool::new(false)).unwrap().is_empty());
-        assert_eq!(today(&calls, "secours"), 1);
+        ] {
+            let fake = fake(vec![
+                Reply::Http(status, "application/json", refusal.into()),
+                Reply::Http(200, "application/json", answer(r#"{"fiches":[]}"#)),
+            ]);
+            let (c, calls) = client(&fake, Some("secours"));
+            assert!(c.cards("p", &AtomicBool::new(false)).unwrap().is_empty());
+            assert_eq!(today(&calls, "secours"), 1, "{status}");
+        }
     }
 
     /// Les deux au bout de leur quota par minute : le premier prêt sert.

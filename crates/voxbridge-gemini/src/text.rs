@@ -13,7 +13,7 @@ use serde_json::json;
 use voxbridge_core::i18n::{colon, tr};
 use voxbridge_core::sync::LockExt as _;
 
-use crate::http::{answer_text, body_error, limit_thinking, network_cause, reason};
+use crate::http::{answer_text, body_error, key_refused, limit_thinking, network_cause, reason};
 use crate::quota::{Quota, QuotaPeriod, quota_of};
 use crate::session::redact;
 use crate::wording;
@@ -80,6 +80,10 @@ pub enum TextError {
     },
     #[error("{}", wording::http_refusal(*.status, .message))]
     Http { status: u16, message: String },
+    /// Clé fausse, effacée ou expirée, dite par un refus HTTP 400
+    /// ([`key_refused`]).
+    #[error("{}", wording::http_refusal(400, .0))]
+    Key(String),
     /// La cause, déjà en clair ([`crate::network_cause`]).
     #[error("{0}")]
     Network(String),
@@ -246,6 +250,8 @@ pub(crate) fn http_error(status: u16, body: &str) -> TextError {
             quota: quota_of(body),
             message,
         }
+    } else if status == 400 && key_refused(body) {
+        TextError::Key(message)
     } else {
         TextError::Http { status, message }
     }

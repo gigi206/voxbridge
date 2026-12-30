@@ -105,6 +105,21 @@ pub(crate) fn limit_thinking(generation: &mut Value, minimal: bool) {
     }
 }
 
+/// Ce refus HTTP 400 vise la clé (fausse, effacée ou expirée), pas la demande.
+/// Google donne la raison `API_KEY_INVALID` (`google/api/error_reason.proto`) ;
+/// sans elle, le message commence par la clé.
+pub(crate) fn key_refused(body: &str) -> bool {
+    let detailed = serde_json::from_str::<Value>(body).is_ok_and(|v| {
+        v["error"]["details"]
+            .as_array()
+            .is_some_and(|details| details.iter().any(|d| d["reason"] == "API_KEY_INVALID"))
+    });
+    detailed
+        || body_error(body)
+            .to_ascii_lowercase()
+            .starts_with("api key ")
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use std::io::{BufRead as _, BufReader, Write as _};
@@ -153,6 +168,11 @@ pub(crate) mod tests {
         assert_eq!(body_error("{}"), "{}");
         assert_eq!(body_error(r#"{"error":"non"}"#), "non");
         assert_eq!(body_error(r#"{"message":"Unauthorized"}"#), "Unauthorized");
+        assert!(key_refused(body));
+        assert!(key_refused(
+            r#"{"error":{"message":"non","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"API_KEY_INVALID","domain":"googleapis.com"}]}}"#
+        ));
+        assert!(!key_refused(r#"{"error":{"message":"bad request"}}"#));
     }
 
     /// Un service bavard ne remplit pas l'écran ; son message entier sert
