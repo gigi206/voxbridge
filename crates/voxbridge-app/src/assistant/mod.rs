@@ -349,9 +349,18 @@ struct ChainOutcome {
 }
 
 /// Essaie les serveurs `order` dans l'ordre, jusqu'au premier qui répond.
-fn run_chain(order: &[usize], ask: impl Fn(usize) -> Result<f64, String>) -> ChainOutcome {
+/// Arrêté (`stop`), l'assistant n'envoie plus rien : l'arrêt du serveur de cet
+/// ordinateur ne fait pas partir la réplique au relais.
+fn run_chain(
+    order: &[usize],
+    stop: &AtomicBool,
+    ask: impl Fn(usize) -> Result<f64, String>,
+) -> ChainOutcome {
     let mut failures = Vec::new();
     for &i in order {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
         match ask(i) {
             Ok(p) => {
                 return ChainOutcome {
@@ -583,10 +592,10 @@ impl Worker {
                 }
                 continue;
             }
-            let (open, done) = (open.clone(), done.clone());
+            let (open, stop, done) = (open.clone(), self.stop.clone(), done.clone());
             std::thread::spawn(move || {
                 let order: Vec<usize> = open.iter().map(|(i, _)| *i).collect();
-                let outcome = run_chain(&order, |i| {
+                let outcome = run_chain(&order, &stop, |i| {
                     let client = &open.iter().find(|(j, _)| *j == i).expect("serveur").1;
                     guarded(|| client.judge(&item.state))
                 });
@@ -1013,24 +1022,40 @@ mod tests {
                 Ok(0.8)
             }
         };
+        let run_chain = |order: &[usize], ask: &dyn Fn(usize) -> Result<f64, String>| {
+            super::run_chain(order, &AtomicBool::new(false), ask)
+        };
         assert_eq!(
-            run_chain(&[0, 1], |_| Ok(0.4)),
+            run_chain(&[0, 1], &|_| Ok(0.4)),
             ChainOutcome {
                 answered: Some((0, 0.4)),
                 failures: Vec::new()
             }
         );
         assert_eq!(
-            run_chain(&[0, 1], primary_down),
+            run_chain(&[0, 1], &primary_down),
             ChainOutcome {
                 answered: Some((1, 0.8)),
                 failures: vec![(0, "connexion refusée".to_owned())]
             }
         );
         // Premier en pause : seul le secours est essayé.
-        assert_eq!(run_chain(&[1], primary_down).answered, Some((1, 0.8)));
-        let none = run_chain(&[0, 1], |_| Err("pas de réponse en 2 s".to_owned()));
+        assert_eq!(run_chain(&[1], &primary_down).answered, Some((1, 0.8)));
+        let none = run_chain(&[0, 1], &|_| Err("pas de réponse en 2 s".to_owned()));
         assert_eq!((none.answered, none.failures.len()), (None, 2));
+    }
+
+    /// Arrêté pendant un jugement : le serveur de cet ordinateur s'arrête, et
+    /// la réplique ne part pas pour autant au relais, peut-être en ligne.
+    #[test]
+    fn a_stopped_assistant_does_not_go_on_to_the_relay() {
+        let stop = AtomicBool::new(false);
+        let outcome = run_chain(&[0, 1], &stop, |i| {
+            assert_eq!(i, 0, "relais appelé après l'arrêt");
+            stop.store(true, Ordering::Relaxed);
+            Err("connexion coupée".to_owned())
+        });
+        assert_eq!((outcome.answered, outcome.failures.len()), (None, 1));
     }
 
     /// Fiches annulées par l'arrêt : l'écran ne garde pas « demande annulée »
