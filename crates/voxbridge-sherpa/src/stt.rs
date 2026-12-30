@@ -978,16 +978,30 @@ impl CohereDictation {
 
     /// Relâchement : dernier morceau, puis texte complet (attend Cohere).
     pub fn finish(mut self) -> Result<String, String> {
-        let end = self.audio.end();
+        let rest = self.boundary..self.audio.end();
+        let sound = self.audio.range(rest.clone());
+        self.speech |= !self.vad.flush().is_empty();
         // Un mot très court (« oui ») est sous le seuil du détecteur : seul, il
         // est transcrit d'office ; après d'autres, s'il s'entend.
-        self.speech |= !self.vad.flush().is_empty()
-            || self.jobs.is_empty()
-            || self.vad.hears_a_word(&self.audio.range(self.boundary..end));
-        self.cut(end);
+        let words = if self.speech {
+            None
+        } else {
+            self.vad.short_words(&sound)
+        };
+        self.speech |= words.is_some() || self.jobs.is_empty();
+        self.cut(rest.end);
+        let written = |job: mpsc::Receiver<_>| job.recv().map_err(|_| cohere_stopped())?;
         let mut texts = Vec::new();
         for job in self.jobs {
-            texts.push(job.recv().map_err(|_| cohere_stopped())??);
+            texts.push(written(job)?);
+        }
+        // Cohere oublie souvent ce mot dans un long silence : redemandé sans lui.
+        if let Some(words) = words
+            && texts.last().is_some_and(|text| text.trim().is_empty())
+        {
+            let words = widened(&words, None, None, sound.len());
+            let job = self.cohere.submit(sound[words].to_vec(), &self.lang);
+            texts.push(written(job)?);
         }
         Ok(join_segments(&texts, &self.lang))
     }
@@ -1383,13 +1397,17 @@ mod tests {
     fn a_very_short_word_is_heard_every_time() {
         needs(&[AsrModel::Silero]);
         let vad = vad(DICTATION_SILENCE, DICTATION_MAX_SPEECH);
-        assert!(!vad.hears_a_word(&calm_room(2 * RATE)), "la pièce calme");
+        assert_eq!(
+            vad.short_words(&calm_room(2 * RATE)),
+            None,
+            "la pièce calme"
+        );
         let takes = said(["Stop"; 40]);
         for level in [1.0, 0.05] {
             let lost = takes.iter().filter(|word| {
                 let word = word.iter().map(|s| s * level);
                 let heard: Vec<f32> = std::iter::repeat_n(0.0, RATE).chain(word).collect();
-                !vad.hears_a_word(&heard)
+                vad.short_words(&heard).is_none()
             });
             assert_eq!(lost.count(), 0, "perdus, voix à {level}");
         }
@@ -1471,16 +1489,18 @@ mod tests {
         let sentences: Vec<String> = text.split('.').map(plain).collect();
         assert_eq!(sentences, [SENTENCES[0], SENTENCES[1], ""], "{text}");
 
-        // Un mot très court, dit après une pause.
+        // Un mot très court, dit après une pause ; les mains libres n'arrêtent
+        // la dictée que trois secondes après lui, trop de silence pour Cohere.
+        let room = |seconds: usize| calm_room(seconds * RATE).into_iter().map(|s| s / 10.0);
         let [sentence, word] = said(["Je viendrai demain matin", "Stop"]);
-        let mut dictation = CohereDictation::new(worker.clone(), vad(), "fr");
-        for block in [sentence, vec![0.0; RATE], word].concat().chunks(RATE / 10) {
-            dictation.push(block);
+        for after in [0, 3] {
+            let sound = sentence.iter().copied().chain(room(2)).chain(word.clone());
+            let sound: Vec<f32> = sound.chain(room(after)).collect();
+            let mut dictation = CohereDictation::new(worker.clone(), vad(), "fr");
+            sound.chunks(RATE / 10).for_each(|b| dictation.push(b));
+            let text = dictation.finish().unwrap();
+            assert_eq!(plain(&text), "je viendrai demain matin stop", "{text}");
         }
-        let text = dictation.finish().unwrap();
-        let said = plain(&text);
-        assert!(said.starts_with("je viendrai demain matin"), "{text}");
-        assert!(said.ends_with("stop"), "{text}");
 
         for quiet in [vec![0.0; 2 * RATE], calm_room(2 * RATE)] {
             let mut dictation = CohereDictation::new(worker.clone(), vad(), "fr");

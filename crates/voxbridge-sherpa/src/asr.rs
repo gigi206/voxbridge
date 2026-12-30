@@ -700,7 +700,7 @@ pub(crate) const VAD_WINDOW: usize = 512;
 /// Durée à partir de laquelle un son est de la parole (s) : plus court, un
 /// bruit passerait pour un mot.
 pub(crate) const MIN_SPEECH: f32 = 0.25;
-/// De même, pour un mot seul ([`Vad::hears_a_word`]) : trois fenêtres de suite.
+/// De même, pour un mot seul ([`Vad::short_words`]) : trois fenêtres de suite.
 /// À cinq (0,1 s), Silero 6.3 perd des « stop » dits à voix basse.
 const MIN_WORD: f32 = 0.06;
 
@@ -800,18 +800,28 @@ impl Vad {
         self.speaking
     }
 
-    /// `samples`, où ce détecteur n'a rien entendu, tient pourtant un mot très
-    /// court (« non », « ok »). Une touche, un ronflement n'en sont pas ; pour
-    /// Silero 4, un souffle en est souvent un, qui donne rarement du texte.
-    /// Dans le doute, oui.
-    pub fn hears_a_word(&self, samples: &[f32]) -> bool {
+    /// Mots très courts (« non », « ok »), du premier au dernier, dans `samples`
+    /// où ce détecteur n'a rien entendu. Une touche, un ronflement n'en sont
+    /// pas ; pour Silero 4, un souffle en est souvent un, qui donne rarement du
+    /// texte. Dans le doute, tout.
+    pub fn short_words(&self, samples: &[f32]) -> Option<Range<usize>> {
         let longest = samples.len() as f32 / STT_RATE as f32;
         let Ok(mut vad) = Self::create(&self.model, MIN_WORD, MIN_SPEECH, longest.max(1.0)) else {
-            return true;
+            return Some(0..samples.len());
         };
-        let mut heard = false;
-        vad.accept(samples, |_, events| heard |= !events.is_empty());
-        heard || !vad.flush().is_empty()
+        let mut words: Option<Range<usize>> = None;
+        vad.accept(samples, |_, events| {
+            for event in events {
+                // Un mot commencé va jusqu'au bout, tant que rien ne le finit.
+                let heard = match event {
+                    VadEvent::Started(at) => *at..samples.len(),
+                    VadEvent::Segment(range) => range.clone(),
+                };
+                let first = words.as_ref().map_or(heard.start, |w| w.start);
+                words = Some(first.min(heard.start)..heard.end);
+            }
+        });
+        words
     }
 }
 
