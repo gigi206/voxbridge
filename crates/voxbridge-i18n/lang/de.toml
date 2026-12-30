@@ -98,6 +98,7 @@ the_chosen_transcription_no_longer_answers = "Die gewählte Erkennung antwortet 
 sentences_not_transcribed = "Nicht transkribierte Sätze: {lost}."
 speakers_not_followed_to_the_end = "Stimmverfolgung vor Ende der Aufnahme abgebrochen: die letzten Sätze haben keinen Sprecher"
 file_damaged_read_up_to = "{name} ist beschädigt oder unvollständig: Ton nur bis {at} gelesen"
+several_sound_tracks = "{name} hat mehrere Tonspuren: nur eine wird gelesen"
 
 [assistant_local_server]
 no_nvidia_card_seen_nvidia_smi = "keine NVIDIA-Karte erkannt (nvidia-smi fehlt)"

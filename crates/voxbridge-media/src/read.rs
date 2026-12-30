@@ -14,7 +14,7 @@ use symphonia::core::codecs::registry::CodecRegistry;
 use symphonia::core::errors::Error;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::well_known::{FORMAT_ID_MKV, FORMAT_ID_WAVE};
-use symphonia::core::formats::{FormatOptions, TrackType};
+use symphonia::core::formats::{FormatOptions, Track, TrackType};
 use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 
@@ -38,6 +38,8 @@ pub struct Decoded {
     pub seconds: f64,
     /// Lu jusqu'au bout ; sinon le fichier est interrompu, ou abîmé plus loin.
     pub whole: bool,
+    /// Pistes son du fichier : une seule est lue, celle par défaut.
+    pub tracks: usize,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -220,6 +222,8 @@ fn decode_within(
         .make_audio_decoder(params, &AudioDecoderOptions::default())
         .map_err(|e| ReadError::Unsupported(e.to_string()))?;
     let id = track.id;
+    let sound = |t: &&Track| t.codec_params.as_ref().is_some_and(|p| p.audio().is_some());
+    let tracks = format.tracks().iter().filter(sound).count();
     let kind = format.format_info().format;
     // Sans taille dite : des flottants de 32 bits.
     let frame = params.bits_per_sample.unwrap_or(32) / 8
@@ -244,6 +248,7 @@ fn decode_within(
     let decoded = |made: u64, whole: bool| Decoded {
         seconds: made as f64 / f64::from(rate),
         whole,
+        tracks,
     };
     loop {
         let packet = match guarded(|| format.next_packet()) {
@@ -371,6 +376,11 @@ mod tests {
     /// WebM au son brut (8 kHz, mono) : un groupe d'une seconde à chacune des
     /// `at` (secondes).
     fn matroska(at: &[u64]) -> Vec<u8> {
+        matroska_of(&[1], at)
+    }
+
+    /// [`matroska`] aux pistes son de ces numéros ; seule la première sonne.
+    fn matroska_of(tracks: &[u8], at: &[u64]) -> Vec<u8> {
         /// Élément EBML : son numéro, sa taille sur 4 octets, son contenu.
         fn element(id: &[u8], content: &[u8]) -> Vec<u8> {
             let size = (content.len() as u32 | 0x1000_0000).to_be_bytes();
@@ -382,14 +392,17 @@ mod tests {
             element(&[0x62, 0x64], &[16]),
         ]
         .concat();
-        let track = [
-            element(&[0xD7], &[1]),
-            element(&[0x73, 0xC5], &[1]),
-            element(&[0x83], &[2]),
-            element(&[0x86], b"A_PCM/INT/LIT"),
-            element(&[0xE1], &audio),
-        ]
-        .concat();
+        let track = |&number: &u8| {
+            let fields = [
+                element(&[0xD7], &[number]),
+                element(&[0x73, 0xC5], &[number]),
+                element(&[0x83], &[2]),
+                element(&[0x86], b"A_PCM/INT/LIT"),
+                element(&[0xE1], &audio),
+            ];
+            element(&[0xAE], &fields.concat())
+        };
+        let tracks: Vec<u8> = tracks.iter().flat_map(track).collect();
         let info = [
             element(&[0x2A, 0xD7, 0xB1], &[0x0F, 0x42, 0x40]),
             element(&[0x4D, 0x80], b"essai"),
@@ -398,7 +411,7 @@ mod tests {
         .concat();
         let mut segment = [
             element(&[0x15, 0x49, 0xA9, 0x66], &info),
-            element(&[0x16, 0x54, 0xAE, 0x6B], &element(&[0xAE], &track)),
+            element(&[0x16, 0x54, 0xAE, 0x6B], &tracks),
         ]
         .concat();
         for &at in at {
@@ -505,6 +518,15 @@ mod tests {
         assert!(got.whole && (got.seconds - 6.0).abs() < 0.05, "{got:?}");
         let loud = |at: f64| sound[(at * 8_000.0) as usize].abs() > 0.1;
         assert!(loud(0.5) && loud(1.5) && !loud(3.0) && loud(5.5));
+    }
+
+    /// Micro et appli sur deux pistes : une seule est lue, et ça se sait.
+    #[test]
+    fn the_other_sound_tracks_are_counted() {
+        let (one, alone) = decoded("piste", &matroska(&[0]));
+        let (two, first) = decoded("pistes", &matroska_of(&[1, 2], &[0]));
+        assert_eq!((one.tracks, two.tracks), (1, 2));
+        assert_eq!(alone, first);
     }
 
     /// Heure abîmée, au-delà de tout ce qui se lit : ignorée.

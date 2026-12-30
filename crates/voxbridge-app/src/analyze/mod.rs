@@ -533,6 +533,9 @@ pub(crate) fn read_sound(
         !cancelled()
     })
     .map_err(|e| format!("{}{}{}", name_of(path), colon(), read_error(&e)))?;
+    if read.tracks > 1 {
+        report(Progress::Notice(tr!("analyze.several_sound_tracks")));
+    }
     let cut = (!read.whole).then(|| {
         let at = clock(read.seconds);
         tr!("analyze.file_damaged_read_up_to")
@@ -694,7 +697,8 @@ fn transcribe(
     order.sort_by_key(|(i, g)| (reads[*i].phrases[g.start].start, *i));
     let mut said = Heard::new(translator.is_some());
     let (mut done, mut failures, mut lost) = (0, 0, 0);
-    // L'écoute abandonnée : ce qui est transcrit s'écrit quand même.
+    // L'écoute abandonnée : ce qui est transcrit s'écrit quand même. De même
+    // si aucune phrase n'a pu l'être : ce n'est pas un son sans parole.
     let mut gave_up = None;
     for (i, group) in order {
         if cancelled() {
@@ -717,7 +721,7 @@ fn transcribe(
             Err(e) => {
                 failures += 1;
                 lost += size;
-                if failures == GIVE_UP {
+                if failures == GIVE_UP || lost == total {
                     gave_up = Some(e);
                     break;
                 }
@@ -810,6 +814,26 @@ pub(crate) mod tests {
             language: Lang::new("fr"),
             speakers: None,
             translate: None,
+        }
+    }
+
+    /// Une ou deux phrases, toutes en échec : pas un son sans parole.
+    #[test]
+    fn a_sound_nobody_could_transcribe_is_a_failure() {
+        let job = job_of(Path::new("court.wav"), service());
+        let analyzed = |phrases: usize| {
+            let second = STT_RATE as usize;
+            let mut reads = [Read {
+                voice: Voice::Them,
+                samples: vec![0.1; second * 3],
+                phrases: (0..phrases).map(|n| n * second..(n + 1) * second).collect(),
+            }];
+            let (text, go) = (SharedTranscript::default(), AtomicBool::new(false));
+            transcribe(&job, None, &mut reads, &text, &go, &|_| {})
+        };
+        assert_eq!(analyzed(0).unwrap().segments, 0);
+        for phrases in [1, 2, 3] {
+            assert!(analyzed(phrases).is_err(), "{phrases}");
         }
     }
 

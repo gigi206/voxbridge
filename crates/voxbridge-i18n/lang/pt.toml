@@ -98,6 +98,7 @@ the_chosen_transcription_no_longer_answers = "A transcrição escolhida não res
 sentences_not_transcribed = "Frases não transcritas: {lost}."
 speakers_not_followed_to_the_end = "o rastreamento de vozes parou antes do fim do áudio: as últimas frases ficam sem interlocutor"
 file_damaged_read_up_to = "{name} está danificado ou incompleto: som lido somente até {at}"
+several_sound_tracks = "{name} tem várias faixas de áudio: só uma é lida"
 
 [assistant_local_server]
 no_nvidia_card_seen_nvidia_smi = "nenhuma placa NVIDIA detectada (nvidia-smi ausente)"
