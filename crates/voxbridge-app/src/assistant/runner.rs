@@ -273,19 +273,24 @@ fn run(
         .zip(triage_keys)
         .enumerate()
         .map(|(at, (ep, key))| {
-            let ready = match local_decision::managed_port(ep).map(local_server::start) {
-                Some(Start::Running(server)) => {
+            let port = local_decision::managed_port(ep);
+            let ready = match port.map(|port| (port, local_server::start(port))) {
+                Some((_, Start::Running(server))) => {
                     server_notes
                         .push(tr!("assistant_runner.d3_mini_loading_onto_the_graphics").to_owned());
                     let ready = server.ready();
                     servers.push(server);
                     Some(ready)
                 }
-                Some(Start::Failed(why)) => {
+                Some((_, Start::Failed(why))) => {
                     failed = Some((at, why));
                     return None;
                 }
-                Some(Start::Answering) | None => None,
+                Some((port, Start::Answering)) => {
+                    server_notes.push(tr!("assistant_runner.d3_mini_already_answers"));
+                    None
+                }
+                None => None,
             };
             Some(TriageAccess { key, ready })
         })

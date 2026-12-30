@@ -2,8 +2,8 @@
 //! répliques : un autre programme peut occuper le port d'un serveur local.
 //! Un serveur lancé par voxbridge doit être son processus, et porte une clé
 //! tirée à chaque lancement ; un serveur déjà là (celui du garde d'opencode)
-//! doit appartenir à l'utilisateur ou à root, et répondre à une question
-//! neutre au format du tri.
+//! doit appartenir à root, ou à l'utilisateur hors de tout bac à sable, et
+//! répondre à une question neutre au format du tri.
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -59,11 +59,11 @@ pub fn may_receive(port: u16, probe: impl FnOnce() -> bool) -> bool {
     if launched.is_some_and(|pid| owns(pid, inode)) {
         return true;
     }
-    if uid != 0 && Some(uid) != own_uid() {
-        return false;
-    }
     if admitted().locked().contains(&inode) {
         return true;
+    }
+    if uid != 0 && !(Some(uid) == own_uid() && unconfined(inode)) {
+        return false;
     }
     let answered = probe();
     if answered {
@@ -84,6 +84,23 @@ pub fn trust(url: &str) {
 
 fn own_uid() -> Option<u32> {
     fs::metadata("/proc/self").ok().map(|m| m.uid())
+}
+
+/// La socket `inode` est à des programmes qui voient les mêmes fichiers que
+/// voxbridge. Une appli confinée (Flatpak, Snap) a le même utilisateur, et
+/// souvent le réseau : elle pourrait renvoyer ailleurs ce qu'elle reçoit. Son
+/// espace de fichiers la trahit ; un programme introuvable est refusé aussi.
+fn unconfined(inode: u64) -> bool {
+    let files = |pid: &str| fs::read_link(format!("/proc/{pid}/ns/mnt")).ok();
+    let mine = files("self");
+    let mut holders = fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| entry.file_name().to_str()?.parse().ok())
+        .filter(|&pid| owns(pid, inode))
+        .peekable();
+    mine.is_some() && holders.peek().is_some() && holders.all(|pid| files(&pid.to_string()) == mine)
 }
 
 /// Propriétaire et socket de l'écoute sur `port` qu'une connexion à
@@ -160,6 +177,43 @@ mod tests {
         assert!(!listens(1, port));
         drop(listener);
         assert!(!listens(std::process::id(), port));
+    }
+
+    /// Une appli confinée, du même utilisateur, ne reçoit rien : la question
+    /// neutre ne lui est même pas posée. Demande `bwrap` et `python3`.
+    #[test]
+    #[ignore = "bac à sable"]
+    fn a_confined_app_receives_nothing() {
+        const LISTEN: &str = "import socket, sys, time\n\
+            s = socket.create_server((\"127.0.0.1\", 0))\n\
+            print(s.getsockname()[1], flush=True)\n\
+            time.sleep(60)";
+        for confined in [false, true] {
+            let python = ["/usr/bin/python3", "-I", "-c", LISTEN];
+            let bwrap = ["bwrap", "--die-with-parent", "--dev-bind", "/", "/"];
+            let command: Vec<&str> = bwrap
+                .into_iter()
+                .filter(|_| confined)
+                .chain(python)
+                .collect();
+            let mut app = std::process::Command::new(command[0])
+                .args(&command[1..])
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut said = String::new();
+            let mut out = std::io::BufReader::new(app.stdout.take().unwrap());
+            std::io::BufRead::read_line(&mut out, &mut said).unwrap();
+            let port = said.trim().parse().unwrap();
+            let mut asked = false;
+            let may = may_receive(port, || {
+                asked = true;
+                true
+            });
+            app.kill().unwrap();
+            app.wait().unwrap();
+            assert_eq!((may, asked), (!confined, !confined));
+        }
     }
 
     /// Un serveur déjà là doit répondre à la question neutre ; la réponse

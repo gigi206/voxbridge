@@ -29,6 +29,7 @@ voxbridge-app flows::tests::a_crashed_flow_gives_the_sound_back
 voxbridge-app subtitles::listening::tests::pages_that_hear_the_same_app_share_one_listening
 voxbridge-app subtitles::listening::run::tests::a_failure_does_not_lose_the_voices
 voxbridge-app gui::drawing::every_screen_is_drawn_in_every_language
+voxbridge-app llama::port::tests::a_confined_app_receives_nothing
 voxbridge-app gui::chain::tests::a_removed_service_does_not_block_a_ready_relay
 voxbridge-app gui::record::tests::a_recording_armed_before_the_start_goes_on
 voxbridge-app gui::translation::tests::a_setting_that_cannot_serve_yet_leaves_the_translation_running
@@ -54,7 +55,7 @@ while read -r paquet essai; do
 done <<<"$ESSAIS"
 [[ ${#CHOISIS[@]} -gt 0 ]] || { echo "aucun essai de ce nom" >&2; exit 1; }
 
-for outil in pipewire wireplumber pipewire-pulse pw-cli pw-link pw-play pactl python3; do
+for outil in pipewire wireplumber pipewire-pulse pw-cli pw-link pw-play pactl python3 bwrap; do
     command -v "$outil" >/dev/null || { echo "$outil introuvable" >&2; exit 1; }
 done
 
