@@ -94,9 +94,9 @@ pub(super) struct ChainState {
     issues: Vec<Issue>,
     missing: Vec<LocalModel>,
     stuck: Vec<String>,
-    /// Une étape attend sa clé (Gemini ou un service) : son choix, et le
-    /// relais prêt qui prend sa place (aucun : elle bloque, et c'est elle
-    /// qui est dite).
+    /// Une étape attend sa clé (Gemini ou un service), ou son service est
+    /// retiré : son choix, et le relais prêt qui prend sa place (aucun : elle
+    /// bloque, et c'est elle qui est dite).
     key_wait: Option<(Pick, Option<Pick>)>,
     /// Modèles conseillés, sans lesquels on démarre (relais, découpage).
     optional: Vec<LocalModel>,
@@ -501,5 +501,76 @@ mod tests {
         assert!(!selectable(&Availability::Untried));
         assert!(!selectable(&Availability::Language));
         assert!(!selectable(&Availability::Model(State::ServiceGone)));
+    }
+
+    /// Un service retiré dont le relais est prêt : « Activer » et « Lire »
+    /// restent offerts, comme sans clé. Sans relais, ou avec Gemini seul en
+    /// relais de la dictée (il n'écoute qu'en direct), il faut choisir.
+    #[test]
+    #[ignore = "réglages vides, hors de la session"]
+    fn a_removed_service_does_not_block_a_ready_relay() {
+        use voxbridge_core::catalog::GeminiFamily;
+        use voxbridge_core::config::{Capability, ServiceConfig, ServiceModel, TriageProtocol};
+        let ctx = egui::Context::default();
+        let mut app = crate::gui::drawing::isolated_app(&ctx);
+        let model = |id: &str, capability| ServiceModel {
+            id: id.into(),
+            capability,
+            voices: vec!["alloy".into()],
+            ..ServiceModel::default()
+        };
+        app.cfg.services = vec![ServiceConfig {
+            id: "resté".into(),
+            name: "Hébergeur".into(),
+            protocol: TriageProtocol::Chat,
+            base_url: "http://127.0.0.1:9/v1".into(),
+            models: vec![
+                model("écoute", Capability::Transcription),
+                model("voix", Capability::Speech),
+            ],
+            keyless: true,
+        }];
+        let of = |service: &str, model: &str| {
+            Pick::new(EngineId::Service(service.into()), Some(model.into()))
+        };
+        let gemini = Pick::gemini(GeminiFamily::Transcribe, "gemini-9-flash");
+        for (activity, slot, model, relay, blocked) in [
+            (
+                Activity::Dictation,
+                Slot::Listen,
+                "écoute",
+                Some(of("resté", "écoute")),
+                false,
+            ),
+            (
+                Activity::Dictation,
+                Slot::Listen,
+                "écoute",
+                Some(gemini),
+                true,
+            ),
+            (Activity::Dictation, Slot::Listen, "écoute", None, true),
+            (
+                Activity::Reading,
+                Slot::Voice,
+                "voix",
+                Some(of("resté", "voix")),
+                false,
+            ),
+            (Activity::Reading, Slot::Voice, "voix", None, true),
+        ] {
+            let mut chain = app.chain(activity);
+            let step = chain.steps.iter_mut().find(|s| s.slot == slot).unwrap();
+            step.pick = of("retiré", model);
+            step.backups = relay.clone().into_iter().collect();
+            app.set_chain(activity, chain).unwrap();
+            let cs = app.registry_state(activity, false, false);
+            assert_eq!(cs.blocked, blocked, "{activity:?}, relais {relay:?}");
+            assert_eq!(
+                cs.stuck.is_empty(),
+                !blocked,
+                "{activity:?}, relais {relay:?}"
+            );
+        }
     }
 }

@@ -15,6 +15,7 @@ use super::{
     ChainState, Tile, TileKind, World, card_trouble, engine_detail, hibiki_version, next_launch,
     stage_icon, stage_name, state_text,
 };
+use crate::dictation::Listener;
 use crate::gui::VoxApp;
 use crate::gui::local_models::{self, LocalModel};
 use crate::i18n::tr;
@@ -45,15 +46,6 @@ impl VoxApp {
             .filter(|(s, _)| !(activity == Activity::Dictation && activity.can_turn_off(s.slot)))
             .unzip();
         let missing = self.missing_models(activity, &gating, &gating_states);
-        let stuck = self.stuck_steps(&gating, &gating_states, false);
-        // Clé absente : bloque, sauf si un relais prêt prend la suite (les
-        // sous-titres passent alors au moteur local).
-        let keyless: Vec<&catalog::Step> = gating
-            .iter()
-            .zip(&gating_states)
-            .filter(|(_, a)| matches!(a, Availability::Model(State::NoKey)))
-            .map(|(s, _)| s)
-            .collect();
         // Le premier relais prêt de l'étape.
         let rescuer = |step: &catalog::Step| {
             // Le relais de la traduction en direct (Hy-MT3) traduit après
@@ -63,17 +55,41 @@ impl VoxApp {
                 slot => slot,
             };
             world.with(|cx| {
-                step.backups
-                    .iter()
-                    .find(|b| catalog::check(activity, slot, b, &langs, cx).usable())
-                    .cloned()
+                let ready = |b: &&Pick| catalog::check(activity, slot, b, &langs, cx).usable();
+                let mut backups = step.backups.iter();
+                match activity {
+                    // La dictée ne prend que le premier qui transcrit un
+                    // énoncé entier.
+                    Activity::Dictation => backups
+                        .find(|b| Listener::of(b, &self.cfg.services).takes_whole())
+                        .filter(ready),
+                    _ => backups.find(ready),
+                }
+                .cloned()
             })
         };
+        // Clé absente : bloque, sauf si un relais prêt prend la suite (les
+        // sous-titres passent alors au moteur local). Service retiré : de même
+        // là où le moteur sait s'en passer ; sinon un autre choix est demandé.
+        let mut waits: Vec<(Pick, Option<Pick>)> = Vec::new();
+        let (mut others, mut others_states) = (Vec::new(), Vec::new());
+        for (step, state) in gating.into_iter().zip(gating_states) {
+            let spared = matches!(activity, Activity::Dictation | Activity::Reading);
+            let by = match state {
+                Availability::Model(State::NoKey) => Some(rescuer(&step)),
+                Availability::Model(State::ServiceGone) if spared => rescuer(&step).map(Some),
+                _ => None,
+            };
+            if let Some(by) = by {
+                waits.push((step.pick, by));
+            } else {
+                others.push(step);
+                others_states.push(state);
+            }
+        }
+        let stuck = self.stuck_steps(&others, &others_states, false);
         // Une étape sans relais d'abord : c'est elle qui bloque.
-        let key_wait = keyless
-            .iter()
-            .map(|s| (s.pick.clone(), rescuer(s)))
-            .min_by_key(|(_, by)| by.is_some());
+        let key_wait = waits.into_iter().min_by_key(|(_, by)| by.is_some());
         let no_key = key_wait.as_ref().is_some_and(|(_, by)| by.is_none());
         let optional = if activity == Activity::Conversation {
             self.optional_models(&missing)

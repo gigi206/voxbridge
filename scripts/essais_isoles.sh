@@ -28,6 +28,7 @@ voxbridge-app flows::tests::a_crashed_flow_gives_the_sound_back
 voxbridge-app subtitles::listening::tests::pages_that_hear_the_same_app_share_one_listening
 voxbridge-app subtitles::listening::run::tests::a_failure_does_not_lose_the_voices
 voxbridge-app gui::drawing::every_screen_is_drawn_in_every_language
+voxbridge-app gui::chain::tests::a_removed_service_does_not_block_a_ready_relay
 voxbridge-app gui::record::tests::a_recording_armed_before_the_start_goes_on
 voxbridge-app gui::translation::tests::a_setting_that_cannot_serve_yet_leaves_the_translation_running
 voxbridge-app reader::tests::rate_change_reopens_the_stream

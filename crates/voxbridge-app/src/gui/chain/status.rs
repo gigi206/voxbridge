@@ -5,6 +5,7 @@ use eframe::egui::{self, Align, CornerRadius, Layout, Margin, RichText, Stroke, 
 use voxbridge_core::catalog::{self, Activity, Availability, EngineId, Langs, Pick, Slot};
 use voxbridge_core::config::{Lang, ServiceConfig, Side, virtual_mic_description};
 use voxbridge_core::offers::State;
+use voxbridge_core::text::capitalized;
 use voxbridge_core::usages::{self, LocalPart, Reach, Sink};
 use voxbridge_core::validate::{Issue, Severity};
 
@@ -378,7 +379,14 @@ impl VoxApp {
             return;
         }
         if let Some((pick, Some(by))) = &cs.key_wait {
-            let missing = self.no_key_for(pick);
+            let gone =
+                matches!(pick.engine, EngineId::Service(_)) && self.service_of(pick).is_none();
+            let missing = if gone {
+                let model = self.pick_name(pick);
+                capitalized(&tr!("common.the_service_of_was_removed"))
+            } else {
+                self.no_key_for(pick)
+            };
             let reads = cs.activity == Activity::Reading;
             let text = if by.sink(&self.cfg.services) == Sink::Local {
                 if reads {
@@ -395,7 +403,9 @@ impl VoxApp {
                 }
             };
             kit::callout_with(ui, p.sub, &text, |ui| {
-                self.add_key_button(ui, Some(pick));
+                if !gone {
+                    self.add_key_button(ui, Some(pick));
+                }
             });
             ui.add_space(6.0);
         }

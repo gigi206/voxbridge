@@ -401,7 +401,9 @@ impl VoxApp {
                 );
                 self.relay_rows(ui, "Gemini", true);
             }
-            Some(Listener::Service(s)) => self.relay_rows(ui, &s.name, false),
+            Some(l @ (Listener::Service(_) | Listener::Unavailable { .. })) => {
+                self.relay_rows(ui, &l.name(), false);
+            }
             Some(Listener::Local(LocalAsr::Nemotron)) => {
                 ui.add_space(6.0);
                 kit::list_note(
