@@ -808,6 +808,7 @@ stopping_to_write_the_last_sentences = "Arrêt en cours, pour écrire les derni�
 a_summary_or_an_answer_is_2 = "Attente du résumé ou de la réponse en cours, pour l'enregistrer aussi…"
 what_is_running_stops_first_to = "Ce qui tourne s'arrête d'abord, pour garder les dernières phrases."
 a_summary_or_an_answer_is_3 = "Un résumé ou une réponse arrive : « Enregistrer et quitter » l'attend."
+a_summary_or_an_answer_is_4 = "Un résumé ou une réponse arrive : attendez-le pour pouvoir enregistrer."
 save_and_quit = "Enregistrer et quitter"
 quit_without_saving = "Quitter sans enregistrer"
 

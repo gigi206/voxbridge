@@ -808,6 +808,7 @@ stopping_to_write_the_last_sentences = "Arresto in corso, per scrivere le ultime
 a_summary_or_an_answer_is_2 = "In attesa di un riassunto o di una risposta, per includerli…"
 what_is_running_stops_first_to = "Prima si ferma ciò che è in esecuzione, per conservare le ultime frasi."
 a_summary_or_an_answer_is_3 = "Sta arrivando un riassunto o una risposta: «Salva ed esci» aspetta che arrivi."
+a_summary_or_an_answer_is_4 = "Sta arrivando un riassunto o una risposta: aspetta che arrivi per poter salvare."
 save_and_quit = "Salva ed esci"
 quit_without_saving = "Esci senza salvare"
 

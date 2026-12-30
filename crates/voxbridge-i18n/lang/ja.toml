@@ -810,6 +810,7 @@ stopping_to_write_the_last_sentences = "最後の文を書き出すために停�
 a_summary_or_an_answer_is_2 = "要約か返答も書き出すため、完了を待っています…"
 what_is_running_stops_first_to = "最後の文を残すため、実行中の処理を先に停止します。"
 a_summary_or_an_answer_is_3 = "要約か返答を作成中です。「保存して終了」は完了を待ちます。"
+a_summary_or_an_answer_is_4 = "要約か返答を作成中です。保存するには完了を待ってください。"
 save_and_quit = "保存して終了"
 quit_without_saving = "保存せずに終了"
 

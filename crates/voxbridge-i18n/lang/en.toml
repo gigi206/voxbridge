@@ -808,6 +808,7 @@ stopping_to_write_the_last_sentences = "Stopping, to write the last sentences…
 a_summary_or_an_answer_is_2 = "Waiting for the summary or answer, to save it too…"
 what_is_running_stops_first_to = "What is running stops first, to keep the last sentences."
 a_summary_or_an_answer_is_3 = "A summary or an answer is coming: “Save and quit” waits for it."
+a_summary_or_an_answer_is_4 = "A summary or an answer is coming: wait for it before saving."
 save_and_quit = "Save and quit"
 quit_without_saving = "Quit without saving"
 

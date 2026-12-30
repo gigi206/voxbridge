@@ -810,6 +810,7 @@ stopping_to_write_the_last_sentences = "正在停止，以写入最后的句子�
 a_summary_or_an_answer_is_2 = "正在等待摘要或回答，以便一并写入…"
 what_is_running_stops_first_to = "正在运行的内容会先停止，以保留最后的句子。"
 a_summary_or_an_answer_is_3 = "摘要或回答即将生成：“保存并退出”会等待它。"
+a_summary_or_an_answer_is_4 = "摘要或回答即将生成：请等待完成后再保存。"
 save_and_quit = "保存并退出"
 quit_without_saving = "不保存直接退出"
 

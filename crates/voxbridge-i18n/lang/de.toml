@@ -808,6 +808,7 @@ stopping_to_write_the_last_sentences = "Wird gestoppt, um die letzten Sätze zu 
 a_summary_or_an_answer_is_2 = "Warten auf die Zusammenfassung oder Antwort, um sie mitzuspeichern …"
 what_is_running_stops_first_to = "Was läuft, wird zuerst gestoppt, um die letzten Sätze zu behalten."
 a_summary_or_an_answer_is_3 = "Eine Zusammenfassung oder Antwort ist unterwegs: „Speichern und beenden“ wartet darauf."
+a_summary_or_an_answer_is_4 = "Eine Zusammenfassung oder Antwort ist unterwegs: Speichern ist erst danach möglich."
 save_and_quit = "Speichern und beenden"
 quit_without_saving = "Beenden ohne Speichern"
 

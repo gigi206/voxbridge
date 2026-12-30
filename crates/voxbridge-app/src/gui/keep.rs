@@ -646,10 +646,10 @@ impl VoxApp {
         let path = match &self.keep.last {
             None => return,
             Some(Err(e)) => {
-                // Une fois suffit : la bulle ou la question de quitter, devant
-                // la page, le disent déjà.
+                // Une fois suffit : la bulle ou la question (quitter, remplacer
+                // la séance), devant la page, le disent déjà.
                 let told = std::mem::take(&mut self.keep.told);
-                if !told && self.keep.quit == Quit::No {
+                if !told && self.keep.quit == Quit::No && self.keep.then.is_none() {
                     ui.add_space(6.0);
                     kit::callout(ui, pal().warn, e);
                 }
@@ -754,6 +754,9 @@ impl VoxApp {
                 kit::modal_text(ui, what, false);
                 if unsaved {
                     kit::modal_text(ui, tr!("keep.not_all_of_it_is_saved"), false);
+                    if !writable {
+                        kit::modal_text(ui, tr!("keep.a_summary_or_an_answer_is_4"), true);
+                    }
                 }
                 if let Some(text) = left_out {
                     kit::modal_text(ui, text, true);

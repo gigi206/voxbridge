@@ -808,6 +808,7 @@ stopping_to_write_the_last_sentences = "Parando, para escrever as últimas frase
 a_summary_or_an_answer_is_2 = "Aguardando o resumo ou a resposta em andamento, para salvar também…"
 what_is_running_stops_first_to = "O que está em execução é parado primeiro, para guardar as últimas frases."
 a_summary_or_an_answer_is_3 = "Um resumo ou uma resposta está a caminho: “Salvar e sair” aguarda."
+a_summary_or_an_answer_is_4 = "Um resumo ou uma resposta está a caminho: aguarde para poder salvar."
 save_and_quit = "Salvar e sair"
 quit_without_saving = "Sair sem salvar"
 
