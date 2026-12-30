@@ -647,13 +647,15 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         }),
         // « J-7 », « par rapport à N-1 ».
         rule(r"\b([JHN])-(\d)", |c| format!("{} moins {}", &c[1], &c[2])),
-        // « Page 1/3 », « partie 1/2 » : un rang et un total ; pas « une page
+        // « Page 1/3 », « épisode 1/2 » : un rang et un total ; pas « un épisode
         // 1/2 ».
         rule(
             r"(\b(?:[uU]ne?|1)~)?\b([pP]age|[pP]artie|[éÉeE]tape|[éÉ]pisode)~(\d{1,3})/(\d{1,3})\b",
             |c| match c.get(1) {
-                Some(_) => c[0].into(),
-                None => format!("{} {} sur {}", &c[2], &c[3], &c[4]),
+                None if !rules::a_part(&c[2], &c[3], &c[4]) => {
+                    format!("{} {} sur {}", &c[2], &c[3], &c[4])
+                }
+                _ => c[0].into(),
             },
         ),
         // « 2 1/2 tasses » : « 2½ ».
@@ -757,8 +759,8 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         // Versions : « 1.100.1 » ; puis décimale à l'anglaise.
         rule(r"\b\d+(?:\.\d+)+\b", |c| version(&c[0])),
         rule(rules::SERIES, rules::series),
-        // « On partage 50/50 ».
-        rule(&rules::halves("[-–/]"), |c| match c.get(1).or(c.get(2)) {
+        // « Du 50-50 » ; « 50/50 » est aussi une note.
+        rule(rules::HALVES, |c| match c.get(1).or(c.get(2)) {
             Some(_) => c[0].into(),
             None => "cinquante-cinquante".into(),
         }),

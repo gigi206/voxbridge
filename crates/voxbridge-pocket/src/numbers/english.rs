@@ -239,11 +239,11 @@ static PHONES: LazyLock<[Regex; 4]> = LazyLock::new(|| {
     .map(|p| rules::pattern(p, ""))
 });
 
-/// « The Song dynasty (960-1279) » : deux années, seules entre parenthèses ; pas
-/// « call Ann (415-1200) ».
+/// « The Song dynasty (960-1279) » : deux années ; « call Ann (415-1200) », un
+/// numéro.
 static YEARS: LazyLock<Regex> = LazyLock::new(|| {
     rules::pattern(
-        r"(\b(?:[cC]all|[pP]hone|[tT]el|[fF]ax|[nN]umber)\b[^()]*)?\((\d{3})-(1\d{3}|20\d\d)\)",
+        r"\b((?i:dynasty|empire|period|era|kingdom|caliphate|republic) \(\d{3})-(\d{4}\))",
         "",
     )
 });
@@ -460,7 +460,7 @@ const BEFORE_AN_AGE: [&str; 8] = [
 
 /// « It took over 40s », « it ran for under 60s », « loads in under 30s » : une
 /// durée ; « rare in under 40s », « the audience is over 60s », « classes run for
-/// over 50s » et « we take over 60s », des âges.
+/// over 50s » et « the club takes over 50s », des âges.
 fn a_limit(previous: &str, earlier: &str) -> bool {
     const DONE_IN: [&str; 13] = [
         "boot", "buil", "compil", "complet", "done", "finish", "launch", "load", "ran", "ready",
@@ -469,7 +469,8 @@ fn a_limit(previous: &str, earlier: &str) -> bool {
     match previous.to_lowercase().as_str() {
         // Les autres « for » qui disent un âge sont déjà écartés.
         "for" => !["run", "runs"].contains(&earlier),
-        "just" | "takes" | "took" | "well" => true,
+        "just" | "well" => earlier != "not",
+        "takes" | "took" => ["it", "that", "this", "which"].contains(&&*earlier.to_lowercase()),
         "in" => DONE_IN.iter().any(|verb| earlier.starts_with(verb)),
         _ => false,
     }
@@ -552,8 +553,10 @@ fn lasts(before: &str, n: u16, after: &str) -> bool {
     let proven = AFTER_A_DURATION.contains(&next)
         || alone && BEFORE_A_DURATION.contains(&&*lower)
         || alone && ["under", "over"].contains(&&*lower) && a_limit(previous, earlier)
-        // « A 30s ad », mais « an 80s ad ».
-        || n < 40 && ["ad", "ads", "clip", "clips"].contains(&next)
+        // « A 30s ad », « two 30s ads », mais « an 80s ad » et « vintage 20s ads ».
+        || n < 40
+            && ["ad", "ads", "clip", "clips"].contains(&next)
+            && (["a", "this"].contains(&&*lower) || !lower.is_empty() && counts(&lower))
         // « 5min 20s ».
         || last.starts_with(|c: char| c.is_ascii_digit()) && last.ends_with(['m', 'n', 'h'])
         || twin.is_some_and(|n| !round(n));
@@ -692,10 +695,9 @@ const AFTER_A_LENGTH: [&str; 14] = [
 ];
 
 /// Noms qu'une durée qualifie, même sans article.
-const CARRIES_SECONDS: [&str; 11] = [
+const CARRIES_SECONDS: [&str; 10] = [
     "ad",
     "ads",
-    "clip",
     "clips",
     "countdown",
     "interval",
@@ -908,17 +910,18 @@ static RANK: LazyLock<Regex> =
 static PER: LazyLock<Regex> =
     LazyLock::new(|| rules::pattern(r"(\d~\p{L}+)/((?:hour|day|week|month|year)\b)", ""));
 
-/// « Part 1/2 », « page 3/10 » : un rang et un total ; pas « 1 part 1/2 inch »,
-/// « each part 3/8 inch thick », ni « the result of step 5/6 », l'une ou l'autre.
+/// « Part 1/2 », « page 3/10 » : un rang et un total ; pas « each part 3/16 inch
+/// thick », « for the most part 1/2 asleep », ni « the result of step 5/6 »,
+/// l'une ou l'autre.
 static RANK_OF: LazyLock<Regex> = LazyLock::new(|| {
     rules::pattern(
-        r"(\b(?:[oO]ne|1)~)?\b([eE]pisode|[pP]age|[pP]art|Step)~(\d{1,3})/(\d{1,3})\b",
+        r"\b([eE]pisode|[pP]age|[pP]art|Step)~(\d{1,3})/(\d{1,3})\b",
         "",
     )
 });
 
 /// « A 50-50 chance ».
-static FIFTY_FIFTY: LazyLock<Regex> = LazyLock::new(|| rules::pattern(&rules::halves("[-–]"), ""));
+static FIFTY_FIFTY: LazyLock<Regex> = LazyLock::new(|| rules::pattern(rules::HALVES, ""));
 
 /// Ce qui est propre à l'anglais, mis en mots ; les nombres qui restent le
 /// sont par les règles communes.
@@ -931,11 +934,7 @@ pub(super) fn prepared(text: &str) -> String {
         true => c[0].to_owned(),
         false => format!("{} per {}", &c[1], &c[2]),
     });
-    s = replace(&YEARS, &s, |c, _| match (c.get(1), &c[2]) {
-        // « (555-1234) » : l'indicatif des numéros inventés.
-        (Some(_), _) | (_, "555") => c[0].to_owned(),
-        (None, from) => format!("({from}–{})", &c[3]),
-    });
+    s = YEARS.replace_all(&s, "${1}–${2}").into_owned();
     for re in &*PHONES {
         s = replace(re, &s, phone);
     }
@@ -946,10 +945,10 @@ pub(super) fn prepared(text: &str) -> String {
     s = replace(&RANK_OF, &s, |c, after| {
         // « Part 1/2 of the series ».
         let measured = after_a_part(after) && first_word(after) != "of";
-        if c.get(1).is_some() || measured {
+        if measured || rules::a_part(&c[1], &c[2], &c[3]) {
             return c[0].to_owned();
         }
-        format!("{} {} of {}", &c[2], &c[3], &c[4])
+        format!("{} {} of {}", &c[1], &c[2], &c[3])
     });
     s = replace(&NATIONAL, &s, |c, after| match c.get(1) {
         Some(_) => c[0].to_owned(),

@@ -151,12 +151,16 @@ pub(crate) fn dotted_thousands(number: &str) -> bool {
 }
 
 /// « 50-50 », moitié-moitié. Devant (groupe 1) ou derrière (groupe 2), ce qui en
-/// fait autre chose : un nombre plus long (« 47,50/50 »), une note (« noté
-/// 50/50 »), une mesure (« 50-50 kg »).
-pub(crate) fn halves(between: &str) -> String {
-    format!(
-        r"(\d[.,/–-]|\b(?:(?:[nN]ote|[sS]core)~de|[nN]otée?|obtenu|eu)~)?\b50{between}50\b([.,/–-]\d|~(?:[ckmd]?[glm]\b|[€$£%°]))?"
-    )
+/// fait un intervalle : un autre nombre (« 40-50, 50-50 »), une mesure (« 50-50
+/// kg »).
+pub(crate) const HALVES: &str =
+    r"(\d[.,/–-]~)?\b50[-–]50\b([.,/–-]\d|~(?:(?:[ckmd]?[glm]|min|[hs])\b|[€$£%°]))?";
+
+/// « For the most part 1/2 asleep », « une page 1/2 » : une fraction derrière une
+/// page ou une partie en minuscules ; « Page 1/2 » et « épisode 1/2 » sont des
+/// rangs.
+pub(crate) fn a_part(noun: &str, n: &str, of: &str) -> bool {
+    noun.starts_with('p') && fraction(n, of).is_some()
 }
 
 /// Une monnaie sans montant (« indiqué en € », « le cours de l'€ », « the € fell ») ;
