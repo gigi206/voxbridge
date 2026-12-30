@@ -697,9 +697,8 @@ fn transcribe(
     order.sort_by_key(|(i, g)| (reads[*i].phrases[g.start].start, *i));
     let mut said = Heard::new(translator.is_some());
     let (mut done, mut failures, mut lost) = (0, 0, 0);
-    // L'écoute abandonnée : ce qui est transcrit s'écrit quand même. De même
-    // si aucune phrase n'a pu l'être : ce n'est pas un son sans parole.
-    let mut gave_up = None;
+    // Pourquoi la dernière phrase perdue l'a été.
+    let mut last_error = None;
     for (i, group) in order {
         if cancelled() {
             break;
@@ -721,11 +720,11 @@ fn transcribe(
             Err(e) => {
                 failures += 1;
                 lost += size;
-                if failures == GIVE_UP || lost == total {
-                    gave_up = Some(e);
+                let last = last_error.insert(e);
+                if failures == GIVE_UP {
                     break;
                 }
-                report(Progress::Notice(e));
+                report(Progress::Notice(last.clone()));
                 Vec::new()
             }
         };
@@ -737,6 +736,9 @@ fn transcribe(
             None => said.write(transcript, events),
         }
     }
+    // Écoute abandonnée : ce qui est transcrit s'écrit quand même. Rien
+    // d'écrit alors qu'une phrase est perdue : pas un son sans parole.
+    let gave_up = last_error.filter(|_| !cancelled() && (failures == GIVE_UP || said.len() == 0));
     if lost > 0 && gave_up.is_none() {
         report(Progress::Notice(tr!("analyze.sentences_not_transcribed")));
     }
@@ -775,6 +777,7 @@ pub(crate) mod tests {
     use voxbridge_core::config::LocalAsr;
 
     use crate::dictation::listeners::ServiceListener;
+    use crate::services::http::testing;
 
     use super::*;
 
@@ -817,24 +820,53 @@ pub(crate) mod tests {
         }
     }
 
-    /// Une ou deux phrases, toutes en échec : pas un son sans parole.
+    /// Aucune phrase transcrite, une au moins en échec : pas un son sans
+    /// parole. Annulée, l'analyse n'a pas échoué pour autant.
     #[test]
     fn a_sound_nobody_could_transcribe_is_a_failure() {
-        let job = job_of(Path::new("court.wav"), service());
-        let analyzed = |phrases: usize| {
+        let analyzed = |answers: &[&str], cancelled: bool| {
+            let answers: Vec<_> = answers
+                .iter()
+                .map(|text| match *text {
+                    "échec" => testing::http("400 Bad Request", "", "panne"),
+                    text => testing::http("200 OK", "", format!(r#"{{"text": "{text}"}}"#)),
+                })
+                .collect();
             let second = STT_RATE as usize;
             let mut reads = [Read {
                 voice: Voice::Them,
-                samples: vec![0.1; second * 3],
-                phrases: (0..phrases).map(|n| n * second..(n + 1) * second).collect(),
+                samples: vec![0.1; second * 5],
+                phrases: (0..answers.len())
+                    .map(|n| n * second..(n + 1) * second)
+                    .collect(),
             }];
+            let (address, _asked) = testing::serve(answers);
+            let mut listener = service();
+            if let Listener::Service(s) = &mut listener {
+                s.address = address;
+            }
+            let job = job_of(Path::new("court.wav"), listener);
             let (text, go) = (SharedTranscript::default(), AtomicBool::new(false));
-            transcribe(&job, None, &mut reads, &text, &go, &|_| {})
+            let report = |p| {
+                if matches!(p, Progress::Transcribing { .. }) {
+                    go.store(cancelled, Ordering::Relaxed);
+                }
+            };
+            transcribe(&job, None, &mut reads, &text, &go, &report).map(|a| (a.segments, a.lost))
         };
-        assert_eq!(analyzed(0).unwrap().segments, 0);
-        for phrases in [1, 2, 3] {
-            assert!(analyzed(phrases).is_err(), "{phrases}");
+        assert_eq!(analyzed(&[], false), Ok((0, 0)));
+        assert_eq!(analyzed(&[""], false), Ok((0, 0)));
+        for none in [
+            &["échec"][..],
+            &["échec", "échec"],
+            &["", "échec"],
+            &["échec", "échec", "", "échec"],
+        ] {
+            let why = analyzed(none, false).unwrap_err();
+            assert!(why.contains("panne"), "{none:?} : {why}");
         }
+        assert_eq!(analyzed(&["bonjour", "échec"], false), Ok((1, 1)));
+        assert_eq!(analyzed(&["échec"], true), Ok((0, 1)));
     }
 
     /// Une heure de réunion lue pour rien, sinon.
