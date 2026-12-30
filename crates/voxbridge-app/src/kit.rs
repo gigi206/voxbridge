@@ -510,7 +510,7 @@ pub fn gated_button(
     .inner
 }
 
-/// Bouton à maintenir enfoncé (`is_pointer_button_down_on`). Il écoute le
+/// Bouton à maintenir enfoncé ([`held_down`]). Il écoute le
 /// glissé et non le clic : passé 0,8 s, egui ne tient plus un appui pour un
 /// clic, et le bouton se relâcherait de lui-même.
 ///
@@ -520,6 +520,14 @@ pub fn gated_button(
 pub fn hold_button(ui: &mut Ui, icon: &str, label: &str, kind: Button, enabled: bool) -> Response {
     let id = ui.id().with("maintenir");
     sensing_button(ui, icon, label, kind, enabled, Sense::drag(), Some(id))
+}
+
+/// Le bouton à maintenir l'est : à la souris, ou par Espace ou Entrée quand le
+/// clavier est sur lui.
+pub fn held_down(ui: &Ui, button: &Response) -> bool {
+    use egui::Key::{Enter, Space};
+    button.is_pointer_button_down_on()
+        || button.has_focus() && ui.input(|i| i.key_down(Space) || i.key_down(Enter))
 }
 
 /// Le texte d'un bouton, sa police et la place qu'il prend.
@@ -1186,7 +1194,7 @@ mod tests {
             let mut seen = (egui::Pos2::ZERO, false);
             let mut output = ctx.run_ui(input, |ui| {
                 let resp = hold_button(ui, "", "Essai", Button::Quiet, true);
-                seen = (resp.rect.center(), resp.is_pointer_button_down_on());
+                seen = (resp.rect.center(), held_down(ui, &resp));
             });
             output.textures_delta.clear();
             seen
@@ -1209,6 +1217,49 @@ mod tests {
         assert!(!frame(6.2, vec![press(away, false)]).1);
     }
 
+    /// Au clavier : Tab l'atteint, Espace ou Entrée le tiennent.
+    #[test]
+    fn a_hold_button_is_held_with_the_keyboard() {
+        let ctx = egui::Context::default();
+        crate::theme::apply(&ctx);
+        let mut time = 0.0;
+        let mut frame = |key: Option<(egui::Key, bool)>| {
+            time += 1.0;
+            let event = |(key, pressed)| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Default::default(),
+            };
+            let input = egui::RawInput {
+                time: Some(time),
+                events: key.map(event).into_iter().collect(),
+                ..Default::default()
+            };
+            let mut held = false;
+            let mut output = ctx.run_ui(input, |ui| {
+                let resp = hold_button(ui, "", "Essai", Button::Quiet, true);
+                held = held_down(ui, &resp);
+            });
+            output.textures_delta.clear();
+            held
+        };
+        use egui::Key::{Enter, Space, Tab};
+        // Le clavier est ailleurs.
+        frame(None);
+        assert!(!frame(Some((Space, true))));
+        frame(Some((Space, false)));
+        frame(Some((Tab, true)));
+        frame(Some((Tab, false)));
+        for key in [Space, Enter] {
+            assert!(!frame(None));
+            assert!(frame(Some((key, true))));
+            assert!(frame(None), "{key:?} relâchée toute seule");
+            assert!(!frame(Some((key, false))));
+        }
+    }
+
     /// L'appui tient quand la page change au-dessus du bouton : un message
     /// d'erreur s'efface au début de l'écoute.
     #[test]
@@ -1228,7 +1279,7 @@ mod tests {
                 }
                 ui.horizontal(|ui| {
                     let resp = hold_button(ui, "", "Essai", Button::Quiet, true);
-                    seen = (resp.rect.center(), resp.is_pointer_button_down_on());
+                    seen = (resp.rect.center(), held_down(ui, &resp));
                 });
             });
             output.textures_delta.clear();

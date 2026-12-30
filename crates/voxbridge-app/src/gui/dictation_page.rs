@@ -1004,7 +1004,7 @@ impl VoxApp {
                 (false, _, false) => (tr!("dictation_page.hold_to_speak"), Button::Quiet),
             };
             let resp = kit::hold_button(ui, icons::MICROPHONE, label, kind, ready);
-            let down = ready && resp.is_pointer_button_down_on();
+            let down = ready && kit::held_down(ui, &resp);
             self.dictation.trial_button(down);
             ui.add_space(12.0);
             if listening {
