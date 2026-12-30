@@ -57,7 +57,9 @@ for _ in $(seq 120); do
 done
 grep -q "état : Ready" "$LOG" || { echo "voxbridge pas prêt"; cat "$LOG"; exit 1; }
 
-pw-record --target translated_mic --rate 24000 --channels 1 --format s16 "$REC" &
+# translated_mic parti (panne, fin) : muet, jamais rebranché sur le vrai micro.
+pw-record --target translated_mic --rate 24000 --channels 1 --format s16 \
+    -P '{ node.dont-fallback = true node.linger = true }' "$REC" &
 REC_PID=$!
 # Origine de l'enregistrement, à comparer à « origine du journal » (epoch Unix).
 REC_START=$(date +%s.%N)
@@ -88,7 +90,7 @@ if ! kill -0 "$VB_PID" 2>/dev/null; then
 fi
 stop_player
 sleep 8
-kill -INT "$REC_PID"
+kill -INT "$REC_PID" 2>/dev/null || true
 wait "$REC_PID" 2>/dev/null || true
 REC_PID=""
 
