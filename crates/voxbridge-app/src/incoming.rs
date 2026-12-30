@@ -42,6 +42,7 @@ pub fn only_local_options(args: &IncomingArgs) -> Result<()> {
         ("--asr", args.asr.is_some(), "écoute"),
         ("--tts", args.tts.is_some(), "voix"),
         ("--voice", args.voice.is_some(), "voix"),
+        ("--source", args.source.is_some(), "langue entendue"),
     ] {
         if given {
             bail!("{option} : {what} du moteur local ; ajouter --engine local");

@@ -68,7 +68,7 @@ pub fn run(args: AnalyzeArgs) -> Result<()> {
         .collect();
     anyhow::ensure!(!files.is_empty(), "aucun fichier");
     if let Some(out) = &args.out {
-        exports::check(out)?;
+        check_out(out)?;
     }
     let speakers = args.speakers.map(|engine| speakers_of(engine, args.calcul));
     let job = Job {
@@ -154,7 +154,7 @@ fn analyze_and_write(job: &Job, out: Option<&Path>, stop: &AtomicBool) -> Result
         let view = TranslatedView::Both;
         let text = transcript.to_text(view);
         if let Some(out) = out {
-            let [srt, txt] = ["srt", "txt"].map(|ext| with_added_extension(out, ext));
+            let [srt, txt] = outputs(out);
             written = exports::write([(&srt, transcript.to_srt(view)), (&txt, text.clone())]);
             if written.is_ok() {
                 tell!("écrit : {}, {}", srt.display(), txt.display());
@@ -175,12 +175,22 @@ fn analyze_and_write(job: &Job, out: Option<&Path>, stop: &AtomicBool) -> Result
     Ok(())
 }
 
-/// `<out>.<ext>` : l'extension s'ajoute, sans remplacer un « .v2 » du nom.
-fn with_added_extension(out: &Path, ext: &str) -> PathBuf {
-    let mut name = out.as_os_str().to_owned();
-    name.push(".");
-    name.push(ext);
-    name.into()
+/// Un dossier du même nom que `out` ne gêne pas : seuls les fichiers comptent.
+fn check_out(out: &Path) -> Result<()> {
+    anyhow::ensure!(
+        exports::named(out),
+        "{} : un nom de fichier est attendu, pas un dossier",
+        out.display()
+    );
+    outputs(out)
+        .iter()
+        .try_for_each(|path| exports::check(path))
+}
+
+/// `<out>.srt` et `<out>.txt` : l'extension s'ajoute, sans remplacer un « .v2 »
+/// du nom.
+fn outputs(out: &Path) -> [PathBuf; 2] {
+    ["srt", "txt"].map(|ext| out.with_added_extension(ext))
 }
 
 #[cfg(test)]
@@ -193,17 +203,38 @@ mod tests {
     #[test]
     fn an_early_stop_leaves_the_files_alone() {
         let path = silent_wav("arrêt", 1);
-        let text = with_added_extension(&path, "txt");
+        let [srt, text] = outputs(&path);
         std::fs::write(&text, "déjà là").unwrap();
         let job = job_of(&path, service());
         let done = analyze_and_write(&job, Some(&path), &AtomicBool::new(true));
         let kept = std::fs::read_to_string(&text).unwrap();
-        let written = with_added_extension(&path, "srt").exists();
+        let written = srt.exists();
         for file in [path, text] {
             std::fs::remove_file(file).unwrap();
         }
         assert!(done.unwrap_err().to_string().contains("arrêt demandé"));
         assert!(kept == "déjà là" && !written);
+    }
+
+    /// « --out réunion » écrit « réunion.srt », même à côté d'un dossier
+    /// « réunion ».
+    #[test]
+    fn a_folder_of_the_same_name_is_no_obstacle() {
+        let dir = std::env::temp_dir().join(format!("voxbridge-out-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("réunion.v2")).unwrap();
+        let checked = [
+            dir.join("réunion.v2"),
+            dir.join("réunion.v2/"),
+            dir.join("absent/réunion"),
+        ]
+        .map(|out| check_out(&out).is_ok());
+        let [srt, txt] = outputs(Path::new("réunion.v2"));
+        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(checked, [true, false, false]);
+        assert_eq!(
+            [srt, txt],
+            ["réunion.v2.srt", "réunion.v2.txt"].map(PathBuf::from)
+        );
     }
 
     /// Une ligne par étape, en français ; les phrases par lots, quel que soit
@@ -229,15 +260,6 @@ mod tests {
                 "phrases 24/30",
                 "phrases 4/30"
             ]
-        );
-    }
-
-    #[test]
-    fn a_dot_in_the_output_name_is_kept() {
-        let out = Path::new("/tmp/reunion.v2");
-        assert_eq!(
-            with_added_extension(out, "srt"),
-            Path::new("/tmp/reunion.v2.srt")
         );
     }
 }

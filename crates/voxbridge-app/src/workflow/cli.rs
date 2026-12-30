@@ -9,6 +9,7 @@ use std::time::Instant;
 use anyhow::{Context as _, Result};
 use clap::{Args, Subcommand};
 use voxbridge_core::sync::LockExt as _;
+use voxbridge_core::transcript::Voice;
 use voxbridge_core::workflow::{Output, Source};
 
 use super::{Input, Progress, Setup, plain, run as execute, store};
@@ -32,7 +33,8 @@ enum Action {
         /// Identifiant ou nom.
         workflow: String,
         /// Fichiers audio ou vidéo (pour une prise au micro : joués à sa place) ;
-        /// le micro d'un enregistrement de voxbridge est étiqueté « Moi ».
+        /// le micro d'un enregistrement de voxbridge, donné avec d'autres sons, est
+        /// étiqueté « Moi ».
         #[arg(long)]
         file: Vec<PathBuf>,
         /// Texte de départ.
@@ -75,8 +77,11 @@ pub fn run(args: WorkflowArgs) -> Result<()> {
         Source::Text => Input::Text(text.context("--text est nécessaire")?),
         Source::Files => {
             anyhow::ensure!(!files.is_empty(), "--file est nécessaire");
+            // Le micro seul a pu entendre toute la salle : ses voix restent à
+            // distinguer.
+            let alone = files.len() == 1;
             let voiced = |file: PathBuf| {
-                let voice = voice_of(&file);
+                let voice = if alone { Voice::Them } else { voice_of(&file) };
                 (file, voice)
             };
             Input::Files(files.into_iter().map(voiced).collect())

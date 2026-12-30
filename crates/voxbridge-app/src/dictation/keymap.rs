@@ -46,9 +46,7 @@ const KEY_RIGHTALT: u32 = 100;
 /// (« ↔ », « ⇒ »).
 fn types_signs(code: u32) -> bool {
     match code {
-        1 | 14 | 15 | 28 | 29 | 42 | 54 | 56 | 58..=73 | 75..=77 | 79..=83 | 87 | 88 => {
-            false
-        }
+        1 | 14 | 15 | 28 | 29 | 42 | 54 | 56 | 58..=73 | 75..=77 | 79..=83 | 87 | 88 => false,
         // Au-delà du clavier de lettres : le reste du pavé numérique
         // (÷ = ± , ( )) et le yen japonais.
         96.. => matches!(code, 98 | 117 | 118 | 121 | 124 | 179 | 180),

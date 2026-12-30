@@ -8,10 +8,8 @@ use anyhow::{Result, ensure};
 /// Refuse un dossier, et un chemin dont le dossier n'existe pas, sans créer le
 /// fichier (un ancien reste intact).
 pub fn check(path: &Path) -> Result<()> {
-    // « sorties/ » : son nom serait vide, donc le fichier caché.
-    let bare = path.as_os_str().as_encoded_bytes().ends_with(b"/");
     ensure!(
-        !bare && !path.is_dir(),
+        named(path) && !path.is_dir(),
         "{} : un nom de fichier est attendu, pas un dossier",
         path.display()
     );
@@ -22,6 +20,12 @@ pub fn check(path: &Path) -> Result<()> {
         folder.unwrap_or(path).display()
     );
     Ok(())
+}
+
+/// `out` finit par un nom, que `<out>.srt` prolonge ; « sorties/ » donnerait un
+/// fichier caché.
+pub fn named(out: &Path) -> bool {
+    out.file_name().is_some() && !out.as_os_str().as_encoded_bytes().ends_with(b"/")
 }
 
 /// Écrit chaque fichier, même si l'un d'eux échoue ; les échecs, réunis.

@@ -448,7 +448,7 @@ fn read_settings(args: &ReadArgs, live: &settings::Live) -> Result<reader::ReadS
         None => picks.iter().find(|p| p.engine == speech).cloned(),
     };
     if args.model.is_some() && matches!(args.engine, Some(ReaderArg::Local)) {
-        bail!("--model : modèle de Gemini ; ajouter --engine gemini");
+        bail!("--model : modèle de Gemini, pas de --engine local");
     }
     let is_local = |p: &Pick| p.engine.local_voice().is_some();
     let local = args
@@ -507,31 +507,42 @@ fn read_settings(args: &ReadArgs, live: &settings::Live) -> Result<reader::ReadS
 }
 
 /// Ce que les réglages font des modèles Gemini : « ← dictée », ou « ← dictée
-/// (relais) ».
+/// (relais) ». Seulement les étapes qui servent : des sous-titres écoutés ici se
+/// traduisent ici.
 fn gemini_uses(live: &settings::Live) -> Vec<(String, String)> {
     let mut uses = Vec::new();
-    for (activity, slot, usage) in [
-        (Activity::AppAudio, Slot::Interpret, "entrant"),
-        (Activity::MyVoice, Slot::Interpret, "sortant"),
-        (Activity::Conversation, Slot::Listen, "sous-titres"),
-        (
-            Activity::Conversation,
-            Slot::LiveTranslate,
-            "sous-titres traduits",
-        ),
-        (Activity::Dictation, Slot::Listen, "dictée"),
-        (Activity::Dictation, Slot::Correct, "correction"),
-        (Activity::Reading, Slot::Voice, "lecture"),
-        (Activity::Conversation, Slot::Cards, "assistant"),
-        (Activity::Conversation, Slot::Ask, "à dire"),
-        (Activity::Conversation, Slot::Recap, "résumé"),
+    for activity in [
+        Activity::AppAudio,
+        Activity::MyVoice,
+        Activity::Conversation,
+        Activity::Dictation,
+        Activity::Reading,
     ] {
         let chain = live.chain(activity);
-        let Some(step) = chain.on(slot) else { continue };
-        let relays = step.relays().iter().map(|p| (p, " (relais)"));
-        for (pick, relay) in std::iter::once((&step.pick, "")).chain(relays) {
-            if let (EngineId::Gemini(_), Some(model)) = (&pick.engine, &pick.model) {
-                uses.push((model.clone(), format!("← {usage}{relay}")));
+        let langs = catalog::langs(&live.cfg, activity);
+        let mut steps = catalog::active(activity, &chain, &langs, true);
+        if activity == Activity::Conversation {
+            steps.extend(catalog::assistant(&chain));
+        }
+        for step in &steps {
+            let usage = match (activity, step.slot) {
+                (Activity::AppAudio, _) => "entrant",
+                (Activity::MyVoice, _) => "sortant",
+                (Activity::Dictation, Slot::Listen) => "dictée",
+                (_, Slot::Listen) => "sous-titres",
+                (_, Slot::LiveTranslate) => "sous-titres traduits",
+                (_, Slot::Correct) => "correction",
+                (_, Slot::Voice) => "lecture",
+                (_, Slot::Cards) => "assistant",
+                (_, Slot::Ask) => "à dire",
+                (_, Slot::Recap) => "résumé",
+                _ => continue,
+            };
+            let relays = step.relays().iter().map(|p| (p, " (relais)"));
+            for (pick, relay) in std::iter::once((&step.pick, "")).chain(relays) {
+                if let (EngineId::Gemini(_), Some(model)) = (&pick.engine, &pick.model) {
+                    uses.push((model.clone(), format!("← {usage}{relay}")));
+                }
             }
         }
     }
@@ -637,10 +648,24 @@ mod tests {
             of_model.map(|(_, mark)| mark).collect()
         };
         assert!(marked(&cfg, "écoute").contains(&"← sous-titres".to_owned()));
-        assert_eq!(marked(&cfg, "texte"), ["← assistant"]);
-        assert_eq!(marked(&cfg, "secours"), ["← assistant (relais)"]);
+        // « À dire » et le résumé suivent les fiches.
+        assert_eq!(
+            marked(&cfg, "texte"),
+            ["← assistant", "← à dire", "← résumé"]
+        );
+        assert!(marked(&cfg, "secours").contains(&"← assistant (relais)".to_owned()));
         cfg.assistant.service = Some("s1".into());
         assert!(marked(&cfg, "texte").is_empty());
+        // Écoutés ici, les sous-titres sont traduits ici.
+        cfg.subtitles.translate = true;
+        let translated = |cfg: &AppConfig| {
+            let uses = uses(cfg);
+            uses.iter()
+                .any(|(_, mark)| mark == "← sous-titres traduits")
+        };
+        assert!(translated(&cfg));
+        cfg.subtitles.engine = SubtitleEngine::Nemotron;
+        assert!(!translated(&cfg));
     }
 
     /// Une voix donnée à un moteur qui ne lit pas en premier est refusée,
@@ -698,7 +723,12 @@ mod tests {
             incoming::only_local_options(&args).map_err(|e| e.to_string())
         };
         assert_eq!(check(&[]), Ok(()));
-        for option in [["--asr", "cohere"], ["--tts", "siwis"], ["--voice", "alba"]] {
+        for option in [
+            ["--asr", "cohere"],
+            ["--tts", "siwis"],
+            ["--voice", "alba"],
+            ["--source", "en"],
+        ] {
             let refused = check(&option).unwrap_err();
             assert!(refused.starts_with(option[0]), "{refused}");
             assert!(refused.contains("--engine local"), "{refused}");
