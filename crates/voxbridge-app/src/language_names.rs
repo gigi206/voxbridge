@@ -217,6 +217,20 @@ mod tests {
         assert_eq!(unannounced, ["rup-BG", "bs-BA", "kea-CV", "ha-NG", "ln-CD"]);
     }
 
+    /// Sinon la liste s'ouvre sur sa première langue, et Entrée la choisit.
+    #[test]
+    fn the_first_target_languages_are_in_their_list() {
+        let cfg = voxbridge_core::config::AppConfig::default();
+        for lang in [
+            &cfg.outgoing.flow.target_lang,
+            &cfg.incoming.flow.target_lang,
+            &cfg.subtitles.translate_language,
+            &cfg.analysis.translate_language,
+        ] {
+            assert!(LANGUAGES.contains(&lang.as_str()), "{lang:?}");
+        }
+    }
+
     #[test]
     fn every_code_is_valid_unique_and_named_in_every_language() {
         for (list, count) in [(List::Translated, 78), (List::Spoken, 84)] {

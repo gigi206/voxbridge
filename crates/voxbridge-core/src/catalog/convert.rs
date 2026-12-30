@@ -191,10 +191,7 @@ pub fn from_config(cfg: &AppConfig, activity: Activity) -> Chain {
             } else {
                 Vec::new()
             });
-            let speakers = Pick::engine(match s.speaker_engine {
-                SpeakerEngine::Light => EngineId::TitaNet,
-                SpeakerEngine::Precise => EngineId::Diarizer,
-            });
+            let speakers = Pick::engine(s.speaker_engine.into());
             let backup = (a.backup_model.is_some() || a.backup_service.is_some()).then(|| {
                 Pick::new(
                     text_engine(a.backup_service.as_ref()),

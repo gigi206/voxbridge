@@ -688,7 +688,7 @@ impl Default for AnalysisConfig {
             speakers: true,
             speaker_engine: SpeakerEngine::Precise,
             translate: false,
-            translate_language: Lang::new("en-US"),
+            translate_language: Lang::new("en"),
         }
     }
 }

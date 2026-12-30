@@ -467,11 +467,7 @@ impl Workflow {
             // Silero découpe les phrases, quel que soit le moteur.
             parts.push((LocalPart::Silero, Need::Required));
             if let Some(speakers) = step.speakers {
-                let voices = match speakers {
-                    SpeakerEngine::Light => EngineId::TitaNet,
-                    SpeakerEngine::Precise => EngineId::Diarizer,
-                };
-                parts.extend(voices.file_parts(&langs, ctx.hibiki));
+                parts.extend(EngineId::from(speakers).file_parts(&langs, ctx.hibiki));
             }
             parts.sort_unstable_by_key(|(p, _)| format!("{p:?}"));
             parts.dedup();

@@ -25,6 +25,7 @@ use voxbridge_core::assistant::{
 };
 use voxbridge_core::config::{
     AssistantConfig, DecisionEndpoint, EndpointError, ServiceConfig, TextEndpoint, TriageProtocol,
+    shown_model,
 };
 use voxbridge_core::quota::DailyCalls;
 use voxbridge_core::sync::LockExt as _;
@@ -409,7 +410,7 @@ impl Assistant {
             .map(|(ep, access)| Judge {
                 client: Arc::new(TriageClient::new(ep, access.key)),
                 // Nom et adresse : le choix et le secours peuvent avoir le même modèle.
-                model: format!("{} ({})", ep.model, ep.base_url),
+                model: format!("{} ({})", shown_model(&ep.model), ep.base_url),
                 failures: 0,
                 paused_until: f64::NEG_INFINITY,
                 ready: access.ready,

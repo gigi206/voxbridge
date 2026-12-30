@@ -613,11 +613,11 @@ mod tests {
     use super::*;
     use crate::catalog::tests::{configs, scrubbed, service, with_chain_run_fields};
     use crate::catalog::{EngineId, Pick, Slot, VoiceKey, from_config};
-    use crate::config::{DictationOutput, DictationTrigger};
     use crate::config::{
-        EngineKind, InterfaceLanguage, Lang, LocalAsr, OverlayPosition, OverlaySize, SidebarChoice,
-        SubtitleEngine, ThemeChoice,
+        AnalysisEngine, AppSelector, EngineKind, InterfaceLanguage, Lang, LocalAsr,
+        OverlayPosition, OverlaySize, SidebarChoice, SubtitleEngine, ThemeChoice,
     };
+    use crate::config::{DictationOutput, DictationTrigger};
 
     fn round_trips(cfg: &AppConfig) {
         let chains = Chains::from_config(cfg);
@@ -1223,6 +1223,13 @@ mod tests {
             cfg.services.iter_mut().for_each(filled);
             cfg.words.dictation = vec![word.clone()];
             cfg.words.reading = vec![word.clone()];
+            cfg.incoming.app = Some(AppSelector::Name("a".into()));
+            cfg.incoming.flow.source_lang = Some(Lang::new("fr"));
+            cfg.outgoing.flow.source_lang = Some(Lang::new("fr"));
+            cfg.analysis.engine = AnalysisEngine::Service {
+                id: "a".into(),
+                model: "a".into(),
+            };
             // Facultatifs, écrits seulement remplis.
             for name in [
                 &mut cfg.audio.mic,
@@ -1244,7 +1251,14 @@ mod tests {
         let chain = Chains::default().dictation;
         let mut step = chain.steps[0].clone();
         step.on = false;
-        step.pick.model = Some("a".into());
+        // En entier : un champ de plus ne se compile pas sans être rempli.
+        step.pick = Pick {
+            engine: step.pick.engine.clone(),
+            model: Some("a".into()),
+            address: Some("a".into()),
+            protocol: Some(crate::config::TriageProtocol::Chat),
+            threshold: Some(1),
+        };
         step.backups = vec![step.pick.clone()];
         step.remembered = [(step.pick.engine.clone(), "a".into())].into();
         step.voices = [(VoiceKey::of(&step.pick), "a".into())].into();
@@ -1270,17 +1284,20 @@ mod tests {
     const WRITTEN: &str = "\
          [] analysis assistant audio dictation hibiki incoming interface outgoing reader recording services subtitles words\n\
          [analysis] engine language speaker_engine speakers translate translate_language\n\
+         [analysis.engine] service\n\
+         [analysis.engine.service] id model\n\
          [assistant] auto cards_on_screen context immediate_press solicited\n\
          [audio] mic output\n\
          [dictation] correction_timeout_ms enabled language mic output smart trigger\n\
          [hibiki] cfg_alpha weights\n\
-         [incoming] flow on_screen original_mix output\n\
-         [incoming.flow] enabled target_lang\n\
+         [incoming] app flow on_screen original_mix output\n\
+         [incoming.app] name\n\
+         [incoming.flow] enabled source_lang target_lang\n\
          [incoming.original_mix] level mode\n\
          [interface] language overlay sidebar theme welcomed\n\
          [interface.overlay] position size\n\
          [outgoing] flow mic on_screen\n\
-         [outgoing.flow] enabled target_lang\n\
+         [outgoing.flow] enabled source_lang target_lang\n\
          [profil] apps name\n\
          [reader] language output\n\
          [recording] folder format mp3_kbps opus_kbps\n\
@@ -1290,8 +1307,8 @@ mod tests {
          [words] dictation reading\n\
          [words.dictation] from to\n\
          [words.reading] from to\n\
-         [étape] backups engine model models on slot voices\n\
-         [étape.backups] engine model";
+         [étape] address backups engine model models on protocol slot threshold voices\n\
+         [étape.backups] address engine model protocol threshold";
 
     /// Une version d'avant ignore un champ qu'elle ne connaît pas, puis
     /// réécrit le fichier sans lui. En ajouter un : augmenter [`VERSION`],

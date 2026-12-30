@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use super::{Activity, Langs, Role};
 use crate::config::{
     DEFAULT_TEXT_MODEL, DEFAULT_TRANSCRIBE_MODEL, DEFAULT_TRANSLATE_MODEL, DEFAULT_TTS_MODELS,
-    HibikiWeights, Lang, LocalAsr, LocalVoice,
+    HibikiWeights, Lang, LocalAsr, LocalVoice, SpeakerEngine,
 };
 use crate::usages::{LocalPart, pocket_part};
 
@@ -388,6 +388,15 @@ impl From<LocalAsr> for EngineId {
         match a {
             LocalAsr::Cohere => Self::Cohere,
             LocalAsr::Nemotron => Self::Nemotron,
+        }
+    }
+}
+
+impl From<SpeakerEngine> for EngineId {
+    fn from(s: SpeakerEngine) -> Self {
+        match s {
+            SpeakerEngine::Light => Self::TitaNet,
+            SpeakerEngine::Precise => Self::Diarizer,
         }
     }
 }

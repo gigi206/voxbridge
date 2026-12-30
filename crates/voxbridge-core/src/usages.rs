@@ -10,7 +10,7 @@ use crate::catalog::{
 use crate::config::{
     AnalysisConfig, AnalysisEngine, AppConfig, DecisionEndpoint, DictationTrigger, EndpointError,
     EngineKind, HibikiWeights, LocalAsr, LocalVoice, ServiceConfig, Side, SpeakerEngine,
-    SubtitleEngine, SubtitlesConfig, TextEndpoint, TriageConfig,
+    SubtitleEngine, SubtitlesConfig, TextEndpoint, TriageConfig, shown_model,
 };
 use crate::i18n::tr;
 use crate::local_translation::target_name;
@@ -195,7 +195,7 @@ fn decision_engine(
             } else {
                 Vec::new()
             };
-            let model = &ep.model;
+            let model = shown_model(&ep.model);
             let threshold = crate::i18n::number(f64::from(ep.threshold) / 100.0, 2);
             Engine {
                 label: tr!("core_usages.model_with_threshold"),
@@ -302,10 +302,6 @@ fn analysis(a: &AnalysisConfig, services: &[ServiceConfig]) -> Engine {
 
 /// Modèles locaux qu'une analyse de fichier charge avec ces réglages.
 pub fn analysis_parts(a: &AnalysisConfig) -> Vec<LocalPart> {
-    let speakers = match a.speaker_engine {
-        SpeakerEngine::Light => EngineId::TitaNet,
-        SpeakerEngine::Precise => EngineId::Diarizer,
-    };
     let listen = match &a.engine {
         AnalysisEngine::Cohere => Some(EngineId::Cohere),
         AnalysisEngine::Nemotron => Some(EngineId::Nemotron),
@@ -313,7 +309,7 @@ pub fn analysis_parts(a: &AnalysisConfig) -> Vec<LocalPart> {
     };
     let engines = [
         listen,
-        a.speakers.then_some(speakers),
+        a.speakers.then_some(a.speaker_engine.into()),
         a.translate.then_some(EngineId::HyMt3),
     ];
     // Silero vient avec une transcription de cette machine ; un service en a
@@ -623,12 +619,11 @@ pub fn useful_subtitles_parts(s: &SubtitlesConfig) -> Vec<LocalPart> {
 
 /// Distinction des interlocuteurs.
 fn speakers(s: &SubtitlesConfig) -> Engine {
-    let (name, engine) = match s.speaker_engine {
-        SpeakerEngine::Light => ("TitaNet small", EngineId::TitaNet),
-        // TitaNet, s'il est là, reconnaît ses voix d'un démarrage à l'autre.
-        SpeakerEngine::Precise => ("Nemotron 3 Diarization", EngineId::Diarizer),
-    };
-    local(name, &live_parts(engine))
+    let engine = EngineId::from(s.speaker_engine);
+    local(
+        engine_name(&engine).unwrap_or_default(),
+        &live_parts(engine),
+    )
 }
 
 fn parts_of(choice: &Engine, backups: &[Engine]) -> Vec<LocalPart> {
@@ -1539,6 +1534,13 @@ mod tests {
         };
         let e = triage_engine(&via, &services);
         assert_eq!(e.label, "decision · Passerelle · seuil 0,25");
+        // llama.cpp nomme son modèle par un chemin.
+        let by_path = TriageConfig {
+            model: "/x/y/m.gguf".into(),
+            ..via.clone()
+        };
+        let e = triage_engine(&by_path, &services);
+        assert_eq!(e.label, "m.gguf · Passerelle · seuil 0,25");
         assert_eq!(e.sink, Sink::Remote("autre.exemple".into()));
         assert_eq!(e.service.as_deref(), Some("s1"));
         // Secours : listé après le choix, avec sa destination.
