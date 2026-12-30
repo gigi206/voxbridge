@@ -135,6 +135,15 @@ pub(super) enum Then {
     Converse,
 }
 
+impl Then {
+    /// Une activité en marche l'empêche de prendre la suite : du texte
+    /// s'écrit dans la séance (`written`) ; l'analyse attend aussi l'arrêt d'une
+    /// traduction sans texte (`translating`).
+    fn held(self, written: bool, translating: bool) -> bool {
+        written || (self == Self::Analyze && translating)
+    }
+}
+
 /// Ce que « Enregistrer et quitter » fait à cette image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
@@ -568,7 +577,7 @@ impl VoxApp {
             icons::PLUS,
             tr!("keep.new_session"),
             Button::Quiet,
-            !self.seance_busy(),
+            !self.seance_written(),
         )
         .on_disabled_hover_text(tr!("keep.stop_the_conversation_the_translations_and"));
         let mut clear = false;
@@ -620,7 +629,7 @@ impl VoxApp {
             }
         });
         // Une traduction a pu démarrer pendant que la bulle était ouverte.
-        if clear && !self.seance_busy() {
+        if clear && !self.seance_written() {
             self.new_seance();
         }
     }
@@ -700,7 +709,7 @@ impl VoxApp {
 
     fn go_on(&mut self, then: Then, ctx: &egui::Context) {
         self.keep.then = None;
-        if self.seance_busy() {
+        if then.held(self.seance_written(), self.writers_busy()) {
             return;
         }
         match then {
@@ -708,7 +717,7 @@ impl VoxApp {
             Then::Analyze => self.start_analysis(ctx),
             Then::Translate(side) => {
                 self.new_seance();
-                self.start(side, ctx);
+                self.start_or_restart(side, ctx);
             }
             Then::Converse => {
                 self.new_seance();
@@ -1005,6 +1014,18 @@ mod tests {
     use jiff::civil::date;
     use voxbridge_core::stt::SttEvent;
     use voxbridge_core::transcript::Voice;
+
+    /// Hibiki, qui n'écrit pas dans la séance, ne retient que l'analyse.
+    #[test]
+    fn a_translation_without_text_does_not_hold_the_seance() {
+        let translate = Then::Translate(Side::Incoming);
+        for then in [Then::Converse, translate] {
+            assert!(!then.held(false, true), "{then:?}");
+            assert!(then.held(true, true), "{then:?}");
+        }
+        assert!(Then::Analyze.held(false, true));
+        assert!(!Then::Analyze.held(false, false));
+    }
 
     #[test]
     fn saving_never_overwrites_an_existing_file() {

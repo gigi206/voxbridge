@@ -424,13 +424,20 @@ impl VoxApp {
         self.subtitles.session().is_some() || self.flow_writes(false)
     }
 
-    /// Quelque chose écrit dans la séance (ou va y écrire, ou finit) :
+    /// Une activité de la séance est en marche (ou va l'être, ou finit) :
     /// Conversation, ma voix ou une appli traduites, analyse d'un fichier.
     fn seance_busy(&self) -> bool {
         self.writers_busy() || self.analysis.running()
     }
 
-    /// La conversation ou une traduction écrit (ou va écrire) dans la séance.
+    /// Du texte s'écrit (ou va s'écrire) dans la séance : l'effacer le
+    /// perdrait. Hibiki, qui traduit sans texte, n'y tient pas.
+    fn seance_written(&self) -> bool {
+        self.subtitles.busy() || self.flow_writes(true) || self.analysis.running()
+    }
+
+    /// La conversation ou une traduction est en marche (ou va l'être), Hibiki
+    /// compris.
     fn writers_busy(&self) -> bool {
         self.subtitles.busy() || [&self.outgoing, &self.incoming].iter().any(|f| f.busy())
     }

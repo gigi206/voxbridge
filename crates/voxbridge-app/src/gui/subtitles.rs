@@ -542,14 +542,17 @@ impl VoxApp {
         s.session = Session::Starting(started);
     }
 
-    /// Nouvelle séance (rien ne tourne) : lignes, résumé, réponses de
+    /// Nouvelle séance (rien n'y écrit) : lignes, résumé, réponses de
     /// l'assistant et horloge repartent de zéro.
     pub(super) fn new_seance(&mut self) {
-        debug_assert!(!self.seance_busy(), "séance en cours d'écriture");
+        debug_assert!(!self.seance_written(), "séance en cours d'écriture");
         // Avant d'effacer : après, il n'y a plus rien à comparer.
         let saved = !self.seance_unsaved();
-        // L'enregistrement appartient à la séance qui s'efface.
-        self.stop_recording();
+        // L'enregistrement appartient à la séance qui s'efface ; sauf si une
+        // traduction sans texte (Hibiki) parle encore : il la suit.
+        if !self.writers_busy() {
+            self.stop_recording();
+        }
         self.seance = Seance::default();
         self.analysis.forget_outcome();
         self.subtitles.new_seance();

@@ -126,6 +126,9 @@ pub(super) struct FlowUi {
     pub(super) kept: bool,
     /// Réglage modifié en marche : depuis quand (anti-rebond).
     changed_since: Option<Instant>,
+    /// Réglage ([`restart_key`]) pour lequel la question sur le texte d'un
+    /// fichier a été posée : « Annuler » ne la fait pas revenir.
+    asked: Option<String>,
     pub(super) status: Option<EngineStatus>,
     pub(super) stats: Option<FlowStats>,
     /// Niveaux crête récents (entrée, sortie), en dBFS.
@@ -392,10 +395,30 @@ impl VoxApp {
         flow.started = Some(Box::new(started));
     }
 
+    /// Démarre ce sens, ou le relance s'il tourne (Hibiki remplacé par un
+    /// moteur qui écrit du texte).
+    pub(super) fn start_or_restart(&mut self, side: Side, ctx: &egui::Context) {
+        if self.flow_ui(side).running() {
+            self.end(side, true);
+        } else {
+            self.start(side, ctx);
+        }
+    }
+
+    /// Relancé avec les réglages du moment, ce sens écrirait après le texte
+    /// d'un fichier dont quelque chose se perdrait.
+    fn would_lose_file(&self, side: Side) -> bool {
+        self.cfg.flow(side).engine.caps().text && self.seance.holds_file() && {
+            let (unsaved, left_out) = self.seance_state();
+            unsaved || left_out.is_some()
+        }
+    }
+
     /// Réglages modifiés pendant la traduction : le niveau de l'original
     /// s'applique en direct ; tout autre changement redémarre le flux, une fois
     /// l'ancien entièrement nettoyé (jamais deux redirections de l'appli à la
-    /// fois). Un réglage invalide laisse tourner le flux en cours.
+    /// fois). Un réglage invalide laisse tourner le flux en cours, comme
+    /// « Annuler » à la question sur le texte d'un fichier.
     pub(super) fn apply_settings_changes(&mut self, ctx: &egui::Context) {
         for side in [Side::Outgoing, Side::Incoming] {
             self.flow_ui(side).screen.set(self.cfg.on_screen(side));
@@ -411,15 +434,20 @@ impl VoxApp {
                 OriginalMix::Ducked { level } => Some(level),
                 _ => None,
             };
+            // « Annuler » : tant que le texte du fichier se perdrait encore.
+            let declined =
+                self.flow_ui(side).asked.as_ref() == Some(&key) && self.would_lose_file(side);
             let flow = self.flow_mut(side);
             let changed = flow.started.as_ref().is_some_and(|s| s.key != key);
-            flow.kept = blocked && changed && flow.phase == Phase::Running;
+            flow.kept = (blocked || declined) && changed && flow.phase == Phase::Running;
             if flow.phase == Phase::Restarting {
                 flow.phase = Phase::Idle;
                 if !blocked {
                     self.start(side, ctx);
-                    self.flow_mut(side).notice =
-                        Some(tr!("window.restarted_with_the_new_settings").into());
+                    let flow = self.flow_mut(side);
+                    if flow.running() {
+                        flow.notice = Some(tr!("window.restarted_with_the_new_settings").into());
+                    }
                 }
                 continue;
             }
@@ -430,14 +458,24 @@ impl VoxApp {
             if let (Some(level), Some(FlowStats::Incoming(stats))) = (level, &flow.stats) {
                 stats.set_duck_floor(level);
             }
-            if blocked || !changed {
+            if !changed {
+                flow.asked = None;
+            }
+            if blocked || declined || !changed {
                 flow.changed_since = None;
                 continue;
             }
             let since = *flow.changed_since.get_or_insert_with(Instant::now);
             if since.elapsed() >= RESTART_DEBOUNCE {
                 flow.changed_since = None;
-                self.end(side, true);
+                // La question d'abord : la voix traduite ne se tait pas
+                // pendant qu'on y répond.
+                if self.would_lose_file(side) {
+                    self.flow_mut(side).asked = Some(key);
+                    self.replace_seance(keep::Then::Translate(side), ctx);
+                } else {
+                    self.end(side, true);
+                }
             }
         }
     }
