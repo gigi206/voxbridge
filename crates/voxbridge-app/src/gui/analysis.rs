@@ -69,6 +69,9 @@ pub(super) struct Analysis {
     /// Fin de la dernière analyse : phrases écrites, ou pourquoi elle a
     /// échoué ; `cancelled` : arrêtée par « Annuler ».
     outcome: Option<Result<usize, String>>,
+    /// Cette liste a été analysée : jusqu'au bout, ou non. Reste vrai quand la
+    /// séance s'efface, avec ce qu'on en disait.
+    treated: Option<bool>,
     cancelled: bool,
     notices: Vec<String>,
     recent: Option<(Instant, Vec<Recording>)>,
@@ -79,6 +82,17 @@ impl Analysis {
     pub(super) fn forget_outcome(&mut self) {
         self.outcome = None;
         self.notices.clear();
+    }
+
+    /// La liste a changé, ou repart : plus rien n'est dit de celle d'avant.
+    fn forget_treated(&mut self) {
+        self.treated = None;
+        self.forget_outcome();
+    }
+
+    fn end(&mut self, result: Result<usize, String>) {
+        self.treated = Some(!self.cancelled && result.is_ok());
+        self.outcome = Some(result);
     }
 
     pub(super) fn running(&self) -> bool {
@@ -104,13 +118,13 @@ impl Analysis {
 
     fn take(&mut self, files: Vec<PathBuf>) {
         if self.list.take(files, self.run.is_some()) {
-            self.forget_outcome();
+            self.forget_treated();
         }
     }
 
     /// La liste est analysée jusqu'au bout.
     fn over(&self) -> bool {
-        !self.cancelled && matches!(self.outcome, Some(Ok(_)))
+        self.treated == Some(true)
     }
 }
 
@@ -373,7 +387,7 @@ impl VoxApp {
                 wake(&ctx);
             });
         let a = &mut self.analysis;
-        a.forget_outcome();
+        a.forget_treated();
         a.cancelled = false;
         match spawned {
             Ok(_) => {
@@ -385,7 +399,7 @@ impl VoxApp {
                     online,
                 })
             }
-            Err(e) => a.outcome = Some(Err(e.to_string())),
+            Err(e) => a.end(Err(e.to_string())),
         }
     }
 
@@ -411,7 +425,7 @@ impl VoxApp {
         }
         let a = &mut self.analysis;
         if a.list.poll(a.run.is_some()) {
-            a.forget_outcome();
+            a.forget_treated();
         }
         let Some(run) = &mut a.run else {
             return;
@@ -435,7 +449,7 @@ impl VoxApp {
         };
         if let Some(result) = done {
             a.run = None;
-            a.outcome = Some(result);
+            a.end(result);
             a.recent = None;
         }
     }
@@ -443,7 +457,7 @@ impl VoxApp {
     /// « Analyser » après un enregistrement : lui, et non ce qu'on analysait
     /// avant.
     pub(super) fn analyze_recording(&mut self, files: Vec<PathBuf>) {
-        self.open_files(files, self.analysis.outcome.is_some());
+        self.open_files(files, self.analysis.treated.is_some());
     }
 
     /// Ouvre la page avec ces fichiers ; `alone` : à la place des autres, s'il
@@ -479,7 +493,7 @@ impl VoxApp {
         let together = tr!("analysis.analyzed_together_these_files_are_taken");
         let running = self.analysis.running();
         if self.analysis.list.show(ui, together, running) {
-            self.analysis.forget_outcome();
+            self.analysis.forget_treated();
         }
         self.recent_recordings(ui);
     }
@@ -738,20 +752,26 @@ mod tests {
     #[test]
     fn a_changed_list_forgets_what_was_said_of_the_former_one() {
         let mut a = Analysis {
-            outcome: Some(Err("modèle illisible".into())),
             notices: vec!["Phrases non transcrites : 3.".into()],
             ..Analysis::default()
         };
         a.list.add("/x/a.mp3".into());
+        a.end(Err("modèle illisible".into()));
         // Ratée : à refaire avec le fichier ajouté.
         assert!(!a.over());
         a.take(vec!["/x/b.mp3".into()]);
         assert_eq!(a.list.files().len(), 2);
-        assert!(a.outcome.is_none() && a.notices.is_empty());
-        a.outcome = Some(Ok(12));
+        assert!(a.outcome.is_none() && a.notices.is_empty() && a.treated.is_none());
+        a.end(Ok(12));
         assert!(a.over());
-        a.cancelled = true;
+        // La séance s'efface : la liste reste analysée, la suivante la remplace.
+        a.forget_outcome();
+        assert!(a.outcome.is_none() && a.over());
+        a.take(vec!["/x/c.mp3".into()]);
         assert!(!a.over());
+        a.cancelled = true;
+        a.end(Ok(12));
+        assert!(!a.over() && a.treated.is_some());
     }
 
     #[test]
