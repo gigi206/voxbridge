@@ -16,6 +16,7 @@ use voxbridge_core::local_decision;
 use voxbridge_core::usages::Online;
 
 use super::VoxApp;
+use super::declared::Declared;
 use super::footer::ASSISTANT_USAGES;
 use super::job::Job;
 use super::keys::KeyStore;
@@ -112,12 +113,18 @@ impl AssistantUi {
         self.error = None;
     }
 
-    /// Une clé ou un service a changé : les essais et le réglage finis ne
-    /// disent plus rien des modèles choisis.
-    pub(super) fn keys_changed(&mut self) {
-        self.triage_check = None;
-        self.trial.take_if(|t| !t.running());
-        self.calibration.take_if(|c| !c.running());
+    /// La clé, l'adresse ou un modèle de `of` a changé : l'essai et le réglage
+    /// finis de ses modèles ne disent plus rien d'eux.
+    pub(super) fn service_changed(&mut self, of: &Declared) {
+        // Un serveur de décision sans service est à son adresse, pas à Google.
+        let decides = |server: &DecisionEndpoint| match of {
+            Declared::Gemini => false,
+            Declared::Service(id) => server.service.as_ref() == Some(id),
+        };
+        self.triage_check.take_if(|(server, _)| decides(server));
+        self.trial.take_if(|t| !t.running() && t.tries(of));
+        self.calibration
+            .take_if(|c| !c.running() && decides(&c.server));
     }
 
     /// Arrêt immédiat (fermeture de voxbridge), avant celui des sous-titres.
@@ -445,8 +452,8 @@ impl VoxApp {
 
     /// Une clé de service vient d'être enregistrée ou retirée : sa présence
     /// est relue, et ce qui en garde une la relit (la dictée).
-    pub(super) fn service_key_changed(&mut self) {
-        self.assistant.keys_changed();
+    pub(super) fn service_key_changed(&mut self, of: &Declared) {
+        self.assistant.service_changed(of);
         self.service_key_changes += 1;
     }
 
@@ -626,6 +633,33 @@ mod tests {
             about_reply("Paul", "On part lundi."),
             "Paul : « On part lundi. »"
         );
+    }
+
+    /// Un service qui change efface l'essai de ses modèles, pas des autres.
+    #[test]
+    fn a_result_goes_away_with_its_own_service_only() {
+        let of = |id: &str| Declared::Service(id.into());
+        let server = DecisionEndpoint {
+            protocol: TriageProtocol::Chat,
+            base_url: "https://h.example/v1".into(),
+            model: "tri".into(),
+            threshold: 30,
+            service: Some("b".into()),
+            keyless: false,
+        };
+        let shown = |changed: &Declared| {
+            let mut ui = AssistantUi::default();
+            let gemini = ("gemini-x".to_owned(), None);
+            let texts = (gemini, ("texte".to_owned(), Some("b".to_owned())));
+            ui.trial = Some(TrialRun::done(texts));
+            let tried = TriageCheck::done(Some(Ok((0.5, Duration::ZERO))));
+            ui.triage_check = Some((server.clone(), tried));
+            ui.service_changed(changed);
+            (ui.trial.is_some(), ui.triage_check.is_some())
+        };
+        assert_eq!(shown(&of("a")), (true, true));
+        assert_eq!(shown(&of("b")), (false, false));
+        assert_eq!(shown(&Declared::Gemini), (false, true));
     }
 
     /// Arrêtée pendant l'essai des modèles, la conversation avait démarré :

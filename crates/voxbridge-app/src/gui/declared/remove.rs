@@ -110,11 +110,11 @@ impl VoxApp {
                         .tell(declared, Some(tr!("options.system_keyring")));
                 }
                 _ => {
-                    self.services_ui.tell(declared, None);
+                    self.services_ui.tell(declared.clone(), None);
                     self.cfg.services.retain(|s| s.id != id);
                     self.keys.forget(&KeyId::Service(id.clone()));
                     self.services_ui.rediscover.remove(&id);
-                    self.service_key_changed();
+                    self.service_key_changed(&declared);
                 }
             }
         }
@@ -156,7 +156,7 @@ impl VoxApp {
                 Ok(()) => {
                     crate::reader::forget_gemini_quotas();
                     self.refresh_key();
-                    self.assistant.keys_changed();
+                    self.assistant.service_changed(&Declared::Gemini);
                     self.services_ui.tell(Declared::Gemini, None);
                 }
                 Err(e) => {

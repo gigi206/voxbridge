@@ -10,6 +10,7 @@ use eframe::egui;
 use voxbridge_core::config::TextEndpoint;
 use voxbridge_gemini::text::TextError;
 
+use super::declared::Declared;
 use super::job::Job;
 use crate::assistant::trial::{self, Trial};
 use crate::i18n::tr;
@@ -141,6 +142,23 @@ impl TrialRun {
 
     pub(super) fn running(&self) -> bool {
         self.job.running()
+    }
+
+    /// L'un des deux modèles essayés passe par `of`.
+    pub(super) fn tries(&self, of: &Declared) -> bool {
+        [&self.tried.0, &self.tried.1]
+            .into_iter()
+            .any(|(_, service)| match of {
+                Declared::Gemini => service.is_none(),
+                Declared::Service(id) => service.as_ref() == Some(id),
+            })
+    }
+
+    /// Essai fini, pour les essais.
+    #[cfg(test)]
+    pub(super) fn done(tried: (TextChoice, TextChoice)) -> Self {
+        let job = Job::done(Some(Err("essai".into())));
+        Self { tried, job }
     }
 
     /// Avancement, ou résultat s'il porte sur `current`. En cours, il se dit

@@ -7,7 +7,7 @@ use voxbridge_core::usages::{self, Sink, sink_of};
 
 use super::dialog::{ServiceDialog, protocol_name};
 use super::model_list::usable;
-use super::{Declared, declared_serves};
+use super::{Declared, declared_serves, is_here};
 use crate::gui::VoxApp;
 use crate::gui::chain::key_missing_badge;
 use crate::gui::keys::Trouble;
@@ -148,7 +148,7 @@ impl VoxApp {
             .cfg
             .services
             .iter()
-            .filter(|s| (sink_of(&s.base_url) == Sink::Local) == here)
+            .filter(|s| is_here(s) == here)
             .cloned()
             .collect();
         services

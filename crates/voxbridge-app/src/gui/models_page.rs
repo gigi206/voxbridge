@@ -374,7 +374,12 @@ impl VoxApp {
             );
             self.service_group(ui, ctx, &rows, uses, empty);
         }
-        for m in self.services_messages() {
+        self.failures(ui, false);
+    }
+
+    /// Ce qui a échoué, sous les lignes des services concernés.
+    fn failures(&self, ui: &mut Ui, here: bool) {
+        for m in self.services_messages(here) {
             ui.add_space(8.0);
             kit::callout(ui, pal().warn, &m);
         }
@@ -518,6 +523,7 @@ impl VoxApp {
             tr!("models_page.add_a_server_an_openai_or"),
         );
         self.service_group(ui, ctx, &rows, uses, empty);
+        self.failures(ui, true);
     }
 
     /// Place prise par les modèles de voxbridge (pas ceux d'un autre

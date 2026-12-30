@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use eframe::egui::{self, Align, Layout, RichText};
 use voxbridge_core::config::{Capability, ServiceConfig, ServiceModel, TriageProtocol};
 
+use super::Declared;
 use crate::gui::VoxApp;
 use crate::gui::job::Job;
 use crate::gui::models_page::line;
@@ -467,11 +468,12 @@ impl VoxApp {
         model: &str,
         change: impl Fn(&ServiceModel) -> ServiceModel,
     ) {
+        let changed = Declared::Service(service.to_owned());
         let service = self.cfg.services.iter_mut().find(|s| s.id == service);
         if let Some(m) = service.and_then(|s| s.models.iter_mut().find(|m| m.id == model)) {
             *m = change(m);
         }
-        self.assistant.keys_changed();
+        self.assistant.service_changed(&changed);
     }
 }
 

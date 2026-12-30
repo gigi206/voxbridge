@@ -625,7 +625,7 @@ impl VoxApp {
             self.models.fill(cache);
         }
         self.services_ui.tell(Declared::Gemini, None);
-        self.assistant.keys_changed();
+        self.assistant.service_changed(&Declared::Gemini);
         Ok(())
     }
 
@@ -811,8 +811,9 @@ impl VoxApp {
         if stale {
             self.services_ui.rediscover.remove(&id);
         }
-        self.services_ui.tell(Declared::Service(id), None);
-        self.service_key_changed();
+        let of = Declared::Service(id);
+        self.services_ui.tell(of.clone(), None);
+        self.service_key_changed(&of);
         Ok(())
     }
 

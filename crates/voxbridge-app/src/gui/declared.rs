@@ -41,6 +41,11 @@ fn declared_serves(declared: &Declared, e: &usages::Engine) -> bool {
     }
 }
 
+/// `s` est un serveur de cet ordinateur (adresse de boucle locale).
+fn is_here(s: &ServiceConfig) -> bool {
+    usages::sink_of(&s.base_url) == Sink::Local
+}
+
 /// Services en ligne de la page : fenêtre d'ajout, retrait, découvertes.
 #[derive(Default)]
 pub(super) struct ServicesUi {
@@ -65,15 +70,31 @@ impl ServicesUi {
         self.messages.extend(what.map(|m| (of, m)));
     }
 
-    /// Range dans `services` les découvertes et les essais finis ; vrai si
-    /// l'un d'eux a fini.
-    fn collect(&mut self, services: &mut [ServiceConfig]) -> bool {
+    /// Les échecs des services de cet ordinateur (`here`), ou des autres.
+    fn said(&self, services: &[ServiceConfig], here: bool) -> Vec<String> {
+        let name = |of: &Declared| match of {
+            Declared::Gemini => (!here).then_some(kind_name(Kind::Gemini)),
+            Declared::Service(id) => {
+                let service = services.iter().find(|s| s.id == *id);
+                let service = service.filter(|s| is_here(s) == here);
+                service.map(|s| s.name.as_str())
+            }
+        };
+        self.messages
+            .iter()
+            .filter_map(|(of, m)| Some(format!("{}{}{m}", name(of)?, colon())))
+            .collect()
+    }
+
+    /// Range dans `services` les découvertes et les essais finis ; renvoie les
+    /// services dont l'un a fini.
+    fn collect(&mut self, services: &mut [ServiceConfig]) -> Vec<Declared> {
         let done: Vec<(String, Result<Discovery, String>)> = self
             .rediscover
             .iter()
             .filter_map(|(id, slot)| Some((id.clone(), slot.result()?)))
             .collect();
-        let mut changed = false;
+        let mut changed = Vec::new();
         for (id, result) in done {
             self.rediscover.remove(&id);
             let message = match result {
@@ -88,7 +109,7 @@ impl ServicesUi {
                         }
                         s.models = d.models;
                     }
-                    changed = true;
+                    changed.push(Declared::Service(id.clone()));
                     unread
                 }
                 Err(e) => Some(e),
@@ -96,8 +117,10 @@ impl ServicesUi {
             self.tell(Declared::Service(id), message);
         }
         for s in services {
-            if let Some(list) = self.lists.get_mut(&s.id) {
-                changed |= list.collect(&mut s.models);
+            if let Some(list) = self.lists.get_mut(&s.id)
+                && list.collect(&mut s.models)
+            {
+                changed.push(Declared::Service(s.id.clone()));
             }
         }
         changed
@@ -130,27 +153,17 @@ impl VoxApp {
         self.services_ui.dialog = Some(dialog);
     }
 
-    /// Ce qui a échoué, service par service (trousseau, relecture).
-    pub(super) fn services_messages(&self) -> Vec<String> {
-        let name = |of: &Declared| match of {
-            Declared::Gemini => Some(kind_name(Kind::Gemini)),
-            Declared::Service(id) => {
-                let service = self.cfg.services.iter().find(|s| s.id == *id);
-                service.map(|s| s.name.as_str())
-            }
-        };
-        self.services_ui
-            .messages
-            .iter()
-            .filter_map(|(of, m)| Some(format!("{}{}{m}", name(of)?, colon())))
-            .collect()
+    /// Ce qui a échoué, service par service (trousseau, relecture) : ceux de
+    /// cet ordinateur (`here`), ou les services en ligne.
+    pub(super) fn services_messages(&self, here: bool) -> Vec<String> {
+        self.services_ui.said(&self.cfg.services, here)
     }
 
     /// Découvertes et essais finis : leurs modèles rejoignent les services,
     /// quelle que soit la page affichée.
     pub(super) fn collect_service_results(&mut self) {
-        if self.services_ui.collect(&mut self.cfg.services) {
-            self.assistant.keys_changed();
+        for of in self.services_ui.collect(&mut self.cfg.services) {
+            self.assistant.service_changed(&of);
         }
     }
 
@@ -196,7 +209,7 @@ mod tests {
     fn a_finished_discovery_joins_its_service() {
         let mut ui = ServicesUi::default();
         let mut services = [hosted()];
-        assert!(!ui.collect(&mut services));
+        assert!(ui.collect(&mut services).is_empty());
         let found = Discovery {
             models: vec![voxbridge_core::config::ServiceModel {
                 id: "m1".into(),
@@ -210,12 +223,13 @@ mod tests {
         };
         ui.rediscover
             .insert("s1".into(), DiscoverySlot::done(Some(Ok(found))));
-        assert!(ui.collect(&mut services));
+        let of = Declared::Service("s1".into());
+        assert_eq!(ui.collect(&mut services), [of]);
         assert_eq!(services[0].models[0].id, "m1");
         assert!(ui.rediscover.is_empty() && ui.messages.is_empty());
         ui.rediscover
             .insert("s1".into(), DiscoverySlot::done(Some(Err("panne".into()))));
-        assert!(!ui.collect(&mut services));
+        assert!(ui.collect(&mut services).is_empty());
         assert_eq!(services[0].models.len(), 1);
         assert_eq!(ui.messages.len(), 1);
     }
@@ -231,5 +245,24 @@ mod tests {
         assert_eq!(ui.messages, [(of("a"), "panne".to_owned())]);
         ui.tell(of("a"), Some("encore".into()));
         assert_eq!(ui.messages, [(of("a"), "encore".to_owned())]);
+        // Chacun sous sa ligne : « En ligne », ou « Vos serveurs ».
+        let named = |id: &str, name: &str, base_url: &str| ServiceConfig {
+            id: id.into(),
+            name: name.into(),
+            base_url: base_url.into(),
+            ..hosted()
+        };
+        let services = [
+            named("a", "Maison", "http://127.0.0.1:8931/v1"),
+            named("b", "Hébergeur", "https://h.example/v1"),
+        ];
+        ui.tell(of("b"), Some("clé".into()));
+        ui.tell(Declared::Gemini, Some("trousseau".into()));
+        let (here, online) = (ui.said(&services, true), ui.said(&services, false));
+        assert!(here.len() == 1 && here[0].starts_with("Maison"), "{here:?}");
+        assert!(
+            online.len() == 2 && online[0].starts_with("Hébergeur"),
+            "{online:?}"
+        );
     }
 }
