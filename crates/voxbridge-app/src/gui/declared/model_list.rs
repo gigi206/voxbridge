@@ -52,6 +52,7 @@ pub(super) fn spawn_discovery(
 ) -> DiscoverySlot {
     Job::spawn(ctx, move || {
         let same_key = !matches!(key, TrialKey::Typed(_));
+        let without_key = matches!(key, TrialKey::Without);
         let key = key.read()?;
         let mut result = discovery::discover(
             protocol,
@@ -62,6 +63,9 @@ pub(super) fn spawn_discovery(
         );
         if let Ok(d) = &mut result {
             d.keep_trials(&known, same_key);
+            if without_key {
+                d.without_key(protocol, &base_url);
+            }
             if d.audio_unread.is_some() {
                 discovery::keep_audio(&mut d.models, &known);
             }
@@ -415,7 +419,9 @@ pub(super) fn discovery_notes(ui: &mut egui::Ui, d: &Discovery) {
     if let Some(why) = &d.audio_unread {
         line(ui, &tr!("services_discovery.audio_lists_unread"), p.warn);
     }
-    if d.untested > 0 {
+    if d.needs_key() {
+        kit::callout(ui, p.warn, tr!("options.this_service_needs_a_key"));
+    } else if d.untested > 0 {
         let n = d.untested;
         line(ui, &tr!("options.models_announced_each_try_is_one"), p.sub);
     }

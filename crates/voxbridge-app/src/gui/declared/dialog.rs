@@ -292,7 +292,7 @@ impl ServiceDialog {
     /// Ce qu'il faut pour enregistrer. Google Gemini : une clé que Google
     /// vient d'accepter telle quelle. Un service : un nom, une adresse,
     /// puis un essai réussi (ou rien de changé dans l'adresse ni le
-    /// format).
+    /// format), avec une clé s'il en demande une.
     fn can_save(&self) -> bool {
         match self.kind {
             Kind::Gemini => {
@@ -301,7 +301,7 @@ impl ServiceDialog {
                     && matches!(self.gemini_result(), Some(Ok(_)))
             }
             Kind::Api(_) => {
-                let tested = self.found().is_some();
+                let tested = self.found().is_some_and(|found| !found.needs_key());
                 !self.name.trim().is_empty()
                     && !self.base_url.trim().is_empty()
                     && (tested || self.unchanged())
@@ -971,16 +971,19 @@ mod tests {
         d.base_url = "https://h.example/v1".into();
         assert!(!d.can_save(), "pas essayé");
         d.asked = d.access();
-        let found = Discovery {
-            models: Vec::new(),
-            errors: Vec::new(),
-            passing: Vec::new(),
-            untested: 0,
-            without_chat: 0,
-            audio_unread: None,
-        };
-        d.discovery = Some(Job::done(Some(Ok(found))));
+        d.discovery = Some(Job::done(Some(Ok(Discovery::default()))));
         assert!(d.can_save() && d.found().is_some());
+        let refused = ServiceModel {
+            refused: true,
+            ..ServiceModel::default()
+        };
+        d.discovery = Some(Job::done(Some(Ok(Discovery {
+            models: vec![refused],
+            without_key: true,
+            ..Discovery::default()
+        }))));
+        assert!(!d.can_save(), "liste publique, modèles refusés sans clé");
+        d.discovery = Some(Job::done(Some(Ok(Discovery::default()))));
         d.base_url = "https://autre.example/v1".into();
         assert!(!d.can_save(), "essai fait sur une autre adresse");
         assert!(d.found().is_none(), "ses modèles ne sont pas repris");
@@ -1002,14 +1005,7 @@ mod tests {
         d.model = "b".into();
         assert!(!d.can_save(), "autre modèle : un essai");
         d.asked = d.access();
-        d.discovery = Some(Job::done(Some(Ok(Discovery {
-            models: Vec::new(),
-            errors: Vec::new(),
-            passing: Vec::new(),
-            untested: 0,
-            without_chat: 0,
-            audio_unread: None,
-        }))));
+        d.discovery = Some(Job::done(Some(Ok(Discovery::default()))));
         assert!(d.can_save() && d.found().is_some());
         d.model = "c".into();
         assert!(d.found().is_none(), "l'essai d'un autre modèle");

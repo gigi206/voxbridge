@@ -215,11 +215,7 @@ mod tests {
                 id: "m1".into(),
                 ..Default::default()
             }],
-            errors: Vec::new(),
-            passing: Vec::new(),
-            untested: 0,
-            without_chat: 0,
-            audio_unread: None,
+            ..Discovery::default()
         };
         ui.rediscover
             .insert("s1".into(), DiscoverySlot::done(Some(Ok(found))));

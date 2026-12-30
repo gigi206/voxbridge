@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use serde_json::Value;
 use voxbridge_core::config::{Capability, DecisionEndpoint, ServiceModel, TriageProtocol};
+use voxbridge_core::usages::{Sink, sink_of};
 
 use crate::assistant::triage::{DISCOVER_MAX_TOKENS, SAMPLE, TriageClient, Unreadable, Verdict};
 use crate::i18n::tr;
@@ -164,7 +165,7 @@ impl Discovery {
 }
 
 /// Résultat d'une découverte.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Discovery {
     pub models: Vec<ServiceModel>,
     /// Modèle → pourquoi il n'a pas répondu.
@@ -179,6 +180,38 @@ pub struct Discovery {
     /// Pourquoi une liste d'écoute ou de voix n'a pas été lue : des modèles
     /// peuvent manquer ([`keep_audio`]).
     pub audio_unread: Option<String>,
+    /// Faite sans clé, pour un service qui sera déclaré sans.
+    pub without_key: bool,
+}
+
+impl Discovery {
+    /// Sans clé, le service donne sa liste (elle est souvent publique) mais
+    /// refuse ses modèles.
+    pub fn needs_key(&self) -> bool {
+        let answered =
+            |m: &ServiceModel| matches!(m.capability, Capability::Text | Capability::Decision);
+        self.without_key
+            && self.models.iter().any(|m| m.refused)
+            && !self.models.iter().any(answered)
+    }
+
+    /// Note que la découverte est faite sans clé. D'une liste trop longue, un
+    /// modèle est essayé quand même : elle ne dit pas si le service s'en passe.
+    /// Pas sur cet ordinateur, où l'essai le chargerait en mémoire.
+    pub fn without_key(&mut self, protocol: TriageProtocol, base_url: &str) {
+        self.without_key = true;
+        if self.untested > 0 && sink_of(base_url) != Sink::Local {
+            self.try_one(protocol, base_url);
+        }
+    }
+
+    fn try_one(&mut self, protocol: TriageProtocol, base_url: &str) {
+        if let Some(m) = self.models.iter_mut().find(|m| !m.tried())
+            && let (tried, false) = trial(protocol, base_url, None, m)
+        {
+            *m = tried;
+        }
+    }
 }
 
 /// « Tester et découvrir » : liste des modèles (passerelle), alias regroupés,
@@ -234,6 +267,7 @@ pub fn discover(
         untested: 0,
         without_chat,
         audio_unread,
+        without_key: false,
     };
     // L'écoute et la voix sont reconnues à la liste : seuls les autres
     // modèles s'essaient (un appel chacun).
@@ -740,6 +774,41 @@ mod tests {
         assert!(!found.models[2].refused);
         found.keep_trials(&known, true);
         assert_eq!(found.models[2], known[1]);
+    }
+
+    /// Une liste publique ne dit pas que le service se passe de clé ; un
+    /// modèle qui répond, si.
+    #[test]
+    fn a_public_list_does_not_mean_a_service_without_key() {
+        let models: Vec<ServiceModel> = (0..12)
+            .map(|i| ServiceModel {
+                id: format!("m{i}"),
+                ..ServiceModel::default()
+            })
+            .collect();
+        let listed = Discovery {
+            untested: models.len(),
+            models,
+            ..Discovery::default()
+        };
+        let needs_key = |status: &str, body: &str| {
+            let (url, _asked) = testing::serve(vec![http(status, "", body)]);
+            let mut d = Discovery {
+                without_key: true,
+                ..listed.clone()
+            };
+            d.try_one(TriageProtocol::Chat, &url);
+            d.needs_key()
+        };
+        assert!(needs_key("401 Unauthorized", "{}"));
+        let said = json!({"choices": [{"message": {"content": "Bonjour."}}]}).to_string();
+        assert!(!needs_key("200 OK", &said));
+        // Une panne ne dit rien de la clé.
+        assert!(!needs_key("503 Service Unavailable", "{}"));
+        // Sur cet ordinateur, rien ne se charge sans être demandé.
+        let mut here = listed.clone();
+        here.without_key(TriageProtocol::Chat, &testing::nobody());
+        assert_eq!(here.models, listed.models);
     }
 
     /// Un modèle qui marchait garde son emploi quand la relecture tombe sur
