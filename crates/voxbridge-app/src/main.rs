@@ -263,12 +263,12 @@ struct IncomingArgs {
     /// 27 ; défaut : celle dont la langue cible est la langue d'origine).
     #[arg(long)]
     voice: Option<String>,
-    /// Écoute du moteur local.
-    #[arg(long, value_enum, default_value_t = AsrArg::Nemotron)]
-    asr: AsrArg,
-    /// Voix du moteur local.
-    #[arg(long, value_enum, default_value_t = TtsArg::Pocket)]
-    tts: TtsArg,
+    /// Écoute du moteur local (défaut : nemotron).
+    #[arg(long, value_enum)]
+    asr: Option<AsrArg>,
+    /// Voix du moteur local (défaut : pocket).
+    #[arg(long, value_enum)]
+    tts: Option<TtsArg>,
     /// Ce que tu entends du son original.
     #[arg(long, value_enum, default_value_t = ModeArg::Ducked)]
     mode: ModeArg,
@@ -445,6 +445,9 @@ fn read_settings(args: &ReadArgs, live: &settings::Live) -> Result<reader::ReadS
         Some(model) => Some(Pick::gemini(GeminiFamily::Speech, model)),
         None => picks.iter().find(|p| p.engine == speech).cloned(),
     };
+    if args.model.is_some() && matches!(args.engine, Some(ReaderArg::Local)) {
+        bail!("--model : modèle de Gemini ; ajouter --engine gemini");
+    }
     let is_local = |p: &Pick| p.engine.local_voice().is_some();
     let local = args
         .local_voice
@@ -634,5 +637,32 @@ mod tests {
             "pocket",
         ];
         assert!(read(&gemini, &hint).is_ok());
+        let model = ["--model", "gemini-a", "--engine"];
+        assert!(read(&pocket, &[&model[..], &["local"]].concat()).is_err());
+        assert!(read(&pocket, &[&model[..], &["gemini"]].concat()).is_ok());
+    }
+
+    /// Un moteur de cet ordinateur demandé sans `--engine local` : refusé, au
+    /// lieu d'envoyer le son à Gemini.
+    #[test]
+    fn a_local_engine_is_never_replaced_by_gemini_in_silence() {
+        let check = |options: &[&str]| {
+            let command = ["voxbridge", "incoming", "--app", "Firefox"];
+            let Some(Cmd::Incoming(args)) = Cli::parse_from([&command, options].concat()).cmd
+            else {
+                panic!("traduction d'une appli attendue")
+            };
+            incoming::only_local_options(&args).map_err(|e| e.to_string())
+        };
+        assert_eq!(check(&[]), Ok(()));
+        for option in [["--asr", "cohere"], ["--tts", "siwis"], ["--voice", "alba"]] {
+            let refused = check(&option).unwrap_err();
+            assert!(refused.starts_with(option[0]), "{refused}");
+            assert!(refused.contains("--engine local"), "{refused}");
+            assert_eq!(
+                check(&[&option[..], &["--engine", "local"]].concat()),
+                Ok(())
+            );
+        }
     }
 }

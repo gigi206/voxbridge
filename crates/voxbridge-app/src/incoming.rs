@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use voxbridge_audio_pw::PwThread;
 use voxbridge_core::config::{
     AppConfig, AppSelector, EngineKind, Lang, LocalAsr, LocalVoice, OriginalMix, Side,
@@ -32,7 +32,26 @@ pub fn list_apps() -> Result<()> {
     Ok(())
 }
 
+/// Options du moteur local, sans lui : elles ne serviraient à rien, et le son
+/// partirait en ligne sans que la commande le dise.
+pub fn only_local_options(args: &IncomingArgs) -> Result<()> {
+    if matches!(args.engine, IncomingEngineArg::Local) {
+        return Ok(());
+    }
+    for (option, given, what) in [
+        ("--asr", args.asr.is_some(), "écoute"),
+        ("--tts", args.tts.is_some(), "voix"),
+        ("--voice", args.voice.is_some(), "voix"),
+    ] {
+        if given {
+            bail!("{option} : {what} du moteur local ; ajouter --engine local");
+        }
+    }
+    Ok(())
+}
+
 pub fn run(args: IncomingArgs) -> Result<()> {
+    only_local_options(&args)?;
     let mode = match args.mode {
         ModeArg::Ducked => OriginalMix::Ducked { level: args.level },
         ModeArg::Unchanged => OriginalMix::Unchanged,
@@ -61,12 +80,12 @@ pub fn run(args: IncomingArgs) -> Result<()> {
     });
 
     cfg.incoming.local_asr = match args.asr {
-        AsrArg::Nemotron => LocalAsr::Nemotron,
-        AsrArg::Cohere => LocalAsr::Cohere,
+        None | Some(AsrArg::Nemotron) => LocalAsr::Nemotron,
+        Some(AsrArg::Cohere) => LocalAsr::Cohere,
     };
     cfg.incoming.local_reader = match args.tts {
-        TtsArg::Pocket => LocalVoice::Pocket,
-        TtsArg::Siwis => LocalVoice::Siwis,
+        None | Some(TtsArg::Pocket) => LocalVoice::Pocket,
+        Some(TtsArg::Siwis) => LocalVoice::Siwis,
     };
 
     let api_key = secrets::gemini_key_or_say(engine == EngineKind::Gemini);
