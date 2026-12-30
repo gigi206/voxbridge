@@ -382,16 +382,11 @@ fn usage_routes(u: &Usage) -> Vec<(Sink, Option<String>)> {
 fn agrees_with_usages(cfg: &AppConfig) {
     let list = usages::usages(cfg, &Chains::from_config(cfg));
     let usage = |name: &str| list.iter().find(|u| u.name == name).unwrap();
-    let mut pairs = vec![
+    for (activity, u) in [
         (Activity::AppAudio, usage("Traduction entrante")),
+        (Activity::MyVoice, usage("Traduction sortante")),
         (Activity::Reading, usage("Lecture à voix haute")),
-    ];
-    // `usages` compte la voix de la langue entrante même pour le flux
-    // sortant en local, que `validate` refuse : écarté.
-    if cfg.outgoing.flow.engine != EngineKind::Local {
-        pairs.push((Activity::MyVoice, usage("Traduction sortante")));
-    }
-    for (activity, u) in pairs {
+    ] {
         assert_eq!(catalog_parts(cfg, activity), usage_parts(u), "{activity:?}");
         let first = &current(cfg, activity)[0].pick;
         assert_eq!(first.sink(&cfg.services), u.choice.sink, "{activity:?}");

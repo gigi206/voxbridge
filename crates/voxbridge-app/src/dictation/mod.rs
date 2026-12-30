@@ -412,9 +412,9 @@ impl Dictation {
         let _ = self.tx.send(Cmd::PressAgain(Press::now(true, profile)));
     }
 
-    /// Nouveaux réglages ou nouvelle clé (appliqués après l'appui en cours) ;
-    /// le moteur n'est rechargé que si l'écoute, ses relais, la langue, le
-    /// mode ou la clé changent ([`DictationSettings::reloads`]).
+    /// Nouveaux réglages ou nouvelle clé (appliqués après l'appui en cours).
+    /// Seuls l'écoute et ses relais ([`DictationSettings::reloads`]), ou la clé
+    /// quand Gemini écoute, rechargent le moteur.
     pub fn update(&self, update: Box<Update>) {
         let _ = self.tx.send(Cmd::Update(update));
     }

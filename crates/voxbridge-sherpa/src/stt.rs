@@ -81,9 +81,11 @@ const _: () = assert!(
 );
 /// Détecteur pour les sous-titres : segments courts.
 pub const SUBTITLE_SILENCE: f32 = 0.5;
-/// Limite de secours : [`LocalSubtitles`] coupe lui-même les longues phrases.
-/// passé sa limite, Silero coupe à la première micro-pause (0,1 s), au milieu
-/// des phrases, et peut attendre 40 s si elle ne vient pas.
+/// Durée la plus longue d'un segment. En direct, un secours :
+/// [`LocalSubtitles`] coupe avant elle les longues phrases. Dans un
+/// enregistrement, la seule coupe d'une parole sans pause : passé cette durée,
+/// Silero coupe à la première micro-pause (0,1 s), au milieu des phrases, et
+/// peut attendre 40 s si elle ne vient pas.
 const LIVE_MAX_SPEECH: f32 = 45.0;
 
 /// Détecteur qui entend un mot dit seul : sous-titres, enregistrements, arrêt des

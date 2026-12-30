@@ -71,8 +71,9 @@ fn with_pacer<T>(model: &str, f: impl FnOnce(&mut Pacer) -> T) -> T {
 /// Combien de fois la clé Gemini a changé depuis le lancement.
 static KEY_CHANGES: AtomicU64 = AtomicU64::new(0);
 
-/// Fin du quota du jour des modèles épuisés (secondes Unix), gardée dans
-/// `~/.local/state/voxbridge/gemini-tts-quota.state` (`modèle=fin`).
+/// Fin du quota des modèles épuisés ([`exhausted_for`] ; secondes Unix),
+/// gardée dans `~/.local/state/voxbridge/gemini-tts-quota.state`
+/// (`modèle=fin`).
 #[derive(Debug, Default, PartialEq)]
 struct Exhausted {
     until: BTreeMap<String, u64>,
@@ -997,7 +998,7 @@ impl GeminiVoice<'_> {
             match result {
                 Ok(()) => return Gemini::Done,
                 Err(TtsError::Cancelled) => return Gemini::Cancelled,
-                // Quota du jour : au relais, sans attendre.
+                // Quota épuisé pour longtemps : au relais, sans attendre.
                 Err(TtsError::RateLimited {
                     retry_after, quota, ..
                 }) if let Some(until) = exhausted_for(quota, retry_after) => {

@@ -191,8 +191,9 @@ impl LocalTranslator {
         Ok((name, GGUF.path().ok_or_else(missing)?))
     }
 
-    /// Lance le serveur et le fil de traduction vers `target`. Le serveur
-    /// meurt avec ce fil.
+    /// Lance le fil de traduction vers `target`. Il prend le serveur de
+    /// l'appli ([`Hosting::get`]), lancé au besoin et arrêté avec le dernier qui
+    /// s'en sert.
     pub fn start(target: &voxbridge_core::config::Lang) -> Result<Self, String> {
         let (name, gguf) = Self::ready(target)?;
         let (input, rx) = mpsc::channel();

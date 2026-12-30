@@ -37,8 +37,8 @@ pub(super) struct HandsFree {
 }
 
 impl HandsFree {
-    /// Avec le détecteur de parole s'il est installé ; `Err` : il ne se charge
-    /// pas.
+    /// Avec le détecteur de parole s'il est installé ; et pourquoi il ne se
+    /// charge pas, le cas échéant.
     pub(super) fn new() -> (Self, Option<String>) {
         let loaded = installed(AsrModel::Silero)
             .ok()
