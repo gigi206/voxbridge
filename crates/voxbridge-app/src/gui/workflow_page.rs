@@ -566,7 +566,10 @@ impl VoxApp {
             ctx.request_repaint_after(Duration::from_millis(250));
         } else {
             let mic = self.take_mic();
-            let blocked = self.workflow_blocked(w).or_else(|| {
+            let held = self.workflow_blocked(w);
+            // La dernière prise est déjà là : elle se passe du micro.
+            let can_rerun = ready && held.is_none();
+            let blocked = held.or_else(|| {
                 if mic.is_none() {
                     Some(i18n::no_mic().to_owned())
                 } else if self.mic_unplugged(mic.as_ref()) {
@@ -598,7 +601,7 @@ impl VoxApp {
                         "",
                         tr!("workflow_page.run_the_last_recording_again"),
                         Button::Quiet,
-                        ready && blocked.is_none(),
+                        can_rerun,
                     )
                     .clicked()
                 {
