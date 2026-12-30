@@ -260,21 +260,19 @@ fn service_user(id: &str) -> String {
 /// Clé d'un essai (« Relire ses modèles », « Essayer ») : aucune pour un
 /// service qui s'en passe. Une clé exigée mais absente ou illisible est une
 /// erreur : partie sans elle, la demande ferait passer de bons modèles pour
-/// refusés. Peut attendre comme [`lookup`].
-pub fn trial_key(s: &ServiceConfig) -> Result<Option<String>, String> {
+/// refusés. Elle se dit chez ce service : son nom n'y est pas. Peut attendre
+/// comme [`lookup`].
+pub fn trial_key(s: &ServiceConfig) -> KeyRead {
     trial_key_read(s, || lookup(&KeyId::Service(s.id.clone())))
 }
 
-fn trial_key_read(
-    s: &ServiceConfig,
-    read: impl FnOnce() -> Lookup,
-) -> Result<Option<String>, String> {
+fn trial_key_read(s: &ServiceConfig, read: impl FnOnce() -> Lookup) -> KeyRead {
     if s.keyless {
         return Ok(None);
     }
-    match read() {
-        Ok(None) if !s.needs_key() => Ok(None),
-        read => key_for(&s.name, false, || to_use(read)).map(Some),
+    match to_use(read()) {
+        Ok(None) if s.needs_key() => Err(tr!("chain.key_missing").to_owned()),
+        read => read,
     }
 }
 
@@ -386,17 +384,15 @@ mod tests {
         let stored = || Ok(Some(("k".into(), KeySource::Keyring)));
         let refused = || Err(keyring_core::Error::NoStorageAccess("verrouillé".into()).into());
         assert_eq!(trial_key_read(&chat, stored), Ok(Some("k".into())));
-        assert!(
-            trial_key_read(&chat, || Ok(None))
-                .unwrap_err()
-                .contains("Essai")
-        );
+        let missing = trial_key_read(&chat, || Ok(None));
+        assert_eq!(missing, Err(tr!("chain.key_missing").to_owned()));
         assert_eq!(trial_key_read(&one, || Ok(None)), Ok(None));
         for s in [&chat, &one] {
+            // Dite chez ce service, sans le nommer une seconde fois.
+            let why = trial_key_read(s, refused).unwrap_err();
             assert!(
-                trial_key_read(s, refused)
-                    .unwrap_err()
-                    .contains("verrouillé")
+                why.contains("verrouillé") && !why.contains("Essai"),
+                "{why}"
             );
         }
         let keyless = service(TriageProtocol::Chat, true);
