@@ -44,7 +44,8 @@ pub struct AssistantArgs {
     /// sans : Gemini.
     #[arg(long, requires = "assistant_model")]
     assistant_service: Option<String>,
-    /// Modèle de secours (quota, serveur saturé, délai dépassé).
+    /// Modèle de secours (quota, serveur saturé, délai dépassé) ; défaut :
+    /// configuration, ou aucun avec --assistant-model.
     #[arg(long)]
     secours: Option<String>,
     /// Service déclaré qui sert --secours ; sans : Gemini.
@@ -161,9 +162,11 @@ fn models_from(
     if let Some(model) = &args.assistant_model {
         cfg.model = model.clone();
         cfg.service = service_id(&args.assistant_service)?;
-        // « À dire » aussi, au lieu du modèle à part des réglages : le texte ne
-        // part pas à un autre service que celui demandé.
+        // « À dire » aussi, au lieu du modèle à part des réglages, et sans leur
+        // secours : le texte ne part pas à un autre service que celui demandé.
         cfg.per_mode = false;
+        cfg.backup_model = None;
+        cfg.backup_service = None;
     }
     if let Some(model) = &args.secours {
         cfg.backup_model = Some(model.clone());
@@ -660,13 +663,16 @@ mod tests {
         );
     }
 
-    /// Le modèle demandé sert aussi « à dire », sauf si le sien l'est aussi.
+    /// Le modèle demandé sert aussi « à dire », sauf si le sien l'est aussi, et
+    /// se passe du secours des réglages.
     #[test]
     fn the_asked_model_serves_both_modes() {
         let settings = AssistantConfig {
             model: "fiches".into(),
             per_mode: true,
             ask_model: "en-ligne".into(),
+            backup_model: Some("secours".into()),
+            backup_service: Some("s".into()),
             ..AssistantConfig::default()
         };
         let models = |options: &[&str]| {
@@ -679,15 +685,18 @@ mod tests {
             } else {
                 cfg.model.clone()
             };
-            (cfg.model, ask)
+            let backup = cfg.backup_model.unwrap_or_default();
+            assert_eq!(cfg.backup_service.is_some(), backup == "secours");
+            [cfg.model, ask, backup]
         };
-        let own = |cards: &str, ask: &str| (cards.to_owned(), ask.to_owned());
-        assert_eq!(models(&[]), own("fiches", "en-ligne"));
-        assert_eq!(models(&["--assistant-model", "ici"]), own("ici", "ici"));
+        assert_eq!(models(&[]), ["fiches", "en-ligne", "secours"]);
+        let here = ["--assistant-model", "ici"];
+        assert_eq!(models(&here), ["ici", "ici", ""]);
         let ask = ["--modele-a-dire", "là"];
-        assert_eq!(models(&ask), own("fiches", "là"));
-        let both = [&["--assistant-model", "ici"][..], &ask].concat();
-        assert_eq!(models(&both), own("ici", "là"));
+        assert_eq!(models(&ask), ["fiches", "là", "secours"]);
+        assert_eq!(models(&[here, ask].concat()), ["ici", "là", ""]);
+        let backed = [here, ["--secours", "autre"]].concat();
+        assert_eq!(models(&backed), ["ici", "ici", "autre"]);
     }
 
     /// Le service du tri retiré, son secours sert : le dire, et non « sans

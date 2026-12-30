@@ -362,7 +362,8 @@ pub struct Dictation {
 
 impl Dictation {
     /// Charge le moteur puis attend les appuis. `key` :
-    /// clé Gemini (sans clé, le moteur local de relais sert de moteur).
+    /// clé Gemini (sans elle, comme sans le service choisi, le relais sert de
+    /// moteur).
     pub fn spawn(
         pw: SharedPw,
         settings: DictationSettings,

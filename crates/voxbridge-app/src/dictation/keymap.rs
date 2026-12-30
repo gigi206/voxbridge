@@ -36,17 +36,21 @@ const KEY_CAPSLOCK: u32 = 58;
 const KEY_RIGHTALT: u32 = 100;
 
 /// Touche où taper un signe : pas une touche de commande (Échap, Retour
-/// arrière, Tab, Entrée, modificateurs, F1 à F12, flèches, multimédia). La
-/// table vient de XWayland, où toute appli X11 peut la changer (`xmodmap`) : une
+/// arrière, Tab, Entrée, modificateurs, F1 à F12, flèches, multimédia), ni un
+/// chiffre ou la virgule du pavé numérique, qui déplacent le curseur ou effacent
+/// selon Verr. Num. La table vient de XWayland, où toute appli X11 peut la changer (`xmodmap`) : une
 /// espace qui y serait posée sur Entrée validerait le texte à chaque mot dicté,
 /// GNOME ne connaissant que la vraie table. Parmi les dispositions installées
 /// (xkeyboard-config), les signes posés là le sont aussi ailleurs, sauf
-/// d'anciens claviers (machine à écrire russe, APL).
+/// d'anciens claviers (machine à écrire russe, APL) et des flèches rares du pavé
+/// (« ↔ », « ⇒ »).
 fn types_signs(code: u32) -> bool {
     match code {
-        1 | 14 | 15 | 28 | 29 | 42 | 54 | 56 | 58..=70 | 87 | 88 => false,
-        // Au-delà du clavier de lettres : le pavé numérique (÷ = ± , ( )) et le
-        // yen japonais.
+        1 | 14 | 15 | 28 | 29 | 42 | 54 | 56 | 58..=73 | 75..=77 | 79..=83 | 87 | 88 => {
+            false
+        }
+        // Au-delà du clavier de lettres : le reste du pavé numérique
+        // (÷ = ± , ( )) et le yen japonais.
         96.. => matches!(code, 98 | 117 | 118 | 121 | 124 | 179 | 180),
         _ => true,
     }
@@ -699,7 +703,7 @@ mod tests {
         let kept = Keymap::from_keys(&azerty(), true);
         assert_eq!(changed.events("A e"), kept.events("A e"));
         // Seulement là : elle manque, et c'est dit.
-        for code in [1, 14, 15, 28, 96, 103, 125, 135, 164] {
+        for code in [1, 14, 15, 28, 71, 80, 83, 96, 103, 125, 135, 164] {
             keys.retain(|k| k.code != 57);
             keys.insert(0, key(code, 0x20));
             let (events, missing) = Keymap::from_keys(&keys, false).events("e e");
@@ -707,7 +711,7 @@ mod tests {
             assert!(events.iter().all(|e| e.0 == 18), "{code}");
         }
         // Le pavé numérique et la touche yen portent bien des signes.
-        for code in [55, 57, 86, 89, 98, 124] {
+        for code in [55, 57, 74, 78, 86, 89, 98, 124] {
             let map = Keymap::from_keys(&[key(code, 0xf7)], false);
             assert_eq!(map.events("÷").0, [(code, true), (code, false)]);
         }

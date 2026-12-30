@@ -100,8 +100,8 @@ impl Listener {
         }
     }
 
-    /// Transcrit un énoncé entier (relais, ou remplaçant de Gemini sans
-    /// clé) : tout sauf Gemini, qui n'écoute qu'en direct.
+    /// Transcrit un énoncé entier (relais, ou remplaçant de Gemini sans clé ou
+    /// d'un service retiré) : tout sauf Gemini, qui n'écoute qu'en direct.
     pub fn takes_whole(&self) -> bool {
         matches!(self, Self::Local(_) | Self::Service(_))
     }
