@@ -1326,9 +1326,6 @@ mod tests {
         );
     }
 
-    /// Un relais en ligne de la dictée ou de la lecture (le modèle d'un
-    /// service) est dit comme secours ; derrière un moteur de cette
-    /// machine, il dort et rien ne lui part.
     #[test]
     fn a_backup_alone_is_not_nothing() {
         // Le texte de l'assistant sur un serveur de cette machine, Gemini en
@@ -1358,6 +1355,9 @@ mod tests {
         assert_eq!(without.reach(), Reach::Local);
     }
 
+    /// Un relais en ligne de la dictée ou de la lecture (le modèle d'un
+    /// service) est dit comme secours ; derrière un moteur de cette
+    /// machine, il dort et rien ne lui part.
     #[test]
     fn a_service_relay_is_said_as_a_backup() {
         let mut cfg = AppConfig::default();
@@ -1429,8 +1429,6 @@ mod tests {
         }
     }
 
-    /// Un serveur sur cet ordinateur (adresse de boucle locale) : rien ne
-    /// part, qu'il écoute ou lise en premier ou en relais.
     #[test]
     fn loopback_addresses_are_here_and_look_alike_names_are_not() {
         for url in [
@@ -1461,6 +1459,8 @@ mod tests {
         );
     }
 
+    /// Un serveur sur cet ordinateur (adresse de boucle locale) : rien ne
+    /// part, qu'il écoute ou lise en premier ou en relais.
     #[test]
     fn a_server_on_this_computer_sends_nothing_online() {
         let mut cfg = AppConfig::default();
