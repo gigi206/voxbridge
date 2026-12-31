@@ -310,7 +310,7 @@ pub fn analysis_parts(a: &AnalysisConfig) -> Vec<LocalPart> {
     let engines = [
         listen,
         a.speakers.then_some(a.speaker_engine.into()),
-        a.translate.then_some(EngineId::HyMt3),
+        a.target().map(|_| EngineId::HyMt3),
     ];
     // Silero vient avec une transcription de cette machine ; un service en a
     // besoin aussi, pour les phrases.
@@ -412,7 +412,7 @@ pub fn workflow_parts(workflow: &Workflow, services: &[ServiceConfig]) -> Vec<Lo
 
 /// Choix et relais qui servent à `slot` d'une activité (siwis remplacé hors
 /// du français, relais endormis derrière un moteur local écartés), et si
-/// l'étape sert.
+/// l'étape sert ([`catalog::idle`] : non).
 fn chain_usage(
     cfg: &AppConfig,
     chains: &Chains,
@@ -424,7 +424,7 @@ fn chain_usage(
     let engine = |p: &Pick| pick_engine(activity, p, &langs, cfg);
     let serving = catalog::active(activity, &chain, &langs, false)
         .into_iter()
-        .find(|s| s.slot == slot);
+        .find(|s| s.slot == slot && !catalog::idle(cfg, activity, slot));
     match (serving, chain.step(slot)) {
         (Some(s), _) => (
             true,
@@ -499,7 +499,7 @@ fn subtitles_translated(s: &SubtitlesConfig, model: &str) -> (Engine, Vec<Engine
     match s.engine {
         SubtitleEngine::Gemini => (
             gemini(model),
-            if s.fallback {
+            if s.fallback && !s.nothing_to_translate() {
                 vec![hy_mt3(tr!(
                     "core_usages.local_relay_hy_mt3_gemini_unavailable"
                 ))]
@@ -593,7 +593,7 @@ pub fn subtitles_parts(s: &SubtitlesConfig) -> Vec<LocalPart> {
     if s.speakers && s.app.is_some() {
         parts.extend(speakers(s).parts);
     }
-    if s.translate && s.app.is_some() {
+    if s.translates() {
         let (choice, backups) = subtitles_translated(s, "");
         parts.extend(parts_of(&choice, &backups));
     }
@@ -739,7 +739,7 @@ fn all_usages(cfg: &AppConfig, chains: &Chains, dictating: bool) -> Vec<Usage> {
         },
         Usage {
             name: SUBTITLES_TRANSLATED,
-            active: s.translate && s.app.is_some(),
+            active: s.translates(),
             choice: translated_choice,
             backups: translated_backups,
         },
@@ -1055,6 +1055,44 @@ mod tests {
         assert!(!has(&s, LocalPart::Cohere));
     }
 
+    /// Déjà dans la langue demandée : le traducteur ne sert à personne.
+    #[test]
+    fn nothing_to_translate_uses_no_translator() {
+        let mut cfg = AppConfig::default();
+        cfg.dictation.enabled = true;
+        cfg.subtitles.app = Some("Firefox".into());
+        cfg.subtitles.translate = true;
+        cfg.subtitles.translate_language = Lang::new("en");
+        cfg.analysis.translate = true;
+        let mut chains = Chains::from_config(&cfg);
+        let dictation = catalog::chain_of(&cfg, &chains, Activity::Dictation);
+        let (on, _) = catalog::switch(Activity::Dictation, &dictation, Slot::Translate, true);
+        *chains.get_mut(Activity::Dictation) = on;
+        let hy_mt3 = |cfg: &AppConfig| {
+            let used = usages(cfg, &chains);
+            let used = used.iter().filter(|u| u.active && u.uses(LocalPart::HyMt3));
+            used.map(|u| u.name).collect::<Vec<_>>()
+        };
+        let all = [DICTATION_TRANSLATE, SUBTITLES_TRANSLATED, ANALYSIS];
+        for (engine, lang, used) in [
+            (SubtitleEngine::Gemini, "fr-FR", &all[..]),
+            (SubtitleEngine::Cohere, "fr-FR", &all[..]),
+            (SubtitleEngine::Gemini, "en-US", &[]),
+            (SubtitleEngine::Cohere, "en-US", &[]),
+        ] {
+            cfg.subtitles.engine = engine;
+            cfg.dictation.language = Lang::new(lang);
+            cfg.subtitles.app_language = Lang::new(lang);
+            cfg.analysis.language = Lang::new(lang);
+            assert_eq!(hy_mt3(&cfg), used, "{engine:?} {lang}");
+            // Gemini traduit toujours lui-même.
+            let u = usages(&cfg, &chains);
+            let online = engine == SubtitleEngine::Gemini;
+            let translated = find(&u, SUBTITLES_TRANSLATED);
+            assert_eq!(translated.active, online || !used.is_empty(), "{lang}");
+        }
+    }
+
     #[test]
     fn the_precise_speaker_engine_keeps_the_voice_prints_for_restarts() {
         let s = SubtitlesConfig {
@@ -1136,6 +1174,7 @@ mod tests {
         );
         // Avec une application et un moteur local : Hy-MT3, sur cette machine.
         cfg.subtitles.app = Some("Firefox".into());
+        cfg.subtitles.app_language = Lang::new("en");
         let u = usages(&cfg, &Chains::from_config(&cfg));
         let translated = find(&u, "Sous-titres traduits");
         assert!(translated.active);

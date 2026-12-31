@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use voxbridge_core::config::{DictationOutput, DictationTrigger};
 
 use eframe::egui::{self, Align, Color32, CornerRadius, Layout, Margin, RichText, Stroke};
-use voxbridge_core::catalog::Activity;
+use voxbridge_core::catalog::{self, Activity, Slot};
 use voxbridge_core::config::{
     InterfaceLanguage, OverlayPosition, OverlaySize, SidebarChoice, ThemeChoice,
 };
@@ -596,7 +596,7 @@ impl VoxApp {
             |_| {},
         );
         ui.add_space(12.0);
-        let list = usages::usages(&self.cfg, &self.chains);
+        let rows = self.active_usages();
         let ready = self.engine_ready();
         let services = self.cfg.services.clone();
         // Les enchaînements enregistrés, réunis en une ligne : ils ne partent
@@ -615,23 +615,9 @@ impl VoxApp {
             ),
             Sink::Local | Sink::Nowhere => None,
         };
-        // Après les lignes de la dictée, ce qu'un profil d'application envoie
-        // autrement.
-        let added = if self.cfg.dictation.enabled {
-            self.app_profile_usages(&list)
-        } else {
-            Vec::new()
-        };
-        let at = list
-            .iter()
-            .position(|u| u.name == usages::DICTATION_TRANSLATE)
-            .map_or(list.len(), |i| i + 1);
-        let mut rows: Vec<(Option<String>, usages::Usage)> =
-            list.into_iter().map(|u| (None, u)).collect();
-        rows.splice(at..at, added.into_iter().map(|(name, u)| (Some(name), u)));
         kit::group(ui, |ui| {
             let mut first = true;
-            for (profile, u) in rows.iter().filter(|(_, u)| u.active) {
+            for (profile, u) in &rows {
                 if !first {
                     kit::divider(ui);
                 }
@@ -709,6 +695,33 @@ impl VoxApp {
         });
         ui.add_space(10.0);
         kit::hint(ui, tr!("shell.activities_turned_off_send_nothing_and"));
+    }
+
+    /// Usages allumés, chacun avec le profil d'application qui le change.
+    pub(super) fn active_usages(&mut self) -> Vec<(Option<String>, usages::Usage)> {
+        let list = usages::usages(&self.cfg, &self.chains);
+        // Après les lignes de la dictée, ce qu'un profil d'application envoie
+        // autrement.
+        let added = if self.cfg.dictation.enabled {
+            self.app_profile_usages(&list)
+        } else {
+            Vec::new()
+        };
+        let at = list
+            .iter()
+            .position(|u| u.name == usages::DICTATION_TRANSLATE)
+            .map_or(list.len(), |i| i + 1);
+        let mut rows: Vec<(Option<String>, usages::Usage)> =
+            list.into_iter().map(|u| (None, u)).collect();
+        rows.splice(at..at, added.into_iter().map(|(name, u)| (Some(name), u)));
+        // Sans Gemini, personne ne traduit une conversation déjà dans la langue
+        // demandée.
+        let idle = catalog::idle(&self.cfg, Activity::Conversation, Slot::Translate);
+        let ready = self.engine_ready();
+        rows.retain(|(_, u)| {
+            u.active && !(idle && u.name == usages::SUBTITLES_TRANSLATED && !ready(&u.choice))
+        });
+        rows
     }
 
     /// Le lanceur dans le menu des applications : les raccourcis globaux en

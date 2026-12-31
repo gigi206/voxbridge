@@ -234,7 +234,7 @@ impl Lane {
     /// Traduction sur cette machine ; rien si la voie parle déjà la langue
     /// d'arrivée, ou si elle est impossible (dit).
     fn local_translator(&self, target: &Lang) -> Option<LocalTranslator> {
-        if !self.lang.is_auto() && self.lang.primary() == target.primary() {
+        if self.lang.same_language(target) {
             return None;
         }
         let started =

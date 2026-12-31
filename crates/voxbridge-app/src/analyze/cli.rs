@@ -13,6 +13,7 @@ use voxbridge_core::transcript::Voice;
 use super::{Job, Progress, Sound, Speakers, run as analyze};
 use crate::dictation::listeners::Listener;
 use crate::exports;
+use crate::language_names::lang_name;
 use crate::monitor;
 use crate::seance::{SharedTranscript, lock_transcript};
 use crate::settings;
@@ -71,6 +72,7 @@ pub fn run(args: AnalyzeArgs) -> Result<()> {
         check_out(out)?;
     }
     let speakers = args.speakers.map(|engine| speakers_of(engine, args.calcul));
+    let language = Lang::new(&args.lang);
     let job = Job {
         sounds: files
             .into_iter()
@@ -81,14 +83,24 @@ pub fn run(args: AnalyzeArgs) -> Result<()> {
             EngineArg::Cohere => LocalAsr::Cohere,
             EngineArg::Nemotron => LocalAsr::Nemotron,
         }),
-        language: Lang::new(&args.lang),
+        translate: target(&language, args.translate.as_deref()),
+        language,
         speakers: speakers.transpose()?,
-        translate: args.translate.as_deref().map(Lang::new),
     };
     job.ready().map_err(anyhow::Error::msg)?;
     // Arrêtée par Ctrl+C : ce qui est transcrit s'écrit et s'imprime.
     let stop = monitor::stop_flag()?;
     analyze_and_write(&job, args.out.as_deref(), &stop)
+}
+
+/// Langue où traduire ; aucune, et c'est dit, si le son y est déjà.
+fn target(spoken: &Lang, asked: Option<&str>) -> Option<Lang> {
+    let to = Lang::new(asked?);
+    if spoken.same_language(&to) {
+        tell!("déjà en {}, rien à traduire", lang_name(spoken));
+        return None;
+    }
+    Some(to)
 }
 
 /// Qui distingue les voix, et où : ce que dit la commande, sinon le réglage.
@@ -197,6 +209,17 @@ fn outputs(out: &Path) -> [PathBuf; 2] {
 mod tests {
     use super::super::tests::{job_of, service, silent_wav};
     use super::*;
+
+    /// Déjà dans la langue demandée : rien à traduire.
+    #[test]
+    fn a_file_already_in_the_language_asked_is_not_translated() {
+        let to = |spoken: &str, asked| target(&Lang::new(spoken), asked);
+        assert_eq!(to("fr-FR", Some("fr")), None);
+        assert_eq!(to("fr-FR", None), None);
+        for spoken in ["fr-FR", "auto"] {
+            assert_eq!(to(spoken, Some("en")), Some(Lang::new("en")));
+        }
+    }
 
     /// Arrêtée avant la première phrase, l'analyse le dit, et ne vide pas les
     /// fichiers d'une autre.

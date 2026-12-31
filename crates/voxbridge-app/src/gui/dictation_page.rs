@@ -5,9 +5,7 @@
 //! Le service lui-même : [`super::dictation`].
 
 use eframe::egui::{self, CornerRadius, Margin, RichText, Sense, Ui, vec2};
-use voxbridge_core::catalog::{
-    self, Activity, Availability, DICTATION_TARGET, EngineId, Pick, Slot,
-};
+use voxbridge_core::catalog::{self, Activity, Availability, EngineId, Pick, Slot};
 use voxbridge_core::config::LocalAsr;
 use voxbridge_core::config::{DictationOutput, DictationTrigger};
 use voxbridge_core::offers::State;
@@ -345,7 +343,7 @@ impl VoxApp {
                     Slot::Translate,
                     tr!("dictation_page.the_text_is_translated_into_english"),
                 );
-                if self.cfg.dictation.language.primary() == DICTATION_TARGET {
+                if catalog::idle(&self.cfg, ACTIVITY, Slot::Translate) {
                     kit::list_note(
                         ui,
                         tr!("dictation_page.you_already_dictate_in_english_nothing"),
@@ -701,13 +699,12 @@ impl VoxApp {
         let Some(step) = cs.chain.on(Slot::Translate) else {
             return;
         };
+        if catalog::idle(&self.cfg, ACTIVITY, Slot::Translate) {
+            return;
+        }
         let state = cs.availability(Slot::Translate, &step.pick);
         if state.usable() {
-            let spoken = &self.cfg.dictation.language;
-            // Déjà dans la langue d'arrivée : rien n'est traduit.
-            if spoken.primary() != DICTATION_TARGET {
-                languages::unannounced_note(ui, &step.pick.engine, spoken);
-            }
+            languages::unannounced_note(ui, &step.pick.engine, &self.cfg.dictation.language);
             return;
         }
         if matches!(state, Availability::Download(_)) {

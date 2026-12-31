@@ -330,10 +330,7 @@ impl VoxApp {
                 return Some(e);
             }
         }
-        if a.translate {
-            return local_translation::missing_now(&a.translate_language);
-        }
-        None
+        a.target().and_then(local_translation::missing_now)
     }
 
     fn analysis_job(&self) -> Job {
@@ -353,7 +350,7 @@ impl VoxApp {
                 engine: a.speaker_engine,
                 gpu: self.cfg.subtitles.speakers_gpu && GPU_BUILD,
             }),
-            translate: a.translate.then(|| a.translate_language.clone()),
+            translate: a.target().cloned(),
         }
     }
 
@@ -641,8 +638,14 @@ impl VoxApp {
                 },
             );
         });
-        if a.translate && local_translation::missing_now(&a.translate_language).is_none() {
-            languages::unannounced_note(ui, &EngineId::HyMt3, &a.language);
+        match a.target() {
+            Some(to) if local_translation::missing_now(to).is_none() => {
+                languages::unannounced_note(ui, &EngineId::HyMt3, &a.language);
+            }
+            None if a.translate => {
+                kit::list_note(ui, tr!("common.already_in_this_language_nothing_to"));
+            }
+            _ => {}
         }
     }
 

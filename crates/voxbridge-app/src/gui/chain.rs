@@ -579,4 +579,59 @@ mod tests {
             );
         }
     }
+
+    /// Déjà dans la langue demandée : le traducteur, absent d'ici, n'est ni
+    /// réclamé ni montré comme manquant. Avec Gemini sans clé, « Démarrer »
+    /// reste offert, et la liste de ce qui part en ligne n'en dit rien.
+    #[test]
+    #[ignore = "réglages vides, hors de la session, modèles Nemotron et Silero"]
+    fn a_translator_with_nothing_to_do_is_not_asked_for() {
+        use voxbridge_core::catalog::Availability;
+        use voxbridge_core::config::{Lang, SubtitleEngine};
+        use voxbridge_core::usages::{self, Usage};
+        use voxbridge_sherpa::asr::AsrModel;
+        let mut app = crate::gui::drawing::isolated_app(&egui::Context::default());
+        app.keys = crate::gui::keys::KeyStore::new(|_, _| Ok(None), || {});
+        app.keys.ensure(&[crate::secrets::KeyId::Gemini]);
+        // Le relais de Gemini.
+        for model in [AsrModel::Silero, AsrModel::Nemotron] {
+            model.local_dir().expect("modèle absent");
+        }
+        let s = &mut app.cfg.subtitles;
+        s.engine = SubtitleEngine::Nemotron;
+        s.fallback = true;
+        s.app = Some("Firefox".into());
+        s.translate = true;
+        s.translate_language = Lang::new("fr");
+        for (heard, asked) in [("fr-FR", false), ("en-US", true)] {
+            app.cfg.subtitles.app_language = Lang::new(heard);
+            let cs = app.registry_state(Activity::Conversation, true, false);
+            let at = cs.steps.iter().position(|s| s.slot == Slot::Translate);
+            assert_eq!(cs.states[at.unwrap()] != Availability::Ready, asked);
+            let tiles = app.engine_tiles(&cs);
+            let translation = TileKind::Engine(Slot::Translate);
+            let tile = tiles.iter().find(|t| t.kind == translation).unwrap();
+            assert_eq!(tile.wanting, asked, "{heard}");
+
+            app.cfg.subtitles.engine = SubtitleEngine::Gemini;
+            let listed = app.active_usages();
+            let translated = |(_, u): &(_, Usage)| u.name == usages::SUBTITLES_TRANSLATED;
+            assert_eq!(listed.iter().any(translated), asked, "{heard}");
+            let cs = app.registry_state(Activity::Conversation, true, false);
+            assert_eq!(cs.blocked, asked, "{heard}");
+            app.cfg.subtitles.engine = SubtitleEngine::Nemotron;
+        }
+        // Avec sa clé, Gemini reçoit le son, même sans rien à traduire.
+        app.cfg.subtitles.engine = SubtitleEngine::Gemini;
+        app.cfg.subtitles.app_language = Lang::new("fr-FR");
+        let key = || Ok(Some(("k".into(), crate::secrets::KeySource::Keyring)));
+        app.keys = crate::gui::keys::KeyStore::new(move |_, _| key(), || {});
+        app.keys.ensure(&[crate::secrets::KeyId::Gemini]);
+        let listed = app.active_usages();
+        assert!(
+            listed
+                .iter()
+                .any(|(_, u)| u.name == usages::SUBTITLES_TRANSLATED)
+        );
+    }
 }

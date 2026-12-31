@@ -56,9 +56,7 @@ fn lost_since(seen: &mut u64, overflow: u64) -> usize {
 /// mesure). Rien sans abonné.
 fn settings(wants: &[(Who, Lang, PhraseLimits)]) -> Option<(Lang, PhraseLimits)> {
     let (_, first, _) = wants.first()?;
-    let common = wants
-        .iter()
-        .all(|(_, lang, _)| !lang.is_auto() && lang.primary() == first.primary());
+    let common = wants.iter().all(|(_, lang, _)| lang.same_language(first));
     let lang = if common {
         first.clone()
     } else {

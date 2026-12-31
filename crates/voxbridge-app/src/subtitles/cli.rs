@@ -225,14 +225,20 @@ fn opening(settings: &SubtitleSettings, them: bool) -> Vec<String> {
             "Interlocuteur : plusieurs voix distinguées ({how})"
         ));
     }
-    if let Some(lang) = settings.translate.as_ref().filter(|_| them) {
-        let by = if settings.engine == SubtitleEngine::Gemini {
-            &settings.translate_model
-        } else {
-            "Hy-MT3 sur cette machine"
+    if let Some(target) = settings.translate.as_ref().filter(|_| them) {
+        let spoken = settings.voices.iter().find_map(|(voice, _, lang)| {
+            (*voice == Voice::Them && lang.same_language(target)).then_some(lang)
+        });
+        let lang = lang_name(target);
+        let how = match spoken {
+            // Gemini passe toujours par son modèle de traduction.
+            _ if settings.engine == SubtitleEngine::Gemini => {
+                format!("traduit en {lang}, par {}", settings.translate_model)
+            }
+            Some(spoken) => format!("déjà en {}, rien à traduire", lang_name(spoken)),
+            None => format!("traduit en {lang}, par Hy-MT3 sur cette machine"),
         };
-        let lang = lang_name(lang);
-        lines.push(format!("Interlocuteur : traduit en {lang}, par {by}"));
+        lines.push(format!("Interlocuteur : {how}"));
     }
     lines
 }
@@ -510,18 +516,28 @@ mod tests {
         cfg.subtitles.mic_language = Lang::new("fr");
         cfg.subtitles.engine = SubtitleEngine::Nemotron;
         cfg.subtitles.translate = true;
-        cfg.subtitles.translate_language = Lang::new("en");
+        cfg.subtitles.translate_language = Lang::new("de");
         assert_eq!(
             opening(&SubtitleSettings::from_config(&cfg), true),
             [
                 "Interlocuteur : application « Firefox », langue : anglais (États-Unis)",
                 "Moi : micro par défaut, langue : français",
-                "Interlocuteur : traduit en anglais, par Hy-MT3 sur cette machine",
+                "Interlocuteur : traduit en allemand, par Hy-MT3 sur cette machine",
             ]
         );
+        let translation = |cfg: &_| opening(&SubtitleSettings::from_config(cfg), true).remove(2);
+        cfg.subtitles.translate_language = Lang::new("en-GB");
+        assert_eq!(
+            translation(&cfg),
+            "Interlocuteur : déjà en anglais (États-Unis), rien à traduire"
+        );
+        cfg.subtitles.engine = SubtitleEngine::Gemini;
+        assert!(translation(&cfg).contains("traduit en anglais (Royaume-Uni), par "));
+        cfg.subtitles.engine = SubtitleEngine::Nemotron;
         cfg.subtitles.app_language = Lang::new("auto");
         let lines = opening(&SubtitleSettings::from_config(&cfg), true);
         assert!(lines[0].ends_with(", langue : automatique"), "{lines:?}");
+        assert!(lines[2].contains("traduit en"), "{lines:?}");
     }
 
     /// Lu à l'arrêt aussi : un avis de la fin est dit, une voie en échec

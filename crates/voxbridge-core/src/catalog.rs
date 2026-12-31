@@ -23,7 +23,7 @@ pub(crate) use availability::{readiness, role_choices};
 pub use changes::{Change, NotLocal, choose, keep_local, switch};
 pub use convert::{apply, chain_of, from_config, set_chain};
 pub use engine::{CardNeed, EngineId, GeminiFamily, Need, Place};
-pub use running::{active, assistant, langs};
+pub use running::{active, assistant, idle, langs};
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};

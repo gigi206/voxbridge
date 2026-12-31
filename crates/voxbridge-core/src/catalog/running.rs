@@ -58,6 +58,21 @@ pub fn active(activity: Activity, chain: &Chain, langs: &Langs, app: bool) -> Ve
         .collect()
 }
 
+/// Étape allumée qui n'a rien à faire : la traduction de ce qui est déjà dans
+/// la langue demandée. Rien ne lui manque, et elle ne charge ni n'envoie rien.
+/// ([`Slot::LiveTranslate`] passe toujours par Gemini.)
+pub fn idle(cfg: &AppConfig, activity: Activity, slot: Slot) -> bool {
+    slot == Slot::Translate
+        && match activity {
+            Activity::Conversation => cfg.subtitles.nothing_to_translate(),
+            Activity::Dictation => {
+                let target = Lang::new(DICTATION_TARGET);
+                cfg.dictation.language.same_language(&target)
+            }
+            Activity::MyVoice | Activity::AppAudio | Activity::Reading => false,
+        }
+}
+
 /// Modèles de l'assistant tels qu'ils servent : « à dire » éteint suit les
 /// fiches, un résumé sans modèle suit « à dire » ; le secours des fiches
 /// sert aux trois, sauf s'il est le modèle lui-même. Le tri garde son `on`.

@@ -6,7 +6,7 @@
 use eframe::egui::{
     self, Align, Color32, CornerRadius, Layout, Margin, RichText, Sense, Stroke, Ui, vec2,
 };
-use voxbridge_core::catalog::{Activity, EngineId, GeminiFamily, Slot};
+use voxbridge_core::catalog::{self, Activity, EngineId, GeminiFamily, Slot};
 use voxbridge_core::config::TranslatedView;
 use voxbridge_core::transcript::{Track, Voice, clock, label_separator};
 use voxbridge_sherpa::diarize::GPU_BUILD;
@@ -899,6 +899,10 @@ impl VoxApp {
     /// Listes des extrémités, et ce qui s'ajoute sous celles des moteurs.
     fn conversation_list(&mut self, ui: &mut Ui, kind: TileKind, part: Part) {
         if part == Part::Top {
+            let translate = kind == TileKind::Engine(Slot::Translate);
+            if translate && catalog::idle(&self.cfg, Activity::Conversation, Slot::Translate) {
+                kit::list_note(ui, tr!("common.already_in_this_language_nothing_to"));
+            }
             return;
         }
         match kind {
@@ -1294,7 +1298,7 @@ fn catalog_listen(app: &VoxApp) -> Option<EngineId> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use voxbridge_core::catalog::{self, Pick};
+    use voxbridge_core::catalog::Pick;
     use voxbridge_core::config::{AppConfig, SubtitleEngine};
 
     /// Le relais (case sous Gemini) s'écrit dans la configuration, se relit

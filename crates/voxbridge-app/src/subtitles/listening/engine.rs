@@ -133,9 +133,11 @@ impl Hearing {
         })
     }
 
-    /// Le relais local ne traduit pas : précisé dans ses messages.
+    /// Ce que devient la traduction de Gemini avec le relais local, précisé
+    /// dans ses messages.
     pub(super) fn untranslated(&self) -> &'static str {
         match &self.translate {
+            Some(target) if self.lang.same_language(target) => "",
             Some(target) if local_translation::missing(target).is_some() => {
                 tr!("subtitles_listening.without_translation")
             }
@@ -369,6 +371,24 @@ mod tests {
         assert_eq!(hearing(SubtitleEngine::Gemini, false).next(None), None);
         let cohere = hearing(SubtitleEngine::Cohere, true);
         assert_eq!(cohere.next(Some(LocalAsr::Cohere)), None);
+    }
+
+    /// Le relais ne promet pas de traduire ce qui est déjà dans la langue
+    /// demandée.
+    #[test]
+    fn a_relay_says_nothing_of_a_translation_not_needed() {
+        use voxbridge_sherpa::stt::SUBTITLE_LIMITS;
+        let said = |heard: &str, target: &str| {
+            let (source, heard) = (Source::Mic(None), Lang::new(heard));
+            Hearing {
+                translate: Some(Lang::new(target)),
+                ..Hearing::local(source, heard, LocalAsr::Cohere, SUBTITLE_LIMITS)
+            }
+            .untranslated()
+        };
+        assert_eq!(said("fr-FR", "fr"), "");
+        assert_ne!(said("en", "fr"), "");
+        assert_ne!(said("auto", "fr"), "");
     }
 
     /// Un tour part un peu avant la parole, sans reprendre le précédent.

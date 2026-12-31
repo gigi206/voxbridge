@@ -52,6 +52,21 @@ impl Lang {
             .to_ascii_lowercase()
     }
 
+    /// La même langue, à la variante près : rien à traduire de l'une à
+    /// l'autre, sauf entre deux écritures (chinois simplifié, traditionnel).
+    /// Une langue à détecter n'est celle de personne.
+    pub fn same_language(&self, other: &Self) -> bool {
+        let script = |lang: &Self| {
+            let mut parts = lang.0.split(['-', '_']).skip(1);
+            let written = |p: &&str| p.len() == 4 && p.chars().all(|c| c.is_ascii_alphabetic());
+            parts.find(written).map(str::to_ascii_lowercase)
+        };
+        let rewritten = script(self)
+            .zip(script(other))
+            .is_some_and(|(from, to)| from != to);
+        !self.is_auto() && self.primary() == other.primary() && !rewritten
+    }
+
     /// [`Self::primary`] tel que l'écrivent les fiches des modèles locaux : le
     /// mandarin, `cmn` chez Google, y est `zh`.
     pub fn model_primary(&self) -> String {
@@ -680,6 +695,14 @@ pub struct AnalysisConfig {
     pub translate_language: Lang,
 }
 
+impl AnalysisConfig {
+    /// Langue où traduire le fichier ; aucune s'il y est déjà.
+    pub fn target(&self) -> Option<&Lang> {
+        let to = &self.translate_language;
+        (self.translate && !self.language.same_language(to)).then_some(to)
+    }
+}
+
 impl Default for AnalysisConfig {
     fn default() -> Self {
         Self {
@@ -1211,6 +1234,20 @@ fn export_text<'de, D: serde::Deserializer<'de>>(d: D) -> Result<TranslatedView,
     })
 }
 
+impl SubtitlesConfig {
+    /// L'interlocuteur parle déjà la langue demandée : la traduction sur cet
+    /// ordinateur n'a rien à faire (celle de Gemini passe toujours par lui).
+    pub fn nothing_to_translate(&self) -> bool {
+        self.app_language.same_language(&self.translate_language)
+    }
+
+    /// Un traducteur sert à ces réglages.
+    pub fn translates(&self) -> bool {
+        let online = self.engine == SubtitleEngine::Gemini;
+        self.app.is_some() && self.translate && (online || !self.nothing_to_translate())
+    }
+}
+
 impl Default for SubtitlesConfig {
     fn default() -> Self {
         Self {
@@ -1302,6 +1339,16 @@ impl AppConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_language_to_detect_is_the_same_as_no_other() {
+        let same = |a: &str, b: &str| Lang::new(a).same_language(&Lang::new(b));
+        assert!(same("fr", "fr-CA") && same("en-US", "en-GB"));
+        assert!(!same("fr", "en"));
+        assert!(same("zh-Hans", "zh") && same("zh-Hans-CN", "zh-Hans"));
+        assert!(!same("zh-Hans", "zh-Hant") && same("de-1996", "de-1901"));
+        assert!(!same("auto", "fr") && !same("fr", "auto") && !same("auto", "auto"));
+    }
 
     /// Une ligne retirée à la main dans un flux ne fait pas tout perdre.
     #[test]

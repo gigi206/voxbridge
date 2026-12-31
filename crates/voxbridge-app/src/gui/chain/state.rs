@@ -36,7 +36,12 @@ impl VoxApp {
         let langs = catalog::langs(&self.cfg, activity);
         let world = self.world(activity, &langs);
         let steps = catalog::active(activity, &chain, &langs, app);
-        let states = world.with(|cx| catalog::check_chain(activity, &steps, &langs, cx));
+        let mut states = world.with(|cx| catalog::check_chain(activity, &steps, &langs, cx));
+        for (step, state) in steps.iter().zip(&mut states) {
+            if catalog::idle(&self.cfg, activity, step.slot) {
+                *state = Availability::Ready;
+            }
+        }
         // La correction et la traduction de la dictée n'empêchent rien : sans
         // elles, le texte est écrit tel que reconnu (la page le dit).
         let (gating, gating_states): (Vec<catalog::Step>, Vec<Availability>) = steps
@@ -54,8 +59,10 @@ impl VoxApp {
                 Slot::LiveTranslate => Slot::Translate,
                 slot => slot,
             };
+            let idle = catalog::idle(&self.cfg, activity, slot);
             world.with(|cx| {
-                let ready = |b: &&Pick| catalog::check(activity, slot, b, &langs, cx).usable();
+                let ready =
+                    |b: &&Pick| idle || catalog::check(activity, slot, b, &langs, cx).usable();
                 let mut backups = step.backups.iter();
                 match activity {
                     // La dictée ne prend que le premier qui transcrit un

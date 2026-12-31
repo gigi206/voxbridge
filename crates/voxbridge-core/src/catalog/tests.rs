@@ -347,12 +347,15 @@ fn step_parts(
 }
 
 fn catalog_parts(cfg: &AppConfig, activity: Activity) -> HashSet<LocalPart> {
-    step_parts(
-        &current(cfg, activity),
-        activity,
-        &langs(cfg, activity),
-        cfg,
-    )
+    let mut steps = current(cfg, activity);
+    if idle(cfg, activity, Slot::Translate) {
+        steps.retain(|s| s.slot != Slot::Translate);
+        // Le relais de Gemini n'aurait rien à traduire non plus.
+        for step in steps.iter_mut().filter(|s| s.slot == Slot::LiveTranslate) {
+            step.backups.clear();
+        }
+    }
+    step_parts(&steps, activity, &langs(cfg, activity), cfg)
 }
 
 fn service_id(p: &Pick) -> Option<String> {
@@ -895,6 +898,27 @@ fn a_service_model_says_why_it_cannot_serve() {
     assert_eq!(state("s1", "dec", Capability::Decision), State::Refused);
     assert_eq!(state("s1", "retiré-de-la-liste", text), State::NotListed);
     assert_eq!(state("s2", "mistral-small", text), State::ServiceGone);
+}
+
+/// Rien à traduire : la traduction, allumée, n'a rien à faire.
+#[test]
+fn a_translation_into_the_language_spoken_is_idle() {
+    let mut cfg = AppConfig::default();
+    let (c, d) = (Activity::Conversation, Activity::Dictation);
+    cfg.subtitles.translate_language = Lang::new("fr");
+    for (heard, idles) in [("fr-CA", true), ("en-US", false), ("auto", false)] {
+        cfg.subtitles.app_language = Lang::new(heard);
+        assert_eq!(idle(&cfg, c, Slot::Translate), idles, "{heard}");
+        // Gemini passe toujours par son modèle.
+        assert!(!idle(&cfg, c, Slot::LiveTranslate) && !idle(&cfg, c, Slot::Listen));
+    }
+    for (said, idles) in [("en-GB", true), ("fr-FR", false), ("auto", false)] {
+        cfg.dictation.language = Lang::new(said);
+        assert_eq!(idle(&cfg, d, Slot::Translate), idles, "{said}");
+        assert!(!idle(&cfg, d, Slot::Correct));
+    }
+    // La traduction à voix haute, elle, passe tout par son moteur.
+    assert!(!idle(&cfg, Activity::AppAudio, Slot::Translate));
 }
 
 #[test]

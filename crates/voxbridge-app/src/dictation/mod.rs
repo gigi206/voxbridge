@@ -922,7 +922,7 @@ impl Worker {
     fn translator(&self) -> Option<Result<LocalTranslator, String>> {
         let translation = self.settings.translation.as_ref()?;
         // Dictée déjà dans la langue d'arrivée : rien à traduire.
-        if self.settings.language.primary() == translation.target.primary() {
+        if self.settings.language.same_language(&translation.target) {
             return None;
         }
         Some(if translation.pick.engine == EngineId::HyMt3 {
