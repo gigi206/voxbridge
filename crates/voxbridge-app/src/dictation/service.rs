@@ -343,29 +343,33 @@ pub fn bubble_order(event: &DictationEvent) -> Option<Order> {
 struct TypingNotice {
     /// Un appui, dont on ne sait pas encore ce qui suit.
     pressed: bool,
+    /// Cet appui a montré « Chargement… ».
+    loading: bool,
     /// Écoute ou travail en cours.
     working: bool,
     waiting: Option<Order>,
 }
 
 impl TypingNotice {
-    fn pressed(&mut self) {
-        self.pressed = true;
+    /// Un appui, le moteur prêt ou non : quoi montrer tout de suite.
+    fn pressed(&mut self, loading: bool) -> Option<Order> {
+        (self.pressed, self.loading) = (true, loading);
+        loading.then_some(Order::Load)
     }
 
-    /// Rien ne suit l'appui : ce qui l'attendait, à montrer.
+    /// Rien ne suit l'appui : ce qui l'attendait, à montrer, ou plus rien.
     fn nothing_follows(&mut self) -> Option<Order> {
         self.pressed = false;
+        let loading = std::mem::take(&mut self.loading);
         if self.working {
-            None
-        } else {
-            self.waiting.take()
+            return None;
         }
+        self.waiting.take().or(loading.then_some(Order::Hide))
     }
 
     /// Ordre à donner à la bulle pour cet ordre de la dictée.
     fn dictation(&mut self, order: Order) -> Order {
-        self.pressed = false;
+        (self.pressed, self.loading) = (false, false);
         self.working = matches!(
             order,
             Order::Listen | Order::Level(_) | Order::Transcribe | Order::Correct | Order::Translate
@@ -457,11 +461,10 @@ fn serve(
                 let copied = keep_in_clipboard(&mut event, |text| outlets.copy(text));
                 match &event {
                     PortalEvent::Pressed => {
-                        notice.pressed();
                         let profile = profile_here(&dictation.settings);
                         dictation.awake().press_to_deliver(profile);
-                        if dictation.loading {
-                            tell(&mut outlets, &Order::Load);
+                        if let Some(order) = notice.pressed(dictation.loading) {
+                            tell(&mut outlets, &order);
                         }
                     }
                     PortalEvent::Released => dictation.dictation.release(),
@@ -473,11 +476,8 @@ fn serve(
                             .map_or(dictation.settings.trigger, |p| p.settings.trigger);
                         let starts = trigger == DictationTrigger::HandsFree;
                         dictation.awake().press_again(profile);
-                        if starts {
-                            notice.pressed();
-                            if dictation.loading {
-                                tell(&mut outlets, &Order::Load);
-                            }
+                        if starts && let Some(order) = notice.pressed(dictation.loading) {
+                            tell(&mut outlets, &order);
                         }
                     }
                     PortalEvent::TypeFailed { .. } => {
@@ -672,23 +672,27 @@ mod tests {
         let mut notice = TypingNotice::default();
         let told = Order::Error("perdu".into());
         assert_eq!(notice.typing_lost_text("perdu"), Some(told.clone()));
-        notice.pressed();
+        notice.pressed(false);
         assert_eq!(notice.typing_lost_text("perdu"), None);
         assert_eq!(notice.dictation(Order::Listen), Order::Listen);
         assert_eq!(notice.dictation(Order::Transcribe), Order::Transcribe);
         assert_eq!(notice.dictation(Order::Hide), told);
         assert_eq!(notice.dictation(Order::Hide), Order::Hide);
         // L'appui n'a rien ouvert : tout de suite, sauf pendant un travail.
-        notice.pressed();
+        notice.pressed(false);
         assert_eq!(notice.nothing_follows(), None);
-        notice.pressed();
+        notice.pressed(false);
         assert_eq!(notice.typing_lost_text("perdu"), None);
         assert_eq!(notice.nothing_follows(), Some(told.clone()));
         notice.dictation(Order::Transcribe);
         assert_eq!(notice.typing_lost_text("perdu"), None);
-        notice.pressed();
+        notice.pressed(false);
         assert_eq!(notice.nothing_follows(), None);
         assert_eq!(notice.dictation(Order::Hide), told);
+        // Pas de « Chargement… » pour un appui que rien ne suit.
+        assert_eq!(notice.pressed(true), Some(Order::Load));
+        assert_eq!(notice.nothing_follows(), Some(Order::Hide));
+        assert_eq!(notice.nothing_follows(), None);
     }
 
     fn outcome(text: &str, deliver: Option<DictationOutput>) -> Outcome {
