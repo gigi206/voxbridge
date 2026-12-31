@@ -868,10 +868,10 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             // « 7j/7 jours fériés compris », « 7j/7 j'ouvre » : la suite de
             // la phrase. « 5 jours/7 jours » : deux durées.
             let next = match c.get(4) {
-                Some(_) => {
+                Some(_) if c.get(2).is_none() => {
                     after.trim_start().starts_with(char::is_alphabetic)
-                        && (&c[1] == "7" || c.get(2).is_none())
                 }
+                Some(_) => &c[1] == "7" && after.trim_start().starts_with("féri"),
                 None => after.starts_with(['\'', '’']),
             };
             match &c[1] {
