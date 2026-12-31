@@ -4,14 +4,15 @@
 # Sortie et entrée audio par défaut : un essai ne les change jamais.
 defaults() { echo "$(pactl get-default-sink) | $(pactl get-default-source)"; }
 
-# Sortie où joue l'appli d'essai (application.name=voxtest-en).
+# app_sink [appli] : sortie où joue l'appli d'essai (son application.name,
+# « voxtest-en » par défaut).
 app_sink() {
     pactl -f json list sink-inputs 2>/dev/null | python3 -I -c '
 import json, subprocess, sys
 sinks = {s["index"]: s["name"] for s in json.loads(subprocess.check_output(["pactl", "-f", "json", "list", "sinks"], stderr=subprocess.DEVNULL))}
 for i in json.load(sys.stdin):
-    if i["properties"].get("application.name") == "voxtest-en":
-        print(sinks.get(i["sink"], i["sink"]))'
+    if i["properties"].get("application.name") == sys.argv[1]:
+        print(sinks.get(i["sink"], i["sink"]))' "${1:-voxtest-en}"
 }
 
 # Nombre de redirections en place (métadonnées target.*), toutes applis

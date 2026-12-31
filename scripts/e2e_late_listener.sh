@@ -2,7 +2,7 @@
 # Auditeur tardif (J4) : l'extrait est traduit alors que personne n'écoute
 # translated_mic (aucune appli de visio branchée), puis un enregistrement
 # démarre après la fin. Attendu : pas de parole périmée dans l'enregistrement
-# (au plus le contenu du ring, vidé au branchement). Rien n'est joué sur les
+# (2 s de voix au plus : la tolérance de cet essai). Rien n'est joué sur les
 # haut-parleurs ; tout ce qui est créé est retiré à la fin.
 #
 # Usage : mise exec -- scripts/e2e_late_listener.sh gemini|hibiki [extrait.wav]
@@ -73,5 +73,5 @@ for i in range(0, len(a) - blk, blk):
 print(f"enregistrement {len(a) / sr:.1f} s après la fin de l'extrait : "
       f"voix (> -45 dBFS) {voiced / 10:.1f} s")
 if voiced > 20:
-    sys.exit("ÉCHEC : parole périmée (2 s au plus, le contenu du ring)")
+    sys.exit("ÉCHEC : parole périmée (plus de 2 s de voix)")
 EOF

@@ -26,7 +26,6 @@ mkdir -p "$OUT"
 LOG=$OUT/voxbridge.log
 APP=voxtest-autre
 
-# Sortie de l'application (nom du sink où elle joue).
 BEFORE=$(defaults)
 TMP=$(mktemp -d)
 MODULES=()
@@ -75,7 +74,7 @@ pw-play --target voxtest_mic_in \
     -P '{ node.dont-reconnect = true node.dont-move = true }' "$DIALOGUE/moi.wav" &
 PIDS+=($!)
 sleep 3
-echo "application pendant les sous-titres : $(app_sink)"
+echo "application pendant les sous-titres : $(app_sink "$APP")"
 wait "${PIDS[@]}" 2>/dev/null || true
 PIDS=()
 # Derniers textes (Gemini : ≈ 2 s après la fin de parole).
