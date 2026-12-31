@@ -745,10 +745,10 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
                 format!("{}vers {}{years}", &c[1], &c[2])
             },
         ),
-        // « 230 V 50 Hz » : des volts, laissés à leur unité ; pas « 2024 V2 »
-        // ni « 2024 V 3 », une année.
+        // « 230 V 50 Hz », « 5 V 9 V » : des volts, laissés à leur unité ; pas
+        // « 2024 V 3 » ni « ISO 9001 V 2015 ».
         rule(
-            r"\b(?:\d{1,3}|1[0-8]\d\d|2[1-9]\d\d|[3-9]\d{3}|\d{5,})~V\.?\s\d+(?:~V\.?\s\d+)*\b|\b[vV]\.?~(\d+(?:\.\d+)*)\b",
+            r"\b\d+~V\.?\s\d+(?:[.,]\d+)?~(?:[kMG]?Hz|m?Ah?|[km]?V|[kM]?W)\b|\b[vV]\.?~(\d+(?:\.\d+)*)\b",
             |c| match c.get(1) {
                 Some(number) => format!("version {}", version(number.as_str())),
                 None => c[0].into(),
@@ -864,17 +864,17 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         }),
         // « 6j/7 », « 7 j/7 j », pas « à 6 j/7 j ».
         rule_before(
-            r"\b([5-7])~[jJ](ours?)?~/~7(~[jJ]ours?|~j|J)?\b",
+            r"\b([5-7])~[jJ](ours?)?~/~7(~jours?|~j|J)?\b",
             |c, after| {
                 let said = format!("{} jours sur sept", &c[1]);
                 let Some(last) = c.get(3) else {
                     return said;
                 };
-                let last = last.as_str();
-                let whole = last.trim_start().len() > 1;
+                let last = last.as_str().trim_start();
+                let whole = last.len() > 1;
                 // « 7j/7 jours fériés compris », « 7 jours/7 jour et nuit »,
                 // « 7j/7 j'ouvre » : la suite de la phrase.
-                let after = after.trim_start().to_lowercase();
+                let after = after.trim_start();
                 let next = if whole {
                     ["féri", "ouvr", "et nuit", "& nuit", "comme nuit"]
                         .iter()
@@ -885,7 +885,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
                 // « 5 jours/7 jours », « 6 j/7 j » : deux durées.
                 let alike = c.get(2).is_some() == whole;
                 match &c[1] {
-                    _ if next => said + last,
+                    _ if next => format!("{said} {last}"),
                     "5" | "6" if alike => c[0].into(),
                     _ => said,
                 }
