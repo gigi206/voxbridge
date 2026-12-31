@@ -10,6 +10,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak, mpsc};
+use std::thread::JoinHandle;
 
 use sherpa_onnx::{
     LinearResampler, OnlineRecognizer, OnlineRecognizerConfig, OnlineStream,
@@ -306,27 +307,42 @@ fn nemotron_threads() -> i32 {
     half_the_cores().min(2)
 }
 
-/// Nemotron en service, et son dossier.
-static NEMOTRON_IN_USE: Mutex<Option<(PathBuf, Weak<Nemotron>)>> = Mutex::new(None);
+/// Modèle que se partagent ceux qui s'en servent en même temps, et d'où il
+/// vient ; rendu à la mémoire quand plus personne ne s'en sert.
+type InUse<T> = Mutex<Option<(PathBuf, Weak<T>)>>;
+
+/// Le modèle de `from` déjà en service s'il `serves` encore, sinon celui de
+/// `create`.
+fn shared<T>(
+    in_use: &InUse<T>,
+    from: &Path,
+    serves: impl FnOnce(&T) -> bool,
+    create: impl FnOnce() -> Result<Arc<T>, String>,
+) -> Result<Arc<T>, String> {
+    // Tenu pendant la création : qui arrive entre-temps attend le même.
+    let mut in_use = in_use.locked();
+    if let Some((of, model)) = &*in_use
+        && of == from
+        && let Some(model) = model.upgrade()
+        && serves(&model)
+    {
+        return Ok(model);
+    }
+    let model = create()?;
+    *in_use = Some((from.to_owned(), Arc::downgrade(&model)));
+    Ok(model)
+}
+
+static NEMOTRON_IN_USE: InUse<Nemotron> = Mutex::new(None);
 
 impl Nemotron {
     /// Le modèle de `dir`, chargé une fois pour tous ceux qui s'en servent en
     /// même temps (deux voies de la conversation, la dictée) : chacun a son
     /// flux, et sherpa-onnx en décode plusieurs à la fois. Mesuré avec deux
     /// écoutes : même texte, même délai, 0,7 Go de moins et moitié moins de
-    /// calcul. Rendu à la mémoire quand plus personne ne s'en sert.
+    /// calcul.
     pub fn load(dir: &Path) -> Result<Arc<Self>, String> {
-        // Tenu pendant le chargement : qui arrive entre-temps attend le même.
-        let mut in_use = NEMOTRON_IN_USE.locked();
-        if let Some((from, model)) = &*in_use
-            && from == dir
-            && let Some(model) = model.upgrade()
-        {
-            return Ok(model);
-        }
-        let model = Self::create(dir)?;
-        *in_use = Some((dir.to_owned(), Arc::downgrade(&model)));
-        Ok(model)
+        shared(&NEMOTRON_IN_USE, dir, |_| true, || Self::create(dir))
     }
 
     fn create(dir: &Path) -> Result<Arc<Self>, String> {
@@ -595,23 +611,22 @@ struct Job {
     samples: Vec<f32>,
     lang: String,
     reply: mpsc::Sender<Result<String, String>>,
+    /// Qui l'a soumis est parti : personne ne lira ce texte.
+    abandoned: Arc<AtomicBool>,
 }
 
 /// Texte à venir d'un son envoyé à Cohere.
 pub type Reply = mpsc::Receiver<Result<String, String>>;
 
-/// Cohere dans son propre fil : la dictée et les sous-titres ont chacun le
-/// leur. Le dernier exemplaire lâché, le fil finit son travail en cours,
-/// abandonne les autres et libère le modèle.
+/// Cohere dans son propre fil, qui transcrit un énoncé après l'autre. Le
+/// dernier exemplaire lâché, ses énoncés en attente sont abandonnés ; le
+/// modèle est libéré avec le dernier qui s'en sert.
 #[derive(Clone)]
 pub struct CohereWorker(Arc<Handle>);
 
 struct Handle {
-    jobs: mpsc::Sender<Job>,
-    /// Plus personne ne lira les textes en attente.
+    thread: Arc<CohereThread>,
     abandoned: Arc<AtomicBool>,
-    /// Pourquoi le modèle n'a pas pu être chargé, dès que c'est su.
-    failure: Arc<OnceLock<String>>,
 }
 
 impl Drop for Handle {
@@ -620,18 +635,79 @@ impl Drop for Handle {
     }
 }
 
+/// Un modèle et son fil, qui finit quand ce lien est lâché.
+struct CohereThread {
+    jobs: mpsc::Sender<Job>,
+    /// Pourquoi le modèle n'a pas pu être chargé, dès que c'est su.
+    failure: Arc<OnceLock<String>>,
+    running: JoinHandle<()>,
+}
+
+impl CohereThread {
+    /// Ni illisible, ni arrêté par un plantage.
+    fn serves(&self) -> bool {
+        self.failure.get().is_none() && !self.running.is_finished()
+    }
+}
+
+static SUBTITLES_COHERE: InUse<CohereThread> = Mutex::new(None);
+
 impl CohereWorker {
+    /// Le Cohere 2B de toutes les écoutes (les deux voix de la Conversation,
+    /// l'appli traduite à voix haute), chargé par la première. Avec un modèle
+    /// chacune, deux phrases finies en même temps se disputaient les cœurs :
+    /// mesuré sur un ordinateur occupé, la dernière prête en 7,5 s au lieu de
+    /// 3,5, et dans une conversation des textes en retard d'une minute, pour
+    /// 1,4 Go de plus. Le prix : une phrase courte finie avec une de 20 s
+    /// l'attend (3,1 s au lieu de 2,2 sur un ordinateur libre). La dictée et
+    /// l'analyse d'un fichier gardent le leur.
+    pub fn for_subtitles(file: PathBuf) -> Result<Self, String> {
+        let spawn = || CohereThread::spawn(file.clone(), cohere_threads());
+        shared(&SUBTITLES_COHERE, &file, CohereThread::serves, spawn).map(Self::of)
+    }
+
+    fn of(thread: Arc<CohereThread>) -> Self {
+        Self(Arc::new(Handle {
+            thread,
+            abandoned: Arc::default(),
+        }))
+    }
+
     /// Charge le modèle dans son fil (1,6 Go de mémoire au travail ; le
     /// fichier est lu au premier énoncé, ≈ 1 s de plus à froid) ; les travaux
     /// soumis entre-temps attendent. Un processeur qui ne convient pas est dit
     /// ici, un modèle illisible par [`Self::failure`].
     pub fn spawn(file: PathBuf, threads: i32) -> Result<Self, String> {
+        CohereThread::spawn(file, threads).map(Self::of)
+    }
+
+    /// Soumet un énoncé ; le texte arrive sur le récepteur rendu.
+    pub fn submit(&self, samples: Vec<f32>, lang: &str) -> Reply {
+        let (reply, rx) = mpsc::channel();
+        // Fil arrêté : la réponse, lâchée ici, se ferme aussitôt.
+        let _ = self.0.thread.jobs.send(Job {
+            samples,
+            lang: lang.to_owned(),
+            reply,
+            abandoned: self.0.abandoned.clone(),
+        });
+        rx
+    }
+
+    /// Pourquoi le modèle n'a pas pu être chargé ; rien tant que le
+    /// chargement n'a pas échoué.
+    pub fn failure(&self) -> Option<&str> {
+        self.0.thread.failure.get().map(String::as_str)
+    }
+}
+
+impl CohereThread {
+    fn spawn(file: PathBuf, threads: i32) -> Result<Arc<Self>, String> {
         cpu_supported()?;
         let (jobs, queue) = mpsc::channel::<Job>();
-        let abandoned = Arc::<AtomicBool>::default();
         let failure = Arc::<OnceLock<String>>::default();
-        let (stop, report) = (abandoned.clone(), failure.clone());
-        std::thread::Builder::new()
+        let report = failure.clone();
+        let running = std::thread::Builder::new()
             .name("cohere".into())
             .spawn(move || {
                 let mut model = Cohere::load(&file, threads);
@@ -641,8 +717,8 @@ impl CohereWorker {
                 // La file fermée avec le fil (même par une panique) ferme les
                 // réponses attendues : personne n'attend sans fin.
                 for job in queue {
-                    if stop.load(Ordering::Relaxed) {
-                        break;
+                    if job.abandoned.load(Ordering::Relaxed) {
+                        continue;
                     }
                     let result = match &mut model {
                         Ok(model) => model.transcribe(&job.samples, &job.lang),
@@ -652,29 +728,11 @@ impl CohereWorker {
                 }
             })
             .map_err(|e| e.to_string())?;
-        Ok(Self(Arc::new(Handle {
+        Ok(Arc::new(Self {
             jobs,
-            abandoned,
             failure,
-        })))
-    }
-
-    /// Soumet un énoncé ; le texte arrive sur le récepteur rendu.
-    pub fn submit(&self, samples: Vec<f32>, lang: &str) -> Reply {
-        let (reply, rx) = mpsc::channel();
-        // Fil arrêté : la réponse, lâchée ici, se ferme aussitôt.
-        let _ = self.0.jobs.send(Job {
-            samples,
-            lang: lang.to_owned(),
-            reply,
-        });
-        rx
-    }
-
-    /// Pourquoi le modèle n'a pas pu être chargé ; rien tant que le
-    /// chargement n'a pas échoué.
-    pub fn failure(&self) -> Option<&str> {
-        self.0.failure.get().map(String::as_str)
+            running,
+        }))
     }
 }
 
@@ -992,7 +1050,59 @@ mod tests {
         assert_eq!(settled(1), 1);
         drop(worker);
         assert_eq!(settled(0), 0);
+        // Illisible, il n'est pas rendu au suivant : réparé entre-temps, son
+        // fichier est relu.
+        let subtitles = || CohereWorker::for_subtitles(file.clone()).expect("fil");
+        let first = subtitles();
+        let _ = first.submit(Vec::new(), "fr").recv();
+        assert!(!Arc::ptr_eq(&first.0.thread, &subtitles().0.thread));
         std::fs::remove_file(file).expect("retrait");
+    }
+
+    /// Un modèle est partagé tant qu'il sert ; d'ailleurs, arrêté ou lâché par
+    /// tous, un autre est chargé.
+    #[test]
+    fn a_model_is_shared_while_it_serves() {
+        let in_use = InUse::<AtomicBool>::new(None);
+        let get = |from: &str| {
+            let create = || Ok(Arc::new(AtomicBool::new(true)));
+            let serves = |model: &AtomicBool| model.load(Ordering::Relaxed);
+            shared(&in_use, Path::new(from), serves, create).unwrap()
+        };
+        let first = get("a");
+        assert!(Arc::ptr_eq(&first, &get("a")));
+        first.store(false, Ordering::Relaxed);
+        let second = get("a");
+        assert!(!Arc::ptr_eq(&first, &second), "arrêté");
+        assert!(!Arc::ptr_eq(&second, &get("b")), "d'ailleurs");
+        let kept = Arc::downgrade(&get("b"));
+        assert!(kept.upgrade().is_none(), "plus personne ne s'en sert");
+    }
+
+    /// Deux voix, un seul Cohere : chacune a son texte ; l'une partie, ses
+    /// phrases en attente sont abandonnées, pas celles de l'autre.
+    #[test]
+    #[ignore = "modèle Cohere"]
+    fn two_voices_share_one_cohere() {
+        let file = AsrModel::Cohere.local_dir().expect("modèle absent");
+        let file = file.join(COHERE.0);
+        let load = || CohereWorker::for_subtitles(file.clone()).unwrap();
+        let (first, second) = (load(), load());
+        assert!(Arc::ptr_eq(&first.0.thread, &second.0.thread));
+        let calm = || vec![0.0; STT_RATE as usize];
+        let texts = [&first, &second].map(|voice| voice.submit(calm(), "fr"));
+        assert!(texts.iter().all(|text| matches!(text.recv(), Ok(Ok(_)))));
+        // En cours chez la seconde quand la première part.
+        let running = second.submit(calm(), "fr");
+        let left = first.submit(calm(), "fr");
+        let next = second.submit(calm(), "fr");
+        drop(first);
+        assert!(matches!(running.recv(), Ok(Ok(_))));
+        assert!(left.recv().is_err(), "abandonnée");
+        assert!(matches!(next.recv(), Ok(Ok(_))));
+        let kept = Arc::downgrade(&second.0.thread);
+        drop(second);
+        assert!(kept.upgrade().is_none(), "plus personne ne s'en sert");
     }
 
     /// Un seul Nemotron en mémoire pour ceux qui s'en servent ensemble, rendu

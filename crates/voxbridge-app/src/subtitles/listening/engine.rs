@@ -107,7 +107,7 @@ impl Hearing {
         ))
     }
 
-    /// Cohere Nano en direct, réécrit par Cohere.
+    /// Cohere Nano en direct, réécrit par le Cohere de toutes les voix.
     fn cohere(&self) -> Result<Engine, String> {
         let lang = language(LocalAsr::Cohere, &self.lang)?;
         let nano = installed(AsrModel::CohereNano)?.join(asr::COHERE_NANO.0);
@@ -115,7 +115,7 @@ impl Hearing {
         let vad = subtitle_vad()?;
         let models = SubtitleModels::Cohere {
             nano: CohereWorker::spawn(nano, asr::nano_threads())?,
-            last: CohereWorker::spawn(last, asr::cohere_threads())?,
+            last: CohereWorker::for_subtitles(last)?,
         };
         Ok(Engine::Local(
             Box::new(LocalSubtitles::new(models, vad, &lang)),

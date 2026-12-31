@@ -39,6 +39,7 @@ voxbridge-app gui::translation::tests::a_setting_that_cannot_serve_yet_leaves_th
 voxbridge-app reader::tests::rate_change_reopens_the_stream
 voxbridge-app reader::tests::stop_before_the_first_sound_opens_no_stream
 voxbridge-sherpa asr::tests::listeners_share_one_nemotron
+voxbridge-sherpa asr::tests::two_voices_share_one_cohere
 voxbridge-sherpa piper::tests::speaks_sentence_by_sentence
 voxbridge-sherpa stt::tests::local_subtitles_write_each_sentence_at_its_time
 voxbridge-sherpa stt::tests::local_subtitles_are_cut_where_the_voice_changes
