@@ -15,7 +15,8 @@ use crate::services::http::{Answer, Client, Failure};
 
 /// Modèles essayés d'office par une découverte : un appel chacun, payant sur
 /// une passerelle. Un service qui en annonce davantage (OpenRouter : 385) est
-/// seulement listé ; l'utilisateur choisit ceux à essayer ([`try_model`]).
+/// seulement listé, à un près sans clé ([`Discovery::without_key`]) ;
+/// l'utilisateur choisit ceux à essayer ([`try_model`]).
 pub const DISCOVER_MAX: usize = 10;
 
 /// Délai d'un essai de la découverte : un modèle de texte répond longuement à
@@ -172,7 +173,8 @@ pub struct Discovery {
     pub errors: Vec<(String, String)>,
     /// Parmi eux, ceux dont l'échec ne dit rien du modèle.
     pub passing: Vec<String>,
-    /// Modèles listés mais pas essayés (plus de [`DISCOVER_MAX`]).
+    /// Modèles à essayer d'une liste trop longue pour l'être d'office (plus de
+    /// [`DISCOVER_MAX`]).
     pub untested: usize,
     /// Modèles que le service dit sans conversation, ni d'écoute ni de voix
     /// (plongements, OCR…), pas essayés ni gardés.
@@ -200,9 +202,13 @@ impl Discovery {
     /// Pas sur cet ordinateur, où l'essai le chargerait en mémoire.
     pub fn without_key(&mut self, protocol: TriageProtocol, base_url: &str) {
         self.without_key = true;
-        if self.untested > 0 && sink_of(base_url) != Sink::Local {
+        if self.leaves_doubt(base_url) {
             self.try_one(protocol, base_url);
         }
+    }
+
+    fn leaves_doubt(&self, base_url: &str) -> bool {
+        self.untested > 0 && sink_of(base_url) != Sink::Local
     }
 
     fn try_one(&mut self, protocol: TriageProtocol, base_url: &str) {
@@ -805,10 +811,14 @@ mod tests {
         assert!(!needs_key("200 OK", &said));
         // Une panne ne dit rien de la clé.
         assert!(!needs_key("503 Service Unavailable", "{}"));
+        assert!(listed.leaves_doubt("https://h.example/v1"));
+        assert!(!Discovery::default().leaves_doubt("https://h.example/v1"));
         // Sur cet ordinateur, rien ne se charge sans être demandé.
+        let (url, asked) = testing::serve(vec![http("401 Unauthorized", "", "{}")]);
         let mut here = listed.clone();
-        here.without_key(TriageProtocol::Chat, &testing::nobody());
+        here.without_key(TriageProtocol::Chat, &url);
         assert_eq!(here.models, listed.models);
+        assert!(asked.try_recv().is_err());
     }
 
     /// Un modèle qui marchait garde son emploi quand la relecture tombe sur
