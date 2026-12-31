@@ -30,7 +30,7 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Attente des dernières requêtes à la fermeture : un serveur bloqué ne la
 /// retient pas.
 const LAST_REQUESTS: Duration = Duration::from_secs(1);
-/// Vérifications de secours ([`Loop::on_tick`]).
+/// Vérifications régulières ([`Loop::on_tick`]).
 const TICK: Duration = Duration::from_millis(100);
 /// Erreur du core quand la connexion au serveur est coupée (`EPIPE`).
 const CONNECTION_LOST: i32 = -32;
@@ -583,41 +583,101 @@ mod tests {
         output_of("pactl", args)
     }
 
-    /// Numéro du flux de l'appli `name`, et nom de la sortie où il joue.
-    fn stream_of(name: &str) -> Option<(String, String)> {
+    /// Numéro de chaque flux de l'appli `name`, et nom de la sortie où il joue.
+    fn streams_of(name: &str) -> Vec<(String, String)> {
         let list = output_of("env", &["LC_ALL=C", "pactl", "list", "sink-inputs"]);
         let app = format!("application.name = \"{name}\"");
-        let stream = list.split("\n\n").find(|s| s.contains(&app))?;
-        let id = stream.lines().next()?.rsplit('#').next()?;
-        let sink = stream
-            .lines()
-            .find_map(|l| l.trim().strip_prefix("Sink: "))?;
         let sinks = pactl(&["list", "short", "sinks"]);
-        let named = sinks.lines().find_map(|l| {
-            let mut fields = l.split('\t');
-            (fields.next()? == sink).then(|| fields.next().unwrap().to_owned())
-        });
-        Some((id.to_owned(), named.unwrap_or_default()))
+        let placed = |stream: &str| {
+            let id = stream.lines().next()?.rsplit('#').next()?;
+            let sink = stream
+                .lines()
+                .find_map(|l| l.trim().strip_prefix("Sink: "))?;
+            let named = sinks.lines().find_map(|l| {
+                let mut fields = l.split('\t');
+                (fields.next()? == sink).then(|| fields.next().unwrap().to_owned())
+            });
+            Some((id.to_owned(), named.unwrap_or_default()))
+        };
+        let streams = list.split("\n\n").filter(|s| s.contains(&app));
+        streams.filter_map(placed).collect()
     }
 
-    /// Attend que l'appli `name` joue sur `sink`.
+    /// Le premier flux de l'appli `name`.
+    fn stream_of(name: &str) -> Option<(String, String)> {
+        streams_of(name).into_iter().next()
+    }
+
+    /// Attend que l'appli `name` joue sur `sink`, par tous ses flux.
     fn wait_on(name: &str, sink: &str) {
         for _ in 0..50 {
-            if stream_of(name).is_some_and(|(_, on)| on == sink) {
+            let streams = streams_of(name);
+            if !streams.is_empty() && streams.iter().all(|(_, on)| on == sink) {
                 return;
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        panic!("{:?}, et non « {sink} »", stream_of(name));
+        panic!("{:?}, et non « {sink} »", streams_of(name));
     }
 
-    /// Traduit l'appli `app`, l'original baissé.
-    fn translate(pw: &PwThread, app: &str) {
+    /// Un son de l'appli `essai-video`, jusqu'à ce qu'on le lâche.
+    struct Video(std::process::Child);
+
+    const VIDEO: &str = "essai-video";
+
+    impl Video {
+        /// Ouvert, et vu du serveur.
+        fn play() -> Self {
+            let before = streams_of(VIDEO).len();
+            let props = format!("{{ application.name={VIDEO} }}");
+            let child = std::process::Command::new("pw-play")
+                .args(["-P", &props, "--raw", "/dev/zero"])
+                .spawn();
+            while streams_of(VIDEO).len() == before {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Self(child.unwrap())
+        }
+
+        /// Ouvert, puis envoyé par l'utilisateur sur `autre_sortie`.
+        fn placed() -> Self {
+            let video = Self::play();
+            let (id, _) = stream_of(VIDEO).unwrap();
+            pactl(&["move-sink-input", &id, "autre_sortie"]);
+            wait_on(VIDEO, "autre_sortie");
+            video
+        }
+    }
+
+    impl Drop for Video {
+        fn drop(&mut self) {
+            let before = streams_of(VIDEO).len();
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+            while streams_of(VIDEO).len() == before {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+
+    /// La prochaine vidéo joue sur `autre_sortie`, et y reste, sans qu'on l'y
+    /// replace.
+    fn next_video_keeps_its_output() {
+        let _next = Video::play();
+        wait_on(VIDEO, "autre_sortie");
+        std::thread::sleep(Duration::from_millis(1_500));
+        wait_on(VIDEO, "autre_sortie");
+    }
+
+    const DUCKED: OriginalMix = OriginalMix::Ducked { level: 0.2 };
+
+    /// Traduit l'appli `app`.
+    fn translate(pw: &PwThread, app: &str, mode: OriginalMix) {
         let ring = || rtrb::RingBuffer::<f32>::new(48_000);
         let setup = IncomingSetup {
             app: app.into(),
             output: None,
-            mode: OriginalMix::Ducked { level: 0.2 },
+            mode,
             engine_rate: 16_000,
             translation_rate: 24_000,
             playout: PlayoutConfig::from_ms(24_000, 100, 100, 300),
@@ -764,7 +824,7 @@ mod tests {
         let app = || stream_of(APP).expect("appli muette");
         let wait = |sink: &str| wait_on(APP, sink);
         let pw = PwThread::spawn().unwrap();
-        let start = || translate(&pw, APP);
+        let start = || translate(&pw, APP, DUCKED);
         let module = pactl(&["load-module", "module-null-sink", "sink_name=autre_sortie"]);
         let before = app().1;
         // Arrêtée aussitôt lancée, ou une fois redirigée : elle revient.
@@ -797,27 +857,6 @@ mod tests {
     #[test]
     #[ignore = "serveur PipeWire"]
     fn an_app_finds_its_own_output_again_whenever_its_streams_come_and_go() {
-        const APP: &str = "essai-video";
-        struct Video(std::process::Child);
-        impl Drop for Video {
-            fn drop(&mut self) {
-                let _ = self.0.kill();
-                let _ = self.0.wait();
-                while stream_of(APP).is_some() {
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-            }
-        }
-        let play = || {
-            let mut command = std::process::Command::new("pw-play");
-            let props = format!("{{ application.name={APP} }}");
-            Video(
-                command
-                    .args(["-P", &props, "--raw", "/dev/zero"])
-                    .spawn()
-                    .unwrap(),
-            )
-        };
         let module = pactl(&["load-module", "module-null-sink", "sink_name=autre_sortie"]);
         let pw = PwThread::spawn().unwrap();
         let stop = || pw.stop_incoming().unwrap().wait().unwrap();
@@ -826,44 +865,69 @@ mod tests {
                 println!(
                     "vidéo avant le départ : {before}, à l'arrêt : {after}, rouverte : {reopened}"
                 );
-                let mut video = play();
-                while stream_of(APP).is_none() {
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-                pactl(&[
-                    "move-sink-input",
-                    &stream_of(APP).unwrap().0,
-                    "autre_sortie",
-                ]);
-                wait_on(APP, "autre_sortie");
+                let mut video = Video::placed();
                 if !before {
                     drop(video);
-                    translate(&pw, APP);
-                    video = play();
+                    translate(&pw, VIDEO, DUCKED);
+                    video = Video::play();
                 } else {
-                    translate(&pw, APP);
+                    translate(&pw, VIDEO, DUCKED);
                 }
-                wait_on(APP, REDIRECT_SINK);
+                wait_on(VIDEO, REDIRECT_SINK);
                 if reopened {
                     drop(video);
-                    video = play();
-                    wait_on(APP, REDIRECT_SINK);
+                    video = Video::play();
+                    wait_on(VIDEO, REDIRECT_SINK);
                 }
                 if after {
                     stop();
-                    wait_on(APP, "autre_sortie");
+                    wait_on(VIDEO, "autre_sortie");
                     drop(video);
                 } else {
                     drop(video);
                     stop();
                 }
-                // Sans traduction, et sans qu'on la replace.
-                let next = play();
-                wait_on(APP, "autre_sortie");
-                std::thread::sleep(Duration::from_millis(500));
-                wait_on(APP, "autre_sortie");
-                drop(next);
+                next_video_keeps_its_output();
             }
+        }
+        pactl(&["unload-module", module.trim()]);
+    }
+
+    /// De même avec deux vidéos à la fois, et quand la sortie reste à rendre
+    /// pendant une autre traduction : la même appli sans la déplacer, ou une
+    /// autre appli (`essai-appli`, qui joue).
+    #[test]
+    #[ignore = "serveur PipeWire et WirePlumber à part"]
+    fn an_app_finds_its_own_output_again_next_to_another_translation() {
+        let module = pactl(&["load-module", "module-null-sink", "sink_name=autre_sortie"]);
+        let pw = PwThread::spawn().unwrap();
+        let stop = || pw.stop_incoming().unwrap().wait().unwrap();
+        for first_left in [false, true] {
+            println!("deux vidéos, la première finie avant l'arrêt : {first_left}");
+            let mut first = Some(Video::placed());
+            translate(&pw, VIDEO, DUCKED);
+            wait_on(VIDEO, REDIRECT_SINK);
+            let second = Video::play();
+            wait_on(VIDEO, REDIRECT_SINK);
+            if first_left {
+                first = None;
+            }
+            stop();
+            wait_on(VIDEO, "autre_sortie");
+            drop((first, second));
+            next_video_keeps_its_output();
+        }
+        for (app, mode) in [(VIDEO, OriginalMix::Unchanged), ("essai-appli", DUCKED)] {
+            println!("sortie à rendre pendant la traduction de {app}");
+            let video = Video::placed();
+            translate(&pw, VIDEO, DUCKED);
+            wait_on(VIDEO, REDIRECT_SINK);
+            drop(video);
+            stop();
+            translate(&pw, app, mode);
+            next_video_keeps_its_output();
+            stop();
+            next_video_keeps_its_output();
         }
         pactl(&["unload-module", module.trim()]);
     }

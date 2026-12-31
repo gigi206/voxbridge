@@ -17,6 +17,7 @@ use pw::spa::utils::dict::DictRef;
 use pw::types::ObjectType;
 use voxbridge_core::config::OWN_APP_NAME;
 use voxbridge_core::i18n::tr;
+use voxbridge_core::mix::CaptureMethod;
 use voxbridge_core::playout::PlayoutConfig;
 
 use crate::app_capture::SubtitleCapture;
@@ -51,7 +52,7 @@ pub(crate) struct Loop {
     session: Option<IncomingSession>,
     closing: Option<Closing>,
     /// Sortie d'une appli à rendre à son prochain flux.
-    owed: Option<Owed>,
+    owed: Vec<Owed>,
     captures: AppCaptures,
     mics: Mics,
     /// Micro virtuel du sens sortant : créé au premier départ, gardé jusqu'à
@@ -170,7 +171,7 @@ impl Loop {
             metadata: None,
             session: None,
             closing: None,
-            owed: None,
+            owed: Vec::new(),
             captures: AppCaptures::default(),
             mics: Mics::default(),
             virtual_mic: None,
@@ -407,18 +408,15 @@ impl Loop {
         self.speech = None;
     }
 
-    /// Une fois la sortie virtuelle partie : avant, WirePlumber la reposerait.
+    /// Une fois l'arrêt fini : la sortie virtuelle partie, WirePlumber ne la
+    /// repose plus.
     fn pay_owed(&mut self) {
-        let graph = self.graph.borrow();
-        let paid = match (&self.owed, &self.metadata, &self.closing) {
-            (Some(owed), Some((_, metadata)), None) => {
-                owed.pay(metadata, &graph.nodes, &graph.targets)
-            }
-            _ => false,
+        let (Some((_, metadata)), None) = (&self.metadata, &self.closing) else {
+            return;
         };
-        if paid {
-            self.owed = None;
-        }
+        let (graph, now) = (self.graph.borrow(), Instant::now());
+        self.owed
+            .retain_mut(|o| !o.pay(metadata, &graph.nodes, &graph.targets, now));
     }
 
     fn metadata(&self) -> Option<&Metadata> {
@@ -528,8 +526,11 @@ impl Loop {
                 tr!("audio-pw_thread.an_incoming_stream_is_already_active").into(),
             ));
         }
-        let owed = self.owed.as_ref().and_then(|o| o.of(&setup.app));
-        let resumed = owed.is_some();
+        // Une session qui ne déplace pas l'appli n'a rien à lui rendre.
+        let app = setup.app.clone();
+        let takes_over = setup.mode.capture_method() == CaptureMethod::NullSinkRedirect;
+        let owed = self.owed.iter().find(|o| takes_over && o.app == app);
+        let owed = owed.map(|o| o.target.clone());
         let (session, stats) = IncomingSession::start(
             &self.core,
             setup,
@@ -538,9 +539,7 @@ impl Loop {
             translation_consumer,
         )?;
         self.session = Some(session);
-        if resumed {
-            self.owed = None;
-        }
+        self.owed.retain(|o| !takes_over || o.app != app);
         self.sync();
         Ok(stats)
     }
@@ -586,7 +585,7 @@ impl Loop {
             return;
         };
         session.restore(self.metadata(), &self.graph.borrow().targets);
-        self.owed = session.owed().or(self.owed.take());
+        self.owed.extend(session.owed());
         if session.redirects() {
             let wait = Wait::new(Instant::now());
             self.closing = Some(Closing {

@@ -258,6 +258,7 @@ impl IncomingSession {
             app: self.setup.app.clone(),
             target,
             sink_serial: self.sink_serial.clone()?,
+            settling: None,
         })
     }
 
@@ -564,6 +565,9 @@ impl Redirects {
         for id in gone.into_iter().filter(|id| !apps.contains(id)) {
             self.gone(id);
         }
+        // Pour un flux de plus : WirePlumber n'a retenu que notre sortie.
+        let known = self.left.clone();
+        let known = known.or_else(|| self.streams.values().find_map(|s| s.before.clone()));
         let mut to_redirect = Vec::new();
         for &id in apps {
             let chosen = targets.get(&id).filter(|t| !t.is_ours(ours)).cloned();
@@ -571,7 +575,7 @@ impl Redirects {
                 Entry::Vacant(slot) => {
                     slot.insert(Redirected {
                         settling: chosen.is_none().then(|| now + SETTLING),
-                        before: chosen.or_else(|| self.left.clone()),
+                        before: chosen.or_else(|| known.clone()),
                     });
                 }
                 Entry::Occupied(mut slot) => {
@@ -601,32 +605,44 @@ impl Redirects {
 /// La sortie choisie pour une appli dont aucun flux ne restait à l'arrêt de la
 /// traduction : à rendre au premier qui revient, tant que voxbridge est ouvert.
 pub(crate) struct Owed {
-    app: String,
-    target: Target,
+    pub(crate) app: String,
+    pub(crate) target: Target,
     sink_serial: String,
+    /// Un flux est revenu : jusqu'à quand WirePlumber peut encore y reposer la
+    /// nôtre, si une autre appli est traduite.
+    settling: Option<Instant>,
 }
 
 impl Owed {
-    /// La sortie à rendre, si elle est celle de `app`.
-    pub(crate) fn of(&self, app: &str) -> Option<Target> {
-        (self.app == app).then(|| self.target.clone())
-    }
-
     /// Rend leur sortie aux flux revenus, sauf à ceux qui en ont une autre ;
-    /// vrai : c'est fait.
+    /// vrai : c'est fini.
     pub(crate) fn pay(
-        &self,
+        &mut self,
         metadata: &pw::metadata::Metadata,
         nodes: &BTreeMap<u32, NodeInfo>,
         targets: &BTreeMap<u32, Target>,
+        now: Instant,
     ) -> bool {
-        let apps = app_streams(&self.app, nodes);
-        for id in &apps {
-            if targets.get(id).is_none_or(|t| t.is_ours(&self.sink_serial)) {
-                set_target(metadata, *id, Some(&self.target));
-            }
+        for id in self.unpaid(nodes, targets) {
+            set_target(metadata, id, Some(&self.target));
         }
-        !apps.is_empty()
+        if self.settling.is_none() && !app_streams(&self.app, nodes).is_empty() {
+            self.settling = Some(now + SETTLING);
+        }
+        self.settling.is_some_and(|end| now >= end)
+    }
+
+    /// Les flux de l'appli sans sortie à eux : aucune, ou la nôtre, celle de
+    /// la traduction finie comme celle d'une autre appli, de même nom.
+    fn unpaid(&self, nodes: &BTreeMap<u32, NodeInfo>, targets: &BTreeMap<u32, Target>) -> Vec<u32> {
+        let sink = nodes.values().find(|n| n.name == REDIRECT_SINK);
+        let ours = |t: &Target| {
+            t.is_ours(&self.sink_serial) || sink.is_some_and(|sink| t.is_ours(&sink.serial))
+        };
+        app_streams(&self.app, nodes)
+            .into_iter()
+            .filter(|id| targets.get(id).is_none_or(ours))
+            .collect()
     }
 }
 
@@ -810,6 +826,19 @@ mod tests {
         r.gone(6);
         assert_eq!(r.left, Some(headset.clone()));
 
+        // Deux flux à la fois : le second en hérite aussi, l'autre encore là ;
+        // présents tous deux au départ, chacun garde la sienne.
+        let both = BTreeSet::from([5, 6]);
+        let mut r = Redirects::default();
+        follow(&mut r, 5, at(5, &headset), now);
+        let targets = BTreeMap::from([(5, ours.clone()), (6, ours.clone())]);
+        assert_eq!(r.follow(&both, &targets, "90", soon), [6]);
+        let chosen = Some(&headset);
+        assert_eq!(r.before(), BTreeMap::from([(5, chosen), (6, chosen)]));
+        let mut r = Redirects::default();
+        r.follow(&both, &at(5, &headset), "90", now);
+        assert_eq!(r.before(), BTreeMap::from([(5, chosen), (6, None)]));
+
         // Le choix retenu arrive après nous : repris, et redirigé de nouveau.
         let mut r = Redirects::default();
         assert_eq!(follow(&mut r, 7, BTreeMap::new(), now), [7]);
@@ -818,6 +847,39 @@ mod tests {
         // Plus tard, c'est l'utilisateur qui l'envoie ailleurs.
         assert!(follow(&mut r, 7, at(7, &speakers), later).is_empty());
         assert_eq!(r.before(), BTreeMap::from([(7, Some(&headset))]));
+    }
+
+    /// La sortie due va aux flux qui n'en ont pas, ou qui ont celle d'une
+    /// traduction : la leur, finie, ou celle d'une autre appli.
+    #[test]
+    fn an_owed_output_goes_to_the_streams_without_one() {
+        let target = |value: &str| Target {
+            kind: Some("Spa:Id".into()),
+            value: value.into(),
+        };
+        let owed = Owed {
+            app: "Firefox".into(),
+            target: target("77"),
+            sink_serial: "90".into(),
+            settling: None,
+        };
+        let node = |id: u32, class: &str, name: &str, app: &str, serial: &str| {
+            let node = NodeInfo {
+                id,
+                class: class.into(),
+                name: name.into(),
+                app: app.into(),
+                serial: serial.into(),
+                ..Default::default()
+            };
+            (id, node)
+        };
+        let video = |id| node(id, "Stream/Output/Audio", "video", "Firefox", "1");
+        let mut nodes = BTreeMap::from([video(1), video(2), video(3), video(4)]);
+        let targets = BTreeMap::from([(2, target("90")), (3, target("95")), (4, target("81"))]);
+        assert_eq!(owed.unpaid(&nodes, &targets), [1, 2]);
+        nodes.extend([node(9, "Audio/Sink", REDIRECT_SINK, "", "95")]);
+        assert_eq!(owed.unpaid(&nodes, &targets), [1, 2, 3]);
     }
 
     #[test]
