@@ -244,9 +244,10 @@ pub(crate) fn spell(word: &str) -> String {
 
 /// Noms féminins qui se comptent, sans se numéroter (« exercices 1 à 3
 /// page 42 »).
-const COUNTED: &str = "années?|journées?|nuits?|semaines?|fois|personnes?|cuillères?|cuillerées?|pincées?|gousses?|gouttes?|tranches?|tasses?|boîtes?|bouteilles?|feuilles?|branches?|bottes?|noix|carottes?|pommes?|tomates?|courgettes?|aubergines?|échalotes?|oranges?|étoiles?";
+const COUNTED: &str = "fois|personnes?|cuillères?|cuillerées?|pincées?|gousses?|gouttes?|tranches?|tasses?|boîtes?|bouteilles?|feuilles?|branches?|bottes?|noix|carottes?|pommes?|tomates?|courgettes?|aubergines?|échalotes?|oranges?|étoiles?";
 
-const HOURS: &str = "heures?|h|minutes?|min";
+const DAYS: &str = "années?|journées?|nuits?|semaines?";
+const HOURS: &str = "heures?|h|minutes?|min|secondes?";
 
 type Rule = (Regex, Box<dyn Fn(&Captures, &str) -> String + Send + Sync>);
 fn rule(p: &str, f: impl Fn(&Captures) -> String + Send + Sync + 'static) -> Rule {
@@ -744,9 +745,10 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
                 format!("{}vers {}{years}", &c[1], &c[2])
             },
         ),
-        // « 230 V 50 Hz » : des volts, laissés à leur unité ; pas « 2024 V2 ».
+        // « 230 V 50 Hz » : des volts, laissés à leur unité ; pas « 2024 V2 »
+        // ni « 2024 V 3 ».
         rule(
-            r"\d~V\.?\s\d+(?:~V\.?\s\d+)*\b|\b[vV]\.?~(\d+(?:\.\d+)*)\b",
+            r"\b\d{1,3}~V\.?\s\d+(?:~V\.?\s\d+)*\b|\b[vV]\.?~(\d+(?:\.\d+)*)\b",
             |c| match c.get(1) {
                 Some(number) => format!("version {}", version(number.as_str())),
                 None => c[0].into(),
@@ -806,7 +808,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         // 1 ou 2 tonnes ».
         rule(
             &format!(
-                r"(\d[,.]|\d~à~|[nN][°º]~|\b(?:[eé]tage|[éÉ]tape|[gG]roupe|[hH]all|[lL]igne|[lL]ot|[nN]iveau|[pP]orte|[qQ]uai|[tT]erminal|[zZ]one) )?\b1 ((?:à|ou) \d+~(?:{COUNTED}|parts|secondes?|tonnes?)|ou \d+~(?:{HOURS}))\b"
+                r"(\d[,.]|\d~à~|[nN][°º]~|\b(?:[eé]tage|[éÉ]tape|[gG]roupe|[hH]all|[lL]igne|[lL]ot|[nN]iveau|[pP]orte|[qQ]uai|[tT]erminal|[zZ]one) )?\b1 ((?:à|ou) \d+~(?:{COUNTED}|parts|tonnes?)|ou \d+~(?:{DAYS}|{HOURS}))\b"
             ),
             |c| match c.get(1) {
                 Some(_) => c[0].into(),
@@ -814,10 +816,11 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             },
         ),
         // « De 1 à 2 heures », « cuire 1 à 2 min » : après un mot qui ne se
-        // numérote pas ; « Ligue 1 à 21 heures » est un rendez-vous.
+        // numérote pas ; « Ligue 1 à 21 heures » est un rendez-vous, « 4,1 à
+        // 6 minutes » une décimale.
         rule(
             &format!(
-                r"(^|[.,;:!?…(«]~|\b(?i:de|dans|en|sous|après|avant|pendant|durant|environ|puis|encore|fois|faut|dure|prend|compte[rz]|attendre|attendez|cuire|bouillir|mijoter|reposer) )1 à (\d+~(?:{HOURS})\b)"
+                r"(^|[,;:!?…]\s|[(«]~|\b(?i:de|dans|en|sous|après|avant|pendant|durant|environ|puis|encore|fois|faut|dure|prend|compte[rz]|attendre|attendez|cuire|bouillir|mariner|mijoter|patienter|reposer) )1 à (\d+~(?:{DAYS}|{HOURS})\b)"
             ),
             |c| format!("{}une à {}", &c[1], &c[2]),
         ),
@@ -860,26 +863,30 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             "vingt-quatre heures sur vingt-quatre".into()
         }),
         // « 6j/7 », « 7 j/7 j », pas « à 6 j/7 j ».
-        rule_before(r"\b([5-7])~[jJ](ours?)?~/~7(~j(ours?)?)?\b", |c, after| {
-            let said = format!("{} jours sur sept", &c[1]);
-            let Some(last) = c.get(3) else {
-                return said;
-            };
-            // « 7j/7 jours fériés compris », « 7j/7 j'ouvre » : la suite de
-            // la phrase. « 5 jours/7 jours » : deux durées.
-            let next = match c.get(4) {
-                Some(_) if c.get(2).is_none() => {
-                    after.trim_start().starts_with(char::is_alphabetic)
+        rule_before(
+            r"\b([5-7])~[jJ](ours?)?~/~7(~[jJ](ours?)?)?\b",
+            |c, after| {
+                let said = format!("{} jours sur sept", &c[1]);
+                let Some(last) = c.get(3) else {
+                    return said;
+                };
+                // « 7j/7 jours fériés compris », « 7 jours/7 jour et nuit »,
+                // « 7j/7 j'ouvre » : la suite de la phrase.
+                let next = match c.get(4) {
+                    Some(_) => ["féri", "ouvr", "et nuit"]
+                        .iter()
+                        .any(|word| after.trim_start().starts_with(word)),
+                    None => after.starts_with(['\'', '’']),
+                };
+                // « 5 jours/7 jours », « 6 j/7 j » : deux durées.
+                let alike = c.get(2).is_some() == c.get(4).is_some();
+                match &c[1] {
+                    _ if next => said + last.as_str(),
+                    "5" | "6" if alike => c[0].into(),
+                    _ => said,
                 }
-                Some(_) => &c[1] == "7" && after.trim_start().starts_with("féri"),
-                None => after.starts_with(['\'', '’']),
-            };
-            match &c[1] {
-                _ if next => said + last.as_str(),
-                "7" => said,
-                _ => c[0].into(),
-            }
-        }),
+            },
+        ),
         rule(
             r"\b<N>~[hH](?:~([0-5]\d)(?:~min(~\d{1,2}~s\b)?)?)?\b",
             |c| {
@@ -1183,7 +1190,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         // « 81 tables » : féminin des noms les plus courants. Pas celui d'une
         // décimale (« 2,1 fois ») ; au singulier, « 21 place Bellecour » est une
         // adresse.
-        rule(&format!(r"\b(\d+,)?(\d*1)~({COUNTED}|pages?|places?|voix|femmes?|filles?|chaises?|tables?|lignes?|photos?|questions?|réponses?|chambres?|voitures?|villes?|langues?|phrases?|parts)\b"),
+        rule(&format!(r"\b(\d+,)?(\d*1)~({COUNTED}|{DAYS}|pages?|places?|voix|femmes?|filles?|chaises?|tables?|lignes?|photos?|questions?|réponses?|chambres?|voitures?|villes?|langues?|phrases?|parts)\b"),
             |c| match c.get(1) {
                 None if &c[2] == "1" || c[3].ends_with(['s', 'x']) => format!("{} {}", gender(&c[2], true), &c[3]),
                 _ => c[0].into(),
