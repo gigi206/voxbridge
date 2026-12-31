@@ -935,8 +935,9 @@ mod tests {
         println!("aucune sortie choisie, voxbridge relancé entre les deux traductions");
         drop(pw);
         let pw = PwThread::spawn().unwrap();
+        let (_, usual) = stream_of("essai-appli").unwrap();
         let video = Video::play();
-        let (_, usual) = stream_of(VIDEO).unwrap();
+        wait_on(VIDEO, &usual);
         translate(&pw, VIDEO, DUCKED);
         wait_on(VIDEO, REDIRECT_SINK);
         drop(video);
