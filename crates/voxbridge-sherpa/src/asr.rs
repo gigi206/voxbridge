@@ -600,11 +600,13 @@ pub fn cohere_threads() -> i32 {
     half_the_cores()
 }
 
-/// Fils du Nano, qui tourne en même temps que le 2B : au-delà de 4, il ne gagne
-/// presque plus rien ; sur 4 cœurs, 4 le rendent près de cinq fois plus lent
-/// que 2.
+/// Fils du Nano, qui tourne en même temps que le 2B et le Nano de l'autre voix.
+/// Mesuré sur une conversation : avec 4, dès que l'ordinateur est occupé, le
+/// premier texte d'une phrase arrive en 0,8 à 1,1 s au lieu de 0,5, et le
+/// définitif une demi-seconde à une seconde plus tard ; libre, 2 font aussi bien, le texte en
+/// direct seulement un peu moins souvent rafraîchi.
 pub fn nano_threads() -> i32 {
-    half_the_cores().min(4)
+    half_the_cores().min(2)
 }
 
 struct Job {
