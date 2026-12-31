@@ -895,7 +895,8 @@ mod tests {
 
     /// De même avec deux vidéos à la fois, et quand la sortie reste à rendre
     /// pendant une autre traduction : la même appli sans la déplacer, ou une
-    /// autre appli (`essai-appli`, qui joue).
+    /// autre appli (`essai-appli`, qui joue). Sans sortie choisie, la vidéo
+    /// n'est pas traduite avec l'autre appli.
     #[test]
     #[ignore = "serveur PipeWire et WirePlumber à part"]
     fn an_app_finds_its_own_output_again_next_to_another_translation() {
@@ -930,6 +931,24 @@ mod tests {
             next_video_keeps_its_output();
         }
         pactl(&["unload-module", module.trim()]);
+
+        println!("aucune sortie choisie, voxbridge relancé entre les deux traductions");
+        drop(pw);
+        let pw = PwThread::spawn().unwrap();
+        let video = Video::play();
+        let (_, usual) = stream_of(VIDEO).unwrap();
+        translate(&pw, VIDEO, DUCKED);
+        wait_on(VIDEO, REDIRECT_SINK);
+        drop(video);
+        pw.stop_incoming().unwrap().wait().unwrap();
+        drop(pw);
+        let pw = PwThread::spawn().unwrap();
+        translate(&pw, "essai-appli", DUCKED);
+        wait_on("essai-appli", REDIRECT_SINK);
+        let _next = Video::play();
+        std::thread::sleep(Duration::from_millis(1_500));
+        wait_on(VIDEO, &usual);
+        wait_on("essai-appli", REDIRECT_SINK);
     }
 
     /// Chaque flux ouvert puis fermé, plusieurs fois : rien n'écrit dans la

@@ -95,6 +95,7 @@ pub(crate) struct IncomingSession {
     sink: Option<pw::node::Node>,
     sink_serial: Option<String>,
     redirects: Redirects,
+    others: Others,
     // M2
     links: DirectLinks,
     keepalive: Vec<Keepalive>,
@@ -167,6 +168,7 @@ impl IncomingSession {
                     left: owed,
                     ..Redirects::default()
                 },
+                others: Others::default(),
                 links: DirectLinks::new(capture_node(CAPTURE_NODE)),
                 keepalive,
             },
@@ -207,6 +209,12 @@ impl IncomingSession {
                 }
                 for id in to_redirect {
                     redirect(metadata, id, serial);
+                }
+                let sent_here =
+                    self.others
+                        .sent_here(&self.setup.app, nodes, targets, serial, Instant::now());
+                for id in sent_here {
+                    set_target(metadata, id, None);
                 }
             }
             CaptureMethod::DirectLinks => self.links.sync(core, &apps, nodes, ports),
@@ -602,6 +610,37 @@ impl Redirects {
     }
 }
 
+/// Flux des autres applis, et leur arrivée. WirePlumber retient notre sortie,
+/// par son nom, pour une appli traduite dont plus rien ne jouait à l'arrêt : il
+/// y envoie son flux suivant, qui serait traduit avec l'appli d'aujourd'hui.
+#[derive(Default)]
+struct Others(BTreeMap<u32, Instant>);
+
+impl Others {
+    /// Ceux que WirePlumber vient d'envoyer sur notre sortie, de numéro de
+    /// série `ours` ; plus tard, c'est l'utilisateur.
+    fn sent_here(
+        &mut self,
+        translated: &str,
+        nodes: &BTreeMap<u32, NodeInfo>,
+        targets: &BTreeMap<u32, Target>,
+        ours: &str,
+        now: Instant,
+    ) -> Vec<u32> {
+        let other = |n: &NodeInfo| {
+            n.class == "Stream/Output/Audio" && n.app != translated && n.app != OWN_APP_NAME
+        };
+        self.0.retain(|id, _| nodes.get(id).is_some_and(other));
+        for node in nodes.values().filter(|n| other(n)) {
+            self.0.entry(node.id).or_insert(now);
+        }
+        let new = self.0.iter().filter(|(_, came)| now < **came + SETTLING);
+        new.map(|(&id, _)| id)
+            .filter(|id| targets.get(id).is_some_and(|t| t.is_ours(ours)))
+            .collect()
+    }
+}
+
 /// La sortie choisie pour une appli dont aucun flux ne restait à l'arrêt de la
 /// traduction : à rendre au premier qui revient, tant que voxbridge est ouvert.
 pub(crate) struct Owed {
@@ -847,6 +886,39 @@ mod tests {
         // Plus tard, c'est l'utilisateur qui l'envoie ailleurs.
         assert!(follow(&mut r, 7, at(7, &speakers), later).is_empty());
         assert_eq!(r.before(), BTreeMap::from([(7, Some(&headset))]));
+    }
+
+    /// Un flux d'une autre appli, envoyé sur notre sortie à son arrivée, en
+    /// repart ; l'appli traduite, et ce que l'utilisateur y met plus tard, non.
+    #[test]
+    fn another_app_sent_to_our_output_leaves_it() {
+        let ours = Target {
+            kind: Some("Spa:Id".into()),
+            value: "90".into(),
+        };
+        let stream = |id: u32, app: &str| {
+            let node = NodeInfo {
+                id,
+                class: "Stream/Output/Audio".into(),
+                app: app.into(),
+                ..Default::default()
+            };
+            (id, node)
+        };
+        let nodes = BTreeMap::from([
+            stream(1, "Discord"),
+            stream(2, "Firefox"),
+            stream(3, "Firefox"),
+            stream(4, OWN_APP_NAME),
+        ]);
+        let on_ours = |ids: &[u32]| ids.iter().map(|&id| (id, ours.clone())).collect();
+        let targets: BTreeMap<_, _> = on_ours(&[1, 2, 4]);
+        let mut others = Others::default();
+        let now = Instant::now();
+        let mut sent = |targets: &_, now| others.sent_here("Discord", &nodes, targets, "90", now);
+        assert_eq!(sent(&targets, now), [2]);
+        let later = now + SETTLING;
+        assert!(sent(&on_ours(&[1, 2, 3, 4]), later).is_empty());
     }
 
     /// La sortie due va aux flux qui n'en ont pas, ou qui ont celle d'une
