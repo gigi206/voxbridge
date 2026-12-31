@@ -406,10 +406,11 @@ impl VoxApp {
 
     /// Ce sens, relancé maintenant, s'arrêterait aussitôt : ce que sa page
     /// dit manquer (validation, modèle, clé, carte graphique), ou son micro
-    /// débranché. Une sortie débranchée n'arrête rien.
+    /// débranché (« par défaut » : il n'en reste aucun). Une sortie débranchée
+    /// n'arrête rien.
     fn cannot_start(&mut self, side: Side) -> bool {
         self.chain_state(Activity::from(side), side).blocked
-            || (side == Side::Outgoing && self.mic_absent())
+            || (side == Side::Outgoing && (self.mic_absent() || self.mics().is_empty()))
     }
 
     /// Relancé avec les réglages du moment, ce sens écrirait après le texte
@@ -780,8 +781,9 @@ mod tests {
         assert!(ui.error.is_some());
     }
 
-    /// Un réglage changé pendant que le micro choisi est débranché : la
-    /// traduction garde les siens, et repart avec les nouveaux au retour du micro.
+    /// Un réglage changé pendant que le micro choisi est débranché, ou qu'il
+    /// n'y en a plus aucun : la traduction garde les siens, et repart avec les
+    /// nouveaux au retour du micro.
     #[test]
     #[ignore = "réglages vides, hors de la session"]
     fn a_setting_that_cannot_serve_yet_leaves_the_translation_running() {
@@ -813,6 +815,9 @@ mod tests {
         app.cfg.outgoing.flow.target_lang = voxbridge_core::config::Lang::new("de");
         assert_eq!(phase_after(&mut app), (Phase::Running, true));
         app.cfg.outgoing.mic = None;
+        let there = std::mem::take(&mut app.nodes);
+        assert_eq!(phase_after(&mut app), (Phase::Running, true));
+        app.nodes = there;
         assert_eq!(phase_after(&mut app).0, Phase::Stopping { restart: true });
     }
 }
