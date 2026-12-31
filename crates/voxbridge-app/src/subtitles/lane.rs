@@ -858,6 +858,35 @@ pub(super) mod tests {
         );
     }
 
+    /// Le moteur part sans confirmer une phrase, puis le traducteur sans la
+    /// rendre : elle reste telle qu'entendue, définitive.
+    #[test]
+    fn a_sentence_lost_on_its_way_to_the_translation_is_definitive() {
+        let access = Seance::default().access();
+        let (mut lane, _said, _) = plain_lane(&access, Some("fr"));
+        let (translator, _given, answer) = LocalTranslator::detached();
+        lane.translator = Some(translator);
+        lane.engine_started(true);
+        let heard = SttEvent::Final {
+            id: 0,
+            text: "Hello.".into(),
+            start: Some(0.0),
+            end: Some(1.0),
+            provisional: true,
+        };
+        let settled = heard.confirmed();
+        lane.write(vec![heard], 0.0, 1.0);
+        lane.write(settled.into_iter().collect(), 0.0, 1.0);
+        drop(answer);
+        lane.close(Some(0.0), Vec::new(), 2.0);
+        let entries: Vec<_> = written(&access)
+            .into_iter()
+            .map(|e| (e.text, e.original, e.provisional))
+            .collect();
+        let hello = || "Hello.".to_owned();
+        assert_eq!(entries, [(hello(), Some(hello()), false)]);
+    }
+
     /// Le suivi des voix s'arrête en route : dit une fois, et la suite
     /// s'écrit sans voix.
     #[test]

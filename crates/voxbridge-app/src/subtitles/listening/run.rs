@@ -14,7 +14,7 @@ use super::engine::{Engine, Hearing, Relay, Trouble};
 use super::owners::{Owners, Writer, shift};
 use super::registry::Listenings;
 use super::{Kind, Leave, Left, Notify, RATE, Recognized, Subscriber, TICK, Tap, TapEvent, Who};
-use crate::guarded::guarded;
+use crate::guarded::{crash_of, guarded};
 use crate::i18n::tr;
 use crate::listen_setup::language;
 use crate::subtitles::SubtitleEvent;
@@ -177,6 +177,9 @@ pub(super) struct Core {
     id_base: u64,
     next_id: u64,
     owners: Owners,
+    /// Début du flux sur l'horloge de la séance, dès qu'il est connu : aucun
+    /// texte n'est reconnu avant.
+    origin: Option<f64>,
     /// La voie écrit dans la séance (comptée dans le registre).
     writing: bool,
     /// La Conversation écrivait ce son au passage précédent.
@@ -199,6 +202,7 @@ impl Core {
             id_base: 0,
             next_id: 0,
             owners: Owners::default(),
+            origin: None,
             writing: false,
             conversation: false,
             relay_failed: false,
@@ -222,15 +226,8 @@ impl Core {
     /// Le moteur s'est arrêté, ou ne répond plus : un modèle de cet
     /// ordinateur prend la suite à l'échantillon `fed`, ses segments numérotés
     /// après les précédents. Erreur : personne ne la prend. Gemini muet que
-    /// personne ne relaie est réessayé. `origin` : début du flux sur l'horloge
-    /// de la séance.
-    fn replace(
-        &mut self,
-        engine: &mut Engine,
-        trouble: Trouble,
-        fed: usize,
-        origin: f64,
-    ) -> Result<(), String> {
+    /// personne ne relaie est réessayé.
+    fn replace(&mut self, engine: &mut Engine, trouble: Trouble, fed: usize) -> Result<(), String> {
         let before = engine.local_kind();
         let relay = self.hearing.next(before).map(|relay| match relay {
             Relay::Best => self.hearing.relay(),
@@ -261,7 +258,7 @@ impl Core {
             }
             Trouble::Stopped(error) => tr!("subtitles_listening.gemini_stopped_takes_over"),
         };
-        self.take_over(engine, next, fed, origin);
+        self.take_over(engine, next, fed);
         self.relayed(said);
         self.ready(engine);
         self.engine_started(engine, &mut Vec::new());
@@ -270,26 +267,46 @@ impl Core {
 
     /// `next` prend la place de `engine` à l'échantillon `fed`, une fois
     /// donné ce que celui-ci avait à l'écran.
-    fn take_over(&mut self, engine: &mut Engine, next: Engine, fed: usize, origin: f64) {
+    fn take_over(&mut self, engine: &mut Engine, next: Engine, fed: usize) {
         let last = std::mem::replace(engine, next).give_back();
-        self.deliver(last, origin);
+        self.deliver(last);
+        self.settle();
         self.engine_from = fed;
         self.id_base = self.next_id;
     }
 
     /// Donne aux abonnés ce que le moteur a rendu ; son erreur, s'il s'est
     /// arrêté.
-    fn deliver(&mut self, events: Vec<SttEvent>, origin: f64) -> Option<String> {
+    fn deliver(&mut self, events: Vec<SttEvent>) -> Option<String> {
         let (events, failed) = self.shifted(events);
-        let lane = self.lane.is_some();
-        let (text, heard) = self.route(events, lane);
-        for (_, tap) in &self.taps {
-            tap.heard(&heard, origin);
-        }
+        self.give(events);
+        failed
+    }
+
+    /// Le moteur est parti sans confirmer ces phrases : leur dernier texte
+    /// devient définitif, pour les pages comme pour l'assistant, qui l'attend.
+    fn settle(&mut self) {
+        let ended = [Writer::Conversation, Writer::Flow]
+            .into_iter()
+            .flat_map(|writer| self.owners.unconfirmed(writer))
+            .collect();
+        self.give(ended);
+    }
+
+    /// Donne ces phrases de l'écoute à ses abonnés.
+    fn give(&mut self, events: Vec<SttEvent>) {
+        let (text, heard) = self.route(events, self.lane.is_some());
+        self.tell_heard(&heard);
         if let Some(lane) = &mut self.lane {
+            let origin = self.origin.unwrap_or_default();
             lane.write(text, origin, self.links.t0.elapsed().as_secs_f64());
         }
-        failed
+    }
+
+    fn tell_heard(&self, heard: &[Recognized]) {
+        for (_, tap) in &self.taps {
+            tap.heard(heard, self.origin.unwrap_or_default());
+        }
     }
 
     /// Un modèle de cet ordinateur a pris la suite : pourquoi.
@@ -336,6 +353,8 @@ impl Core {
         if let (Some(registry), Some(id)) = (&self.links.registry, self.links.id) {
             registry.closed(id);
         }
+        // Après un plantage, un second n'empêcherait pas de dire le premier.
+        crash_of(|| self.settle());
         for (who, subscriber) in self.links.joins.try_iter().collect::<Vec<_>>() {
             self.add(who, subscriber);
         }
@@ -410,14 +429,13 @@ impl Core {
         (who, subscriber): (Who, Subscriber),
         engine: &mut Engine,
         fed: usize,
-        origin: Option<f64>,
         out: &mut Vec<SttEvent>,
     ) {
         let lane = matches!(subscriber.kind, Kind::Lane(_));
         self.add(who, subscriber);
         if let Some(lane) = self.lane.as_mut().filter(|_| lane) {
             lane.joined(fed);
-            if let Some(origin) = origin {
+            if let Some(origin) = self.origin {
                 lane.set_origin(origin);
             }
             self.ready(engine);
@@ -429,13 +447,7 @@ impl Core {
 
     /// Un abonné part, d'autres restent : ses phrases inachevées passent à
     /// l'autre page, la coupe suit ceux qui restent.
-    fn leave(
-        &mut self,
-        who: Who,
-        engine: &mut Engine,
-        origin: Option<f64>,
-        out: &mut Vec<SttEvent>,
-    ) -> Left {
+    fn leave(&mut self, who: Who, engine: &mut Engine, out: &mut Vec<SttEvent>) -> Left {
         self.wants.retain(|(w, ..)| *w != who);
         match who {
             Who::Lane => {
@@ -446,20 +458,24 @@ impl Core {
                 self.engine_started(engine, &mut waiting);
                 let (waiting, _) = self.shifted(waiting);
                 let (last, heard) = self.route(waiting, lane.is_some());
-                if let Some(origin) = origin {
-                    for (_, tap) in &self.taps {
-                        tap.heard(&heard, origin);
-                    }
-                }
+                self.tell_heard(&heard);
                 self.owners.left(Writer::Conversation);
                 self.writes(false);
                 if let (Some(registry), Some(id)) = (&self.links.registry, self.links.id) {
                     registry.lane_left(id);
                 }
-                lane.map_or(Left::Done, |lane| Left::Lane(lane, origin, last))
+                lane.map_or(Left::Done, |lane| Left::Lane(lane, self.origin, last))
             }
             Who::Tap(_) => {
-                self.taps.retain(|(w, _)| *w != who);
+                // Ses phrases qui attendent encore leurs voix, dont elle ne
+                // saurait plus rien : leur texte est définitif pour elle.
+                let ended = self.owners.unconfirmed(Writer::Flow);
+                let ended: Vec<Recognized> = ended
+                    .map(|event| Recognized { event, write: true })
+                    .collect();
+                for (_, tap) in self.taps.extract_if(.., |(w, _)| *w == who) {
+                    tap.heard(&ended, self.origin.unwrap_or_default());
+                }
                 self.owners.left(Writer::Flow);
                 self.engine_started(engine, out);
                 Left::Done
@@ -554,7 +570,7 @@ impl Core {
             std::thread::sleep(TICK);
             let mut out = Vec::new();
             for joining in self.links.joins.try_iter().collect::<Vec<_>>() {
-                self.join(joining, &mut engine, sound.fed, sound.origin, &mut out);
+                self.join(joining, &mut engine, sound.fed, &mut out);
             }
             for leave in self.links.leaves.try_iter().collect::<Vec<_>>() {
                 if leave.last {
@@ -566,7 +582,7 @@ impl Core {
                     last = Some(leave.left);
                     break;
                 }
-                let left = self.leave(leave.who, &mut engine, sound.origin, &mut out);
+                let left = self.leave(leave.who, &mut engine, &mut out);
                 let _ = leave.left.send(left);
             }
             if last.is_some() {
@@ -582,11 +598,12 @@ impl Core {
             if let Some(lane) = &self.lane {
                 lane.level(peak);
             }
-            let started = sound.origin.is_some();
             let Some(origin) = sound.keep_time(self.links.t0.elapsed().as_secs_f64(), now) else {
                 continue;
             };
-            if let Some(lane) = self.lane.as_ref().filter(|_| !started) {
+            if self.origin.replace(origin).is_none()
+                && let Some(lane) = &self.lane
+            {
                 lane.set_origin(origin);
             }
             sound.blocks(|block| {
@@ -611,12 +628,12 @@ impl Core {
                 self.owners.left(Writer::Conversation);
             }
             self.conversation = conversation;
-            let trouble = match self.deliver(out, origin) {
+            let trouble = match self.deliver(out) {
                 Some(error) => Some(Trouble::Stopped(error)),
                 None => (engine.mute() && !self.relay_failed).then_some(Trouble::Silent),
             };
             if let Some(trouble) = trouble
-                && let Err(error) = self.replace(&mut engine, trouble, sound.fed, origin)
+                && let Err(error) = self.replace(&mut engine, trouble, sound.fed)
             {
                 // La séance apprend les voix : relancée, elle les reconnaît.
                 if let Some(lane) = &mut self.lane {
@@ -625,7 +642,7 @@ impl Core {
                 return Err(error);
             }
         }
-        self.finish(engine, sound.origin, sound.position());
+        self.finish(engine, sound.position());
         if let Some(left) = last {
             let _ = left.send(Left::Done);
         }
@@ -634,12 +651,12 @@ impl Core {
 
     /// Arrêt : dernières voix de la voie, puis derniers segments du moteur
     /// (coupés par voix), phrase traduite en cours.
-    fn finish(&mut self, mut engine: Engine, origin: Option<f64>, position: f64) {
+    fn finish(&mut self, mut engine: Engine, position: f64) {
         // Gemini : la phrase en cours est demandée d'abord, les deux attentes
         // se recouvrent.
         engine.ask_the_end();
         if let Some(lane) = &mut self.lane {
-            lane.close_voices(origin);
+            lane.close_voices(self.origin);
         }
         let last = match &self.lane {
             Some(lane) => lane.voices(self.engine_from, |v| engine.finish(v, position)),
@@ -648,11 +665,7 @@ impl Core {
         let (last, _) = self.shifted(last);
         let lane = self.lane.is_some();
         let (lane_text, heard) = self.route(last, lane);
-        if let Some(origin) = origin {
-            for (_, tap) in &self.taps {
-                tap.heard(&heard, origin);
-            }
-        }
+        self.tell_heard(&heard);
         if let Some(lane) = self.lane.take() {
             lane.write_last(lane_text, self.links.t0.elapsed().as_secs_f64());
         }
@@ -664,6 +677,7 @@ impl Core {
 mod tests {
     use std::sync::Weak;
 
+    use voxbridge_core::sync::LockExt as _;
     use voxbridge_core::transcript::Voice;
     use voxbridge_gemini::stt::TranscribeConfig;
     use voxbridge_gemini::turns::GeminiTurns;
@@ -701,6 +715,124 @@ mod tests {
             &heard.try_iter().collect::<Vec<_>>()[..],
             [TapEvent::Failed(e)] if e == crate::i18n::stopped_unexpectedly()
         ));
+    }
+
+    /// Phrase finie, que le moteur doit encore confirmer.
+    fn unconfirmed(id: u64, text: &str, start: f64) -> SttEvent {
+        SttEvent::Final {
+            id,
+            text: text.into(),
+            start: Some(start),
+            end: Some(start + 1.0),
+            provisional: true,
+        }
+    }
+
+    /// Phrases finies reçues par une voix : numéro, texte, provisoire, et si
+    /// c'est au flux de l'écrire.
+    fn ended(heard: &mpsc::Receiver<TapEvent>) -> Vec<(u64, String, bool, bool)> {
+        let events = heard.try_iter().filter_map(|event| match event {
+            TapEvent::Heard(texts) => Some(texts),
+            _ => None,
+        });
+        let ended = events.flatten().filter_map(|r| match r.event {
+            SttEvent::Final {
+                id,
+                text,
+                provisional,
+                ..
+            } => Some((id, text, provisional, r.write)),
+            _ => None,
+        });
+        ended.collect()
+    }
+
+    /// Le moteur s'arrête ou plante sans avoir confirmé une phrase : le texte
+    /// du direct devient définitif, une fois, pour la voix et dans la séance.
+    #[test]
+    fn a_sentence_a_lost_engine_never_confirmed_is_definitive() {
+        for crashes in [true, false] {
+            for with_lane in [true, false] {
+                let (mut core, heard, outside) = tapped();
+                let (conversation, _said) = outside.conversation();
+                if with_lane {
+                    core.add(Who::Lane, conversation);
+                    core.conversation = true;
+                }
+                core.or_failed(|core| {
+                    core.deliver(vec![
+                        unconfirmed(0, "Confirmé.", 0.0),
+                        unconfirmed(1, "Du direct.", 2.0),
+                        fin(0, "Confirmée.", 0.0),
+                        partial(2),
+                    ]);
+                    assert!(!crashes, "essai");
+                    Err("plus là".into())
+                });
+                let flow = !with_lane;
+                assert_eq!(
+                    ended(&heard),
+                    [
+                        (0, "Confirmé.".to_owned(), true, flow),
+                        (1, "Du direct.".to_owned(), true, flow),
+                        (0, "Confirmée.".to_owned(), false, flow),
+                        (1, "Du direct.".to_owned(), false, flow),
+                    ]
+                );
+                let entries = written(&outside.seance);
+                let entries: Vec<_> = entries
+                    .iter()
+                    .map(|e| (e.text.as_str(), e.provisional))
+                    .collect();
+                let both = [("Confirmée.", false), ("Du direct.", false)];
+                assert_eq!(entries, if with_lane { &both[..] } else { &[] });
+                assert!(
+                    outside
+                        .seance
+                        .transcript()
+                        .locked()
+                        .partial(Voice::Them)
+                        .is_none()
+                );
+            }
+        }
+    }
+
+    /// Un relais ne confirmera pas les phrases du moteur d'avant.
+    #[test]
+    fn a_relay_leaves_no_sentence_unconfirmed() {
+        let (mut core, heard, _outside) = tapped();
+        core.deliver(vec![unconfirmed(0, "Du direct.", 0.0)]);
+        let mut current = engine(mpsc::channel().1);
+        core.take_over(&mut current, engine(mpsc::channel().1), RATE);
+        let given = |provisional| (0, "Du direct.".to_owned(), provisional, true);
+        assert_eq!(ended(&heard), [given(true), given(false)]);
+    }
+
+    /// Une voix part avant que ses phrases soient confirmées : elle les garde,
+    /// et la Conversation qui reste n'écrit pas ce qui en vient plus tard.
+    #[test]
+    fn a_voice_that_leaves_keeps_its_unconfirmed_sentences() {
+        let (mut core, heard, outside) = tapped();
+        core.deliver(vec![unconfirmed(0, "Du direct.", 0.0)]);
+        let (conversation, _said) = outside.conversation();
+        core.add(Who::Lane, conversation);
+        core.conversation = true;
+        core.deliver(vec![unconfirmed(1, "À la Conversation.", 2.0)]);
+        let mut current = engine(mpsc::channel().1);
+        core.leave(Who::Tap(0), &mut current, &mut Vec::new());
+        assert_eq!(
+            ended(&heard),
+            [
+                (0, "Du direct.".to_owned(), true, true),
+                (1, "À la Conversation.".to_owned(), true, false),
+                (0, "Du direct.".to_owned(), false, true),
+            ]
+        );
+        core.deliver(vec![fin(0, "Trop tard.", 0.0), fin(1, "Confirmée.", 2.0)]);
+        let entries = written(&outside.seance);
+        assert_eq!(entries.len(), 1, "{entries:?}");
+        assert_eq!(entries[0].text, "Confirmée.");
     }
 
     /// Son de l'écoute d'essai, et son numéro dans le registre.
@@ -956,7 +1088,6 @@ mod tests {
     #[ignore = "modèles Silero, Sortformer et TitaNet, voix siwis"]
     fn a_failure_does_not_lose_the_voices() {
         use voxbridge_core::config::SpeakerEngine;
-        use voxbridge_core::sync::LockExt as _;
         use voxbridge_sherpa::asr::AsrModel;
         use voxbridge_sherpa::speakers::VoicePrint;
 
@@ -1034,8 +1165,7 @@ mod tests {
     fn a_silent_engine_nobody_relays_is_waited_for() {
         let (mut core, heard, _outside) = tapped();
         let mut current = engine(mpsc::channel().1);
-        core.replace(&mut current, Trouble::Silent, RATE, 0.0)
-            .unwrap();
+        core.replace(&mut current, Trouble::Silent, RATE).unwrap();
         assert!(core.relay_failed);
         assert_eq!(current.name(), "Gemini");
         assert!(heard.try_recv().is_err());
@@ -1047,11 +1177,12 @@ mod tests {
     fn a_sentence_on_screen_is_given_before_the_relay() {
         let (mut core, heard, _outside) = tapped();
         (core.id_base, core.next_id, core.engine_from) = (3, 5, 2 * RATE);
+        core.origin = Some(10.0);
         let (says, rx) = mpsc::channel();
         says.send(fin(2, "Bonjour à tous", 1.0)).unwrap();
         drop(says);
         let mut current = engine(rx);
-        core.take_over(&mut current, engine(mpsc::channel().1), 7 * RATE, 10.0);
+        core.take_over(&mut current, engine(mpsc::channel().1), 7 * RATE);
         assert_eq!(given(&heard), (Some(5), Some(13.0), true));
         assert!(heard.try_recv().is_err());
         assert_eq!((core.id_base, core.engine_from), (6, 7 * RATE));

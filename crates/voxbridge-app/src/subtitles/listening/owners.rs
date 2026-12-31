@@ -22,8 +22,8 @@ pub(super) enum Writer {
 #[derive(Debug, Default)]
 pub(super) struct Owners {
     /// Phrases inachevées : leur écrivain, et si elles sont finies
-    /// (provisoires).
-    open: BTreeMap<u64, (Writer, bool)>,
+    /// (provisoires), leur texte tel qu'il vaudra si rien ne le confirme.
+    open: BTreeMap<u64, (Writer, Option<SttEvent>)>,
 }
 
 /// Phrases inachevées suivies au plus (un partiel abandonné ne finit pas).
@@ -33,11 +33,11 @@ impl Owners {
     /// Écrivain de la phrase de `event` ; `conversation` : la Conversation
     /// écoute ce son en ce moment. Rien pour un message (pour tous).
     pub(super) fn writer(&mut self, event: &SttEvent, conversation: bool) -> Option<Writer> {
-        let (id, ended, definitive) = match event {
-            SttEvent::Partial { id, .. } => (*id, false, false),
+        let (id, definitive) = match event {
+            SttEvent::Partial { id, .. } => (*id, false),
             SttEvent::Final {
                 id, provisional, ..
-            } => (*id, true, !provisional),
+            } => (*id, !provisional),
             _ => return None,
         };
         let new = if conversation {
@@ -45,8 +45,10 @@ impl Owners {
         } else {
             Writer::Flow
         };
-        let open = self.open.entry(id).or_insert((new, false));
-        open.1 |= ended;
+        let open = self.open.entry(id).or_insert((new, None));
+        if let Some(text) = event.confirmed() {
+            open.1 = Some(text);
+        }
         let writer = open.0;
         if definitive {
             self.open.remove(&id);
@@ -64,10 +66,19 @@ impl Owners {
             Writer::Flow => Writer::Conversation,
         };
         for (writer, ended) in self.open.values_mut() {
-            if *writer == gone && !*ended {
+            if *writer == gone && ended.is_none() {
                 *writer = other;
             }
         }
+    }
+
+    /// Phrases finies que rien n'a encore confirmées, écrites par `writer` :
+    /// leur texte, définitif.
+    pub(super) fn unconfirmed(&self, writer: Writer) -> impl Iterator<Item = SttEvent> {
+        self.open
+            .values()
+            .filter(move |(by, _)| *by == writer)
+            .filter_map(|(_, text)| text.clone())
     }
 }
 

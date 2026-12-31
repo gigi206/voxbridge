@@ -49,6 +49,27 @@ impl SttEvent {
         }
     }
 
+    /// Phrase provisoire telle qu'elle vaut si aucun texte plus juste ne vient.
+    pub fn confirmed(&self) -> Option<Self> {
+        let Self::Final {
+            id,
+            text,
+            start,
+            end,
+            provisional: true,
+        } = self
+        else {
+            return None;
+        };
+        Some(Self::Final {
+            id: *id,
+            text: text.clone(),
+            start: *start,
+            end: *end,
+            provisional: false,
+        })
+    }
+
     /// Texte laissé tel quel dans une voie à traduire : il est aussi son
     /// propre original, pour que la vue « L'original » le montre comme les
     /// autres et que celui de la phrase d'avant ne reste pas à l'écran.
