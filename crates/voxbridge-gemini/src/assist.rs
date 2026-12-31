@@ -274,9 +274,10 @@ fn whole_answer(body: &str) -> Result<Value, TextError> {
 }
 
 /// L'erreur que dit `v`, ou qu'il est (`"object": "error"`) ; une réponse juste
-/// peut porter `"error": null`.
+/// peut en porter une vide (`"error": null`).
 fn said_error(v: &Value) -> Option<&Value> {
-    let inside = v.get("error").filter(|e| !e.is_null());
+    let empty = [json!(null), json!(false), json!(""), json!({})];
+    let inside = v.get("error").filter(|e| !empty.contains(e));
     inside.or_else(|| (v["object"] == "error").then_some(v))
 }
 
@@ -2164,7 +2165,7 @@ pub(crate) mod tests {
         let json = |body: Value| Reply::Http(200, "application/json", body.to_string());
         let failure = json!({"error": {"code": 502, "message": "Panne pour cle-mistral"}});
         let read = r#"{"fiches":[{"type":"terme","replique":2,"texte":"Lu."}]}"#;
-        let answer = |message: Value| json!({"error": null, "choices": [{"message": message}]});
+        let answer = |message: Value| json!({"error": "", "choices": [{"message": message}]});
         let unsupported = json!({"error": {"code": 400, "message": "response_format: no"}});
         let bare = json!({"object": "error", "message": "Surchargé", "code": 503});
         let unpaid = json!({"error": {"code": 402, "message": "Insufficient credits"}});
