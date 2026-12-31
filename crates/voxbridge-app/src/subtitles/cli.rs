@@ -16,6 +16,7 @@ use voxbridge_core::transcript::{Track, Transcript, Voice};
 use voxbridge_sherpa::diarize::GPU_BUILD;
 
 use super::{SOUND_HOLD, SOUND_PEAK, Source, SubtitleEvent, SubtitleSettings, Subtitles};
+use crate::language_names::lang_name;
 use crate::seance::{Seance, lock_transcript};
 use crate::terminal::{say, tell};
 use crate::{exports, monitor, secrets, settings};
@@ -197,6 +198,45 @@ fn tsv(t: &Transcript) -> String {
     out
 }
 
+/// Ce que la commande écoute, distingue et traduit, dit avant de commencer ;
+/// `them` : le son d'une application est écouté.
+fn opening(settings: &SubtitleSettings, them: bool) -> Vec<String> {
+    let mut lines = Vec::new();
+    for (voice, source, lang) in &settings.voices {
+        let what = match source {
+            Source::App(app) => format!("application « {app} »"),
+            Source::Mic(Some(mic)) => format!("micro {mic}"),
+            Source::Mic(None) => "micro par défaut".into(),
+        };
+        let lang = if lang.is_auto() {
+            "automatique".into()
+        } else {
+            lang_name(lang)
+        };
+        lines.push(format!("{} : {what}, langue : {lang}", voice.label()));
+    }
+    if settings.speakers && them {
+        let how = match (settings.speaker_engine, settings.speakers_gpu) {
+            (SpeakerEngine::Light, _) => "empreinte par phrase",
+            (SpeakerEngine::Precise, true) => "suivi en continu, carte graphique",
+            (SpeakerEngine::Precise, false) => "suivi en continu, processeur",
+        };
+        lines.push(format!(
+            "Interlocuteur : plusieurs voix distinguées ({how})"
+        ));
+    }
+    if let Some(lang) = settings.translate.as_ref().filter(|_| them) {
+        let by = if settings.engine == SubtitleEngine::Gemini {
+            &settings.translate_model
+        } else {
+            "Hy-MT3 sur cette machine"
+        };
+        let lang = lang_name(lang);
+        lines.push(format!("Interlocuteur : traduit en {lang}, par {by}"));
+    }
+    lines
+}
+
 /// Service branché sur la session (assistant) : appelé à chaque passage de
 /// la boucle (≈ 100 ms), puis arrêté avant la fin de la session.
 pub(crate) trait Companion {
@@ -230,29 +270,8 @@ pub(crate) fn run_with(
             Source::App(app) => Some(app.clone()),
             Source::Mic(_) => None,
         });
-    for (voice, source, lang) in &settings.voices {
-        let what = match source {
-            Source::App(app) => format!("application « {app} »"),
-            Source::Mic(Some(mic)) => format!("micro {mic}"),
-            Source::Mic(None) => "micro par défaut".into(),
-        };
-        tell!("{} : {what}, langue {}", voice.label(), lang.as_str());
-    }
-    if settings.speakers && app.is_some() {
-        let how = match (settings.speaker_engine, settings.speakers_gpu) {
-            (SpeakerEngine::Light, _) => "empreinte par phrase",
-            (SpeakerEngine::Precise, true) => "suivi en continu, carte graphique",
-            (SpeakerEngine::Precise, false) => "suivi en continu, processeur",
-        };
-        tell!("Interlocuteur : plusieurs voix distinguées ({how})");
-    }
-    if let Some(lang) = settings.translate.as_ref().filter(|_| app.is_some()) {
-        let by = if settings.engine == SubtitleEngine::Gemini {
-            settings.translate_model.clone()
-        } else {
-            "Hy-MT3, sur cette machine".to_owned()
-        };
-        tell!("Interlocuteur : traduit en {} ({by})", lang.as_str());
+    for line in opening(&settings, app.is_some()) {
+        tell!("{line}");
     }
     let settings_voices = settings.voices.clone();
     let stop = monitor::stop_flag()?;
@@ -393,19 +412,22 @@ fn tell_events(events: &mpsc::Receiver<SubtitleEvent>, at: f64) -> usize {
     failed
 }
 
-/// Dernier texte et nom affichés par segment (voie, id) : le nom change quand
-/// une voix est confirmée.
+/// Ce qui est affiché de chaque segment (voie, id) : son texte, son nom, qui
+/// change quand une voix est confirmée, et s'il est provisoire.
 #[derive(Default)]
-struct Shown(BTreeMap<(Track, u64), (String, String)>);
+struct Shown(BTreeMap<(Track, u64), (String, String, bool)>);
 
 impl Shown {
-    /// Lignes des phrases nouvelles ou réécrites depuis le dernier appel.
+    /// Lignes des phrases nouvelles, réécrites, devenues définitives ou
+    /// retirées (sans texte finalement) depuis le dernier appel.
     fn news(&mut self, t: &Transcript) -> Vec<String> {
         let mut lines = Vec::new();
-        for e in t.entries().iter().filter(|e| !e.text.is_empty()) {
+        for e in t.entries() {
             let label = t.label(e);
-            let said = (e.text.clone(), label.clone());
-            if self.0.get(&(e.track, e.id)) == Some(&said) {
+            let said = (e.text.clone(), label.clone(), e.provisional);
+            let before = self.0.get(&(e.track, e.id));
+            let never_read = before.is_none_or(|(text, ..)| text.is_empty());
+            if before == Some(&said) || (e.text.is_empty() && never_read) {
                 continue;
             }
             self.0.insert((e.track, e.id), said);
@@ -413,8 +435,13 @@ impl Shown {
                 (Some(s), Some(end)) => format!("{s:7.2} → {end:7.2}"),
                 _ => "      ?".into(),
             };
-            let tag = if e.provisional { " (provisoire)" } else { "" };
-            lines.push(format!("{label:16} ({span}){tag} {}", e.text));
+            let tag = match (e.text.is_empty(), e.provisional) {
+                (true, _) => " (retirée)",
+                (false, true) => " (provisoire)",
+                (false, false) => "",
+            };
+            let line = format!("{label:16} ({span}){tag} {}", e.text);
+            lines.push(line.trim_end().to_owned());
         }
         lines
     }
@@ -425,19 +452,20 @@ mod tests {
     use super::*;
     use voxbridge_core::stt::SttEvent;
 
+    fn say(t: &mut Transcript, id: u64, text: &str, provisional: bool) {
+        let event = SttEvent::Final {
+            id,
+            text: text.into(),
+            start: Some(id as f64),
+            end: Some(id as f64 + 1.0),
+            provisional,
+        };
+        t.apply(Voice::Them, &event, 5.0);
+    }
+
     /// Ce que l'arrêt réécrit ou ajoute se montre, et rien d'autre.
     #[test]
     fn only_new_or_rewritten_sentences_are_shown() {
-        fn say(t: &mut Transcript, id: u64, text: &str, provisional: bool) {
-            let event = SttEvent::Final {
-                id,
-                text: text.into(),
-                start: Some(id as f64),
-                end: Some(id as f64 + 1.0),
-                provisional,
-            };
-            t.apply(Voice::Them, &event, 5.0);
-        }
         let (mut t, mut shown) = (Transcript::default(), Shown::default());
         say(&mut t, 0, "Bonjour.", false);
         say(&mut t, 1, "On commence", true);
@@ -449,6 +477,51 @@ mod tests {
         let ends = ["On commence demain.", "Merci."];
         assert_eq!(news.len(), 2, "{news:?}");
         assert!(news.iter().zip(ends).all(|(line, end)| line.ends_with(end)));
+    }
+
+    /// Une phrase affichée provisoire a toujours une suite : la définitive,
+    /// même au texte inchangé, ou « (retirée) » si elle n'a plus de texte.
+    #[test]
+    fn a_provisional_sentence_is_always_followed_up() {
+        let (mut t, mut shown) = (Transcript::default(), Shown::default());
+        say(&mut t, 0, "À jeudi.", true);
+        say(&mut t, 1, "Euh", true);
+        say(&mut t, 2, "", true);
+        let ends = |news: Vec<String>| {
+            let end = |line: &String| line.split_once(')').unwrap().1.trim().to_owned();
+            news.iter().map(end).collect::<Vec<_>>()
+        };
+        let first = ["(provisoire) À jeudi.", "(provisoire) Euh"];
+        assert_eq!(ends(shown.news(&t)), first);
+        say(&mut t, 0, "À jeudi.", false);
+        say(&mut t, 1, "", false);
+        say(&mut t, 2, "", false);
+        assert_eq!(ends(shown.news(&t)), ["À jeudi.", "(retirée)"]);
+        assert!(shown.news(&t).is_empty());
+    }
+
+    /// Les langues sont nommées, pas montrées par leur code.
+    #[test]
+    fn the_opening_names_the_languages() {
+        let mut cfg = voxbridge_core::config::AppConfig::default();
+        cfg.subtitles.app = Some("Firefox".into());
+        cfg.subtitles.app_language = Lang::new("en-US");
+        cfg.subtitles.mic_enabled = true;
+        cfg.subtitles.mic_language = Lang::new("fr");
+        cfg.subtitles.engine = SubtitleEngine::Nemotron;
+        cfg.subtitles.translate = true;
+        cfg.subtitles.translate_language = Lang::new("en");
+        assert_eq!(
+            opening(&SubtitleSettings::from_config(&cfg), true),
+            [
+                "Interlocuteur : application « Firefox », langue : anglais (États-Unis)",
+                "Moi : micro par défaut, langue : français",
+                "Interlocuteur : traduit en anglais, par Hy-MT3 sur cette machine",
+            ]
+        );
+        cfg.subtitles.app_language = Lang::new("auto");
+        let lines = opening(&SubtitleSettings::from_config(&cfg), true);
+        assert!(lines[0].ends_with(", langue : automatique"), "{lines:?}");
     }
 
     /// Lu à l'arrêt aussi : un avis de la fin est dit, une voie en échec
