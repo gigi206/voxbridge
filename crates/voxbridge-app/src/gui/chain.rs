@@ -513,6 +513,12 @@ mod tests {
         use voxbridge_core::config::{Capability, ServiceConfig, ServiceModel, TriageProtocol};
         let ctx = egui::Context::default();
         let mut app = crate::gui::drawing::isolated_app(&ctx);
+        // Avec sa clé, Gemini pourrait servir ailleurs.
+        app.keys = crate::gui::keys::KeyStore::new(
+            |_, _| Ok(Some(("k".into(), crate::secrets::KeySource::Keyring))),
+            || {},
+        );
+        assert!(app.keys.get(&crate::secrets::KeyId::Gemini).is_some());
         let model = |id: &str, capability| ServiceModel {
             id: id.into(),
             capability,
