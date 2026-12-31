@@ -273,9 +273,11 @@ fn whole_answer(body: &str) -> Result<Value, TextError> {
     }
 }
 
-/// L'erreur que dit `v` ; une réponse juste peut porter `"error": null`.
+/// L'erreur que dit `v`, ou qu'il est (`"object": "error"`) ; une réponse juste
+/// peut porter `"error": null`.
 fn said_error(v: &Value) -> Option<&Value> {
-    v.get("error").filter(|e| !e.is_null())
+    let inside = v.get("error").filter(|e| !e.is_null());
+    inside.or_else(|| (v["object"] == "error").then_some(v))
 }
 
 /// Fiches d'une réponse `generateContent`. Une fiche mal formée est écartée,
@@ -358,11 +360,18 @@ fn cards_from_text(text: &str) -> Result<Vec<RawCard>, TextError> {
 /// aurait été.
 fn stream_error(error: &Value, data: &str) -> TextError {
     match error["code"].as_u64().and_then(|c| u16::try_from(c).ok()) {
+        Some(402) => unpaid(data),
         Some(status @ 400..600) => http_error(status, data),
         // La demande elle-même est refusée : elle le resterait ailleurs.
         _ if error["type"] == "invalid_request_error" => TextError::Protocol(body_error(data)),
         _ => TextError::Server(body_error(data)),
     }
+}
+
+/// Le service demande un paiement (HTTP 402) : modèle refusé, retenu comme tel.
+fn unpaid(body: &str) -> TextError {
+    let (pay, why) = (needs_payment(), reason(&body_error(body)));
+    TextError::Refused(tr!("gemini_assist.refused"))
 }
 
 /// Texte d'un événement `data:` du flux.
@@ -380,8 +389,8 @@ pub fn stream_text(data: &str) -> Result<String, TextError> {
 pub fn chat_stream_text(data: &str) -> Result<String, TextError> {
     let value: Value =
         serde_json::from_str(data).map_err(|e| TextError::Protocol(wording::event(&e)))?;
-    if said_error(&value).is_some() || value["object"] == "error" {
-        return Err(stream_error(&value["error"], data));
+    if let Some(error) = said_error(&value) {
+        return Err(stream_error(error, data));
     }
     said(
         &value,
@@ -1078,9 +1087,7 @@ impl Client {
             ));
         }
         if status == 402 {
-            let pay = needs_payment();
-            let why = reason(&body_error(&self.refusal(response.into_body(), cancel)?));
-            return Err(TextError::Refused(tr!("gemini_assist.refused")));
+            return Err(unpaid(&self.refusal(response.into_body(), cancel)?));
         }
         self.accepted(response, cancel)
     }
@@ -2159,17 +2166,22 @@ pub(crate) mod tests {
         let read = r#"{"fiches":[{"type":"terme","replique":2,"texte":"Lu."}]}"#;
         let answer = |message: Value| json!({"error": null, "choices": [{"message": message}]});
         let unsupported = json!({"error": {"code": 400, "message": "response_format: no"}});
-        let fake = fake(vec![
-            json(failure.clone()),
-            json(answer(json!({"content": read}))),
-            json(failure),
-            json(unsupported),
-        ]);
+        let bare = json!({"object": "error", "message": "Surchargé", "code": 503});
+        let unpaid = json!({"error": {"code": 402, "message": "Insufficient credits"}});
+        let mut replies = Vec::new();
+        for failed in [&failure, &bare, &unpaid] {
+            replies.push(json(failed.clone()));
+            replies.push(json(answer(json!({"content": read}))));
+        }
+        replies.extend([json(failure), json(unsupported)]);
+        let fake = fake(replies);
         let go = AtomicBool::new(false);
-        let chain = vec![chat_target(&fake, "choisi"), chat_target(&fake, "secours")];
-        let (c, _) = mixed(&fake, chain, vec![]);
-        assert_eq!(c.cards("p", &go).unwrap()[0].text, "Lu.");
-        assert_eq!(fake.seen.lock().unwrap().len(), 2);
+        for tried in [2, 4, 6] {
+            let chain = vec![chat_target(&fake, "choisi"), chat_target(&fake, "secours")];
+            let (c, _) = mixed(&fake, chain, vec![]);
+            assert_eq!(c.cards("p", &go).unwrap()[0].text, "Lu.");
+            assert_eq!(fake.seen.lock().unwrap().len(), tried);
+        }
         // Sans secours : la raison du service, sans la clé qu'elle recopie.
         let (c, _) = mixed(&fake, vec![chat_target(&fake, "choisi")], vec![]);
         let why = c.cards("p", &go).unwrap_err().to_string();
