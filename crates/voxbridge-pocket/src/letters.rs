@@ -246,6 +246,8 @@ pub(crate) fn spell(word: &str) -> String {
 /// page 42 »).
 const COUNTED: &str = "années?|journées?|nuits?|semaines?|fois|personnes?|cuillères?|cuillerées?|pincées?|gousses?|gouttes?|tranches?|tasses?|boîtes?|bouteilles?|feuilles?|branches?|bottes?|noix|carottes?|pommes?|tomates?|courgettes?|aubergines?|échalotes?|oranges?|étoiles?";
 
+const HOURS: &str = "heures?|h|minutes?|min";
+
 type Rule = (Regex, Box<dyn Fn(&Captures, &str) -> String + Send + Sync>);
 fn rule(p: &str, f: impl Fn(&Captures) -> String + Send + Sync + 'static) -> Rule {
     rule_before(p, move |c, _| f(c))
@@ -743,13 +745,13 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             },
         ),
         // « 230 V 50 Hz » : des volts, laissés à leur unité ; pas « 2024 V2 ».
-        rule(r"(\d~)?\b([vV]\.?~)(\d+(?:\.\d+)*)\b", |c| {
-            let before = c.get(1).map_or("", |m| m.as_str());
-            if !before.is_empty() && c[2].starts_with('V') && c[2].ends_with(char::is_whitespace) {
-                return c[0].into();
-            }
-            format!("{before}version {}", version(&c[3]))
-        }),
+        rule(
+            r"\d~V\.?\s\d+(?:~V\.?\s\d+)*\b|\b[vV]\.?~(\d+(?:\.\d+)*)\b",
+            |c| match c.get(1) {
+                Some(number) => format!("version {}", version(number.as_str())),
+                None => c[0].into(),
+            },
+        ),
         // Milliers et décimales au point : « 1.500 € », « 3.5 km ».
         rule(r"\b\d+(?:\.\d+)+", |c| {
             if rules::dotted_thousands(&c[0]) {
@@ -788,17 +790,6 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         // Intervalles, avant que les heures, unités et monnaies n'écrivent
         // le second nombre en mots (« 10-20 km »).
         rule(r"(\d)~[-–](\d)", |c| format!("{} à {}", &c[1], &c[2])),
-        // « 1 à 2 fois », « 1 ou 2 heures » ; pas « 0,1 à 2 fois », ni « la zone
-        // 1 à 2 minutes du centre ».
-        rule(
-            &format!(
-                r"(\d[,.]|\d~à~|[nN][°º]~|\b(?:[eé]tage|[éÉ]tape|[gG]roupe|[hH]all|[lL]igne|[lL]ot|[nN]iveau|[pP]orte|[qQ]uai|[tT]erminal|[zZ]one) )?\b1 (à|ou) (\d+~(?:{COUNTED}|parts|heures?|h|minutes?|min|secondes?|tonnes?)\b)"
-            ),
-            |c| match c.get(1) {
-                Some(_) => c[0].into(),
-                None => format!("une {} {}", &c[2], &c[3]),
-            },
-        ),
         rule(r"\b4[x×]4\b", |_| "quatre quatre".into()),
         // « 1920×1080 ».
         rule(r"(\d{3})[×x](\d{3})", |c| {
@@ -811,6 +802,25 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         ),
         rule(r"(\d)~[×x*]~(\d)", |c| format!("{} fois {}", &c[1], &c[2])),
         rule(r"~×~", |_| " fois ".into()),
+        // « 1 à 2 fois », « 1 ou 2 heures » ; pas « 0,1 à 2 fois », ni « le lot
+        // 1 ou 2 tonnes ».
+        rule(
+            &format!(
+                r"(\d[,.]|\d~à~|[nN][°º]~|\b(?:[eé]tage|[éÉ]tape|[gG]roupe|[hH]all|[lL]igne|[lL]ot|[nN]iveau|[pP]orte|[qQ]uai|[tT]erminal|[zZ]one) )?\b1 ((?:à|ou) \d+~(?:{COUNTED}|parts|secondes?|tonnes?)|ou \d+~(?:{HOURS}))\b"
+            ),
+            |c| match c.get(1) {
+                Some(_) => c[0].into(),
+                None => format!("une {}", &c[2]),
+            },
+        ),
+        // « De 1 à 2 heures », « cuire 1 à 2 min » : après un mot qui ne se
+        // numérote pas ; « Ligue 1 à 21 heures » est un rendez-vous.
+        rule(
+            &format!(
+                r"(^|[.,;:!?…(«]~|\b(?i:de|dans|en|sous|après|avant|pendant|durant|environ|puis|encore|fois|faut|dure|prend|compte[rz]|attendre|attendez|cuire|bouillir|mijoter|reposer) )1 à (\d+~(?:{HOURS})\b)"
+            ),
+            |c| format!("{}une à {}", &c[1], &c[2]),
+        ),
         // « 1h5m30s » : des minutes, pas des mètres.
         rule(r"\b(\d+)~h~(\d{1,2})~m(\d|\b)", |c| {
             let head = format!("{} h", &c[1]);
@@ -846,31 +856,30 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             },
         ),
         // Heures (féminin, zéro de tête muet).
-        rule(
-            r"\b24~[hH](?:eures?)?~/~24\b(?:~[hH](?:eures?)?\b)?",
-            |_| "vingt-quatre heures sur vingt-quatre".into(),
-        ),
+        rule(r"\b24~[hH](?:eures?)?~/~24(?:~[hH](?:eures?)?)?\b", |_| {
+            "vingt-quatre heures sur vingt-quatre".into()
+        }),
         // « 6j/7 », « 7 j/7 j », pas « à 6 j/7 j ».
-        rule_before(
-            r"\b([5-7])~[jJ](ours?)?~/~7\b(~j(ours?)?\b)?",
-            |c, after| {
-                let said = format!("{} jours sur sept", &c[1]);
-                let Some(last) = c.get(3) else {
-                    return said;
-                };
-                // « 7j/7 jours fériés compris », « 7j/7 j'ouvre » : la suite de
-                // la phrase. « 5 jours/7 jours » : deux durées.
-                let next = match c.get(4) {
-                    Some(_) => &c[1] == "7" || c.get(2).is_none(),
-                    None => after.starts_with(['\'', '’']),
-                };
-                match &c[1] {
-                    _ if next => said + last.as_str(),
-                    "7" => said,
-                    _ => c[0].into(),
+        rule_before(r"\b([5-7])~[jJ](ours?)?~/~7(~j(ours?)?)?\b", |c, after| {
+            let said = format!("{} jours sur sept", &c[1]);
+            let Some(last) = c.get(3) else {
+                return said;
+            };
+            // « 7j/7 jours fériés compris », « 7j/7 j'ouvre » : la suite de
+            // la phrase. « 5 jours/7 jours » : deux durées.
+            let next = match c.get(4) {
+                Some(_) => {
+                    after.trim_start().starts_with(char::is_alphabetic)
+                        && (&c[1] == "7" || c.get(2).is_none())
                 }
-            },
-        ),
+                None => after.starts_with(['\'', '’']),
+            };
+            match &c[1] {
+                _ if next => said + last.as_str(),
+                "7" => said,
+                _ => c[0].into(),
+            }
+        }),
         rule(
             r"\b<N>~[hH](?:~([0-5]\d)(?:~min(~\d{1,2}~s\b)?)?)?\b",
             |c| {
