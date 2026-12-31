@@ -987,7 +987,7 @@ impl VoxApp {
     }
 
     /// Le bouton à maintenir et le niveau du micro.
-    fn trial_controls(&mut self, ui: &mut Ui) {
+    pub(super) fn trial_controls(&mut self, ui: &mut Ui) {
         let p = pal();
         let d = &self.dictation;
         let enabled = self.cfg.dictation.enabled;

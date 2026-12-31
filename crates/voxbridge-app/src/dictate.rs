@@ -197,6 +197,9 @@ pub fn run(args: DictateArgs) -> Result<()> {
                 DictationEvent::Ignored => {
                     say!("[{at:6.2}] appui ignoré");
                 }
+                DictationEvent::AlreadyStopped => {
+                    say!("[{at:6.2}] déjà arrêté par le silence");
+                }
                 DictationEvent::Listening => {
                     say!("[{at:6.2}] écoute");
                 }

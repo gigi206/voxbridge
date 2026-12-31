@@ -72,6 +72,8 @@ pub(super) struct Waiting {
     lost: bool,
     /// Mains libres : l'écoute s'est arrêtée d'elle-même.
     pub stopped_alone: Option<Instant>,
+    /// Un appui a redemandé cet arrêt : il n'ouvre rien, à dire.
+    pub same_stop: bool,
     pub update: Option<Box<Update>>,
     pub models_changed: bool,
     pub quit: bool,
@@ -125,8 +127,11 @@ impl Waiting {
         };
         meant.filter(|cmd| {
             let Cmd::Press(press) = cmd else { return true };
-            let same_stop = self.stopped_alone.take_if(|_| press.hands_free(base));
-            same_stop.is_none_or(|t| press.at.saturating_duration_since(t) > SAME_STOP)
+            let stopped = self.stopped_alone.take_if(|_| press.hands_free(base));
+            let again = |t| press.at.saturating_duration_since(t) <= SAME_STOP;
+            let same_stop = stopped.is_some_and(again);
+            self.same_stop |= same_stop;
+            !same_stop
         })
     }
 
@@ -337,7 +342,8 @@ mod tests {
         };
         let mut waiting = stopped();
         assert!(!opens(&mut waiting, 200));
-        assert!(opens(&mut waiting, 400));
+        assert!(std::mem::take(&mut waiting.same_stop));
+        assert!(opens(&mut waiting, 400) && !waiting.same_stop);
         assert!(opens(&mut stopped(), 800));
         // Arrêté par un appui : le suivant ouvre, si proche soit-il.
         assert!(opens(&mut Waiting::default(), 200));

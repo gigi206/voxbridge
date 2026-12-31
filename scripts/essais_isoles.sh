@@ -31,6 +31,7 @@ voxbridge-app subtitles::listening::run::tests::a_failure_does_not_lose_the_voic
 voxbridge-app gui::drawing::every_screen_is_drawn_in_every_language
 voxbridge-app llama::port::tests::a_confined_app_receives_nothing
 voxbridge-app gui::chain::tests::a_removed_service_does_not_block_a_ready_relay
+voxbridge-app gui::dictation::tests::the_trial_button_is_held_with_the_keyboard
 voxbridge-app gui::record::tests::a_recording_armed_before_the_start_goes_on
 voxbridge-app gui::translation::tests::a_setting_that_cannot_serve_yet_leaves_the_translation_running
 voxbridge-app reader::tests::rate_change_reopens_the_stream

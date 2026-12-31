@@ -235,6 +235,7 @@ impl DictationUi {
                 DictationEvent::Ignored => {
                     self.notice = Some(tr!("dictation.press_ignored").into());
                 }
+                DictationEvent::AlreadyStopped => {}
                 DictationEvent::Notice(n) => self.notice = Some(n),
                 // Plantée, elle repart à l'appui suivant.
                 DictationEvent::Failed(e) | DictationEvent::Stopped(e) => {
@@ -319,11 +320,9 @@ impl VoxApp {
     /// Démarre, met à jour ou arrête le service selon les réglages, puis lit
     /// ses événements (appelé à chaque image).
     pub(super) fn drain_dictation(&mut self, ctx: &egui::Context) {
-        // Le bouton d'essai n'est plus tenu (page quittée au clavier, souris
-        // levée ailleurs) : sa page ne le relâcherait pas, le micro resterait
-        // ouvert.
-        if self.dictation.trial_down
-            && (self.page != Page::Dictation || !ctx.input(|i| i.pointer.primary_down()))
+        // Le bouton d'essai n'est plus tenu (page quittée au clavier, fenêtre
+        // cachée) : sa page ne le relâcherait pas, le micro resterait ouvert.
+        if self.dictation.trial_down && (self.page != Page::Dictation || !crate::kit::holding(ctx))
         {
             self.dictation.trial_button(false);
         }
@@ -417,5 +416,52 @@ mod tests {
         d.read_events();
         assert!(d.phase == Phase::Unavailable && !d.authorizing);
         assert_eq!(d.error.as_deref(), Some("plantée"));
+    }
+
+    /// Espace tenue sur le bouton d'essai : un appui à l'enfoncement, un
+    /// relâchement à la fin, quoi que la fenêtre relève entre deux images. La
+    /// page quittée le relâche aussi.
+    #[test]
+    #[ignore = "réglages vides, hors de la session"]
+    fn the_trial_button_is_held_with_the_keyboard() {
+        use egui::Key::{self, Space, Tab};
+        let ctx = egui::Context::default();
+        let mut app = crate::gui::drawing::isolated_app(&ctx);
+        let (service, pressed) = DictationService::recorded();
+        app.cfg.dictation.enabled = true;
+        app.dictation.service = Some(service);
+        app.dictation.phase = Phase::Ready;
+        app.page = Page::Dictation;
+        let frame = |app: &mut VoxApp, key: Option<(Key, bool)>| {
+            let event = |(key, pressed)| egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed,
+                repeat: false,
+                modifiers: Default::default(),
+            };
+            let input = egui::RawInput {
+                events: key.map(event).into_iter().collect(),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                app.drain_dictation(ui.ctx());
+                if app.page == Page::Dictation {
+                    app.trial_controls(ui);
+                }
+            });
+            output.textures_delta.clear();
+            pressed()
+        };
+        frame(&mut app, Some((Tab, true)));
+        assert!(frame(&mut app, Some((Tab, false))).is_empty());
+        assert_eq!(frame(&mut app, Some((Space, true))), [true]);
+        for _ in 0..3 {
+            assert!(frame(&mut app, None).is_empty() && app.dictation.trial_down);
+        }
+        assert_eq!(frame(&mut app, Some((Space, false))), [false]);
+        assert_eq!(frame(&mut app, Some((Space, true))), [true]);
+        app.page = Page::Reading;
+        assert_eq!(frame(&mut app, None), [false]);
     }
 }

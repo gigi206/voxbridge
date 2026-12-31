@@ -525,9 +525,16 @@ pub fn hold_button(ui: &mut Ui, icon: &str, label: &str, kind: Button, enabled: 
 /// Le bouton à maintenir l'est : à la souris, ou par Espace ou Entrée quand le
 /// clavier est sur lui.
 pub fn held_down(ui: &Ui, button: &Response) -> bool {
-    use egui::Key::{Enter, Space};
-    button.is_pointer_button_down_on()
-        || button.has_focus() && ui.input(|i| i.key_down(Space) || i.key_down(Enter))
+    button.is_pointer_button_down_on() || button.has_focus() && ui.input(hold_key_down)
+}
+
+/// De quoi tenir un bouton l'est encore, souris ou clavier, où qu'il soit.
+pub fn holding(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.pointer.primary_down() || hold_key_down(i))
+}
+
+fn hold_key_down(i: &egui::InputState) -> bool {
+    i.key_down(egui::Key::Space) || i.key_down(egui::Key::Enter)
 }
 
 /// Le texte d'un bouton, sa police et la place qu'il prend.

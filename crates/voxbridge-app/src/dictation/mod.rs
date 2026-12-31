@@ -219,6 +219,8 @@ pub enum DictationEvent {
     Done(Outcome),
     /// Appui passé sans être écouté : la dictée n'était pas prête.
     Ignored,
+    /// Appui qui voulait l'arrêt que le silence venait de faire : rien ne suit.
+    AlreadyStopped,
     Notice(String),
     /// Échec d'un appui (le suivant peut réussir), ou moteur indisponible.
     Failed(String),
@@ -723,6 +725,9 @@ impl Worker {
         self.load();
         waiting.catch_up(rx, self.settings.trigger);
         while !waiting.quit {
+            if std::mem::take(&mut waiting.same_stop) {
+                self.send(DictationEvent::AlreadyStopped);
+            }
             if listening.is_none() {
                 if self.settle(&mut waiting) {
                     waiting.catch_up(rx, self.settings.trigger);

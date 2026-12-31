@@ -101,6 +101,22 @@ impl DictationService {
         }
     }
 
+    /// Sans moteur : les appuis (vrai) et relâchements d'essai reçus depuis
+    /// la dernière lecture.
+    #[cfg(test)]
+    pub fn recorded() -> (Self, impl Fn() -> Vec<bool>) {
+        let (tx, rx) = mpsc::channel();
+        let read = move || {
+            let pressed = |msg| match msg {
+                Msg::TrialPress => Some(true),
+                Msg::TrialRelease => Some(false),
+                _ => None,
+            };
+            rx.try_iter().filter_map(pressed).collect()
+        };
+        (Self { tx, join: None }, read)
+    }
+
     /// Où envoyer les appuis du raccourci.
     pub fn shortcut_sink(&self) -> ShortcutSink {
         ShortcutSink(self.tx.clone())
@@ -314,9 +330,10 @@ pub fn bubble_order(event: &DictationEvent) -> Option<Order> {
         },
         DictationEvent::Failed(e) | DictationEvent::Stopped(e) => Order::Error(e.clone()),
         DictationEvent::Ignored => Order::Error(tr!("bubble.not_ready").into()),
-        DictationEvent::Loading | DictationEvent::Ready { .. } | DictationEvent::Notice(_) => {
-            return None;
-        }
+        DictationEvent::Loading
+        | DictationEvent::Ready { .. }
+        | DictationEvent::Notice(_)
+        | DictationEvent::AlreadyStopped => return None,
     })
 }
 
@@ -324,23 +341,36 @@ pub fn bubble_order(event: &DictationEvent) -> Option<Order> {
 /// dictée en cours : le message attend sa fin.
 #[derive(Default)]
 struct TypingNotice {
-    /// Appui, écoute ou travail en cours.
-    busy: bool,
+    /// Un appui, dont on ne sait pas encore ce qui suit.
+    pressed: bool,
+    /// Écoute ou travail en cours.
+    working: bool,
     waiting: Option<Order>,
 }
 
 impl TypingNotice {
     fn pressed(&mut self) {
-        self.busy = true;
+        self.pressed = true;
+    }
+
+    /// Rien ne suit l'appui : ce qui l'attendait, à montrer.
+    fn nothing_follows(&mut self) -> Option<Order> {
+        self.pressed = false;
+        if self.working {
+            None
+        } else {
+            self.waiting.take()
+        }
     }
 
     /// Ordre à donner à la bulle pour cet ordre de la dictée.
     fn dictation(&mut self, order: Order) -> Order {
-        self.busy = matches!(
+        self.pressed = false;
+        self.working = matches!(
             order,
             Order::Listen | Order::Level(_) | Order::Transcribe | Order::Correct | Order::Translate
         );
-        if !self.busy
+        if !self.working
             && let Some(waiting) = self.waiting.take()
         {
             return waiting;
@@ -352,7 +382,7 @@ impl TypingNotice {
     /// suite, s'il y a lieu.
     fn typing_lost_text(&mut self, message: &str) -> Option<Order> {
         let message = Order::Error(message.to_owned());
-        if self.busy {
+        if self.pressed || self.working {
             self.waiting = Some(message);
             None
         } else {
@@ -491,12 +521,15 @@ fn serve(
                     },
                     _ => None,
                 };
-                let order = match &delivered {
-                    Some(ServiceEvent::NotCopied { why, .. }) => Some(Order::Error(why.clone())),
-                    _ => bubble_order(&event),
+                let order = match (&delivered, &event) {
+                    (Some(ServiceEvent::NotCopied { why, .. }), _) => {
+                        Some(notice.dictation(Order::Error(why.clone())))
+                    }
+                    (_, DictationEvent::AlreadyStopped) => notice.nothing_follows(),
+                    _ => bubble_order(&event).map(|order| notice.dictation(order)),
                 };
                 if let Some(order) = order {
-                    tell(&mut outlets, &notice.dictation(order));
+                    tell(&mut outlets, &order);
                 }
                 show(ServiceEvent::Dictation(event));
                 if let Some(delivered) = delivered {
@@ -645,6 +678,17 @@ mod tests {
         assert_eq!(notice.dictation(Order::Transcribe), Order::Transcribe);
         assert_eq!(notice.dictation(Order::Hide), told);
         assert_eq!(notice.dictation(Order::Hide), Order::Hide);
+        // L'appui n'a rien ouvert : tout de suite, sauf pendant un travail.
+        notice.pressed();
+        assert_eq!(notice.nothing_follows(), None);
+        notice.pressed();
+        assert_eq!(notice.typing_lost_text("perdu"), None);
+        assert_eq!(notice.nothing_follows(), Some(told.clone()));
+        notice.dictation(Order::Transcribe);
+        assert_eq!(notice.typing_lost_text("perdu"), None);
+        notice.pressed();
+        assert_eq!(notice.nothing_follows(), None);
+        assert_eq!(notice.dictation(Order::Hide), told);
     }
 
     fn outcome(text: &str, deliver: Option<DictationOutput>) -> Outcome {
