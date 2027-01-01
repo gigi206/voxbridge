@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use ashpd::desktop::global_shortcuts::{GlobalShortcuts, NewShortcut};
 use ashpd::desktop::remote_desktop::{DeviceType, KeyState, RemoteDesktop, SelectDevicesOptions};
-use ashpd::desktop::{PersistMode, Session};
+use ashpd::desktop::{PersistMode, ResponseError, Session};
 use ashpd::enumflags2::BitFlags;
 use futures_util::stream::{self, LocalBoxStream, SelectAll, select_all};
 use futures_util::{Stream, StreamExt as _};
@@ -411,7 +411,7 @@ fn told_if_crashed(
 
 /// Une autorisation de frappe a déjà été accordée (jeton enregistré).
 pub fn authorized() -> bool {
-    token_path().is_some_and(|p| p.is_file())
+    token_path().is_some_and(|p| read_token(&p).is_some())
 }
 
 impl Drop for Portal {
@@ -850,6 +850,12 @@ fn token_path() -> Option<PathBuf> {
     voxbridge_paths::state_file("remote-desktop.token")
 }
 
+/// Le jeton gardé ; aucun si le fichier est vide (disque plein).
+fn read_token(path: &Path) -> Option<String> {
+    let token = std::fs::read_to_string(path).ok()?;
+    (!token.trim().is_empty()).then_some(token)
+}
+
 fn save_token(path: &Path, token: &str) -> std::io::Result<()> {
     use std::io::Write as _;
     use std::os::unix::fs::OpenOptionsExt as _;
@@ -905,9 +911,13 @@ async fn ask_keyboard(
 ) -> Result<Session<RemoteDesktop>, String> {
     let e = |e: ashpd::Error| typing_error(&e);
     let token_file = token_path();
-    let token = token_file
-        .as_ref()
-        .and_then(|p| std::fs::read_to_string(p).ok());
+    let token = token_file.as_deref().and_then(read_token);
+    // Le jeton ne vaut plus rien : la page ne dit plus « Frappe autorisée ».
+    let forget = || {
+        if let Some(path) = &token_file {
+            let _ = std::fs::remove_file(path);
+        }
+    };
     let session = proxy.create_session(Default::default()).await.map_err(e)?;
     proxy
         .select_devices(
@@ -920,9 +930,12 @@ async fn ask_keyboard(
         .await
         .map_err(e)?;
     let started = match proxy.start(&session, None, Default::default()).await {
-        Ok(request) => request
-            .response()
-            .map_err(|err| tr!("dictation_portal.typing_not_allowed")),
+        Ok(request) => request.response().map_err(|err| {
+            if matches!(err, ashpd::Error::Response(ResponseError::Cancelled)) {
+                forget();
+            }
+            tr!("dictation_portal.typing_not_allowed")
+        }),
         Err(err) => Err(e(err)),
     };
     let started = match started {
@@ -932,18 +945,20 @@ async fn ask_keyboard(
             return Err(err);
         }
     };
+    if !started.devices().contains(DeviceType::Keyboard) {
+        forget();
+        let _ = session.close().await;
+        return Err(tr!("dictation_portal.keyboard_not_allowed_for_typing").into());
+    }
     if let (Some(path), Some(new)) = (&token_file, started.restore_token())
         && let Err(e) = save_token(path, new)
     {
+        forget();
         // Sans lui, GNOME redemandera l'autorisation et rien ne sera tapé.
         send(PortalEvent::Notice(tr!(
             "dictation_portal.typing_permission_not_kept",
             e = voxbridge_core::i18n::io_reason(&e)
         )));
-    }
-    if !started.devices().contains(DeviceType::Keyboard) {
-        let _ = session.close().await;
-        return Err(tr!("dictation_portal.keyboard_not_allowed_for_typing").into());
     }
     Ok(session)
 }
@@ -1137,6 +1152,21 @@ mod tests {
         assert!(matches!(later.pop_front(), Some(Cmd::Type(t, _)) if t == "bonjour"));
         // Réponse arrivée : rendue, rien n'est perdu.
         assert_eq!(unless_quit(async { 7 }, &mut rx, &mut later).await, Some(7));
+    }
+
+    /// « Frappe autorisée » demande un jeton : un fichier vidé par un disque
+    /// plein n'en est pas un.
+    #[test]
+    fn an_empty_token_is_no_permission() {
+        let dir = std::env::temp_dir().join(format!("voxbridge-jeton-{}", std::process::id()));
+        let path = dir.join("voxbridge/remote-desktop.token");
+        assert_eq!(read_token(&path), None);
+        save_token(&path, "jeton").unwrap();
+        assert_eq!(read_token(&path).as_deref(), Some("jeton"));
+        save_token(&path, "").unwrap();
+        assert!(path.is_file());
+        assert_eq!(read_token(&path), None);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Portail redémarré pendant la demande : elle échoue au lieu d'attendre
