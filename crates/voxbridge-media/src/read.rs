@@ -18,6 +18,8 @@ use symphonia::core::formats::{FormatOptions, Track, TrackType};
 use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 
+use voxbridge_core::pcm;
+
 use crate::SAMPLE_RATES;
 use crate::resample::Resampler;
 
@@ -49,6 +51,10 @@ pub enum ReadError {
     /// Format que rien ne sait lire.
     #[error("format non reconnu : {0}")]
     Unsupported(String),
+    /// Fichier bien lu, mais son d'un format que rien ne décode ici (AC-3,
+    /// AAC à plus de deux voies…).
+    #[error("son d'un format inconnu : {0}")]
+    Codec(String),
     /// Aucune piste son.
     #[error("aucune piste son")]
     NoAudio,
@@ -192,35 +198,73 @@ fn decode_within(
     max_seconds: u64,
     block: &mut dyn FnMut(&[f32], Option<f32>) -> bool,
 ) -> Result<Decoded, ReadError> {
-    let file = File::open(path)?;
-    let size = file.metadata()?.len();
-    let seekable = is_cut_mp4(&file)?;
-    let cut = seekable || is_cut_aiff(&file)?;
-    let source: Box<dyn MediaSource> = if cut {
-        Box::new(OpenEnded { file, seekable })
-    } else {
-        Box::new(file)
-    };
-    let stream = MediaSourceStream::new(source, Default::default());
-    let mut hint = Hint::new();
-    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-        hint.with_extension(ext);
+    decode_input(Input::open(path)?, rate, max_seconds, block)
+}
+
+/// Un fichier ouvert.
+struct Input {
+    source: Box<dyn MediaSource>,
+    hint: Hint,
+    size: u64,
+    /// Il finit avant ce que son en-tête annonce.
+    cut: bool,
+}
+
+impl Input {
+    fn open(path: &Path) -> std::io::Result<Self> {
+        let file = File::open(path)?;
+        let size = file.metadata()?.len();
+        let seekable = is_cut_mp4(&file)?;
+        let cut = seekable || is_cut_aiff(&file)?;
+        let mut hint = Hint::new();
+        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+            hint.with_extension(ext);
+        }
+        Ok(Self {
+            source: if cut {
+                Box::new(OpenEnded { file, seekable })
+            } else {
+                Box::new(file)
+            },
+            hint,
+            size,
+            cut,
+        })
     }
+}
+
+fn decode_input(
+    input: Input,
+    rate: u32,
+    max_seconds: u64,
+    block: &mut dyn FnMut(&[f32], Option<f32>) -> bool,
+) -> Result<Decoded, ReadError> {
+    let Input {
+        source,
+        hint,
+        size,
+        cut,
+    } = input;
+    let stream = MediaSourceStream::new(source, Default::default());
     let probe = symphonia::default::get_probe();
     let (options, tags) = (FormatOptions::default(), MetadataOptions::default());
     let mut format = guarded(|| probe.probe(&hint, stream, options, tags))
         .map_err(|e| ReadError::Unsupported(e.to_string()))?;
-    let track = format
-        .default_track(TrackType::Audio)
-        .ok_or(ReadError::NoAudio)?;
+    // Une piste dont le contenu n'est pas reconnu est peut-être du son.
+    let unknown = format.tracks().iter().any(|t| t.codec_params.is_none());
+    let none = || match unknown {
+        true => ReadError::Codec("piste inconnue".to_owned()),
+        false => ReadError::NoAudio,
+    };
+    let track = format.default_track(TrackType::Audio).ok_or_else(none)?;
     let params = track
         .codec_params
         .as_ref()
         .and_then(|p| p.audio())
-        .ok_or(ReadError::NoAudio)?;
+        .ok_or_else(none)?;
     let mut decoder = codecs()
         .make_audio_decoder(params, &AudioDecoderOptions::default())
-        .map_err(|e| ReadError::Unsupported(e.to_string()))?;
+        .map_err(|e| ReadError::Codec(e.to_string()))?;
     let id = track.id;
     let sound = |t: &&Track| t.codec_params.as_ref().is_some_and(|p| p.audio().is_some());
     let tracks = format.tracks().iter().filter(sound).count();
@@ -261,8 +305,9 @@ fn decode_within(
                 whole = !cut && total.is_none_or(|t| read >= t);
                 break;
             }
-            // Abîmé plus loin : ce qui est déjà lu vaut mieux que rien.
-            Err(Error::DecodeError(_)) if made > 0 => {
+            // Abîmé plus loin, ou un disque qui flanche : ce qui est déjà lu
+            // vaut mieux que rien.
+            Err(Error::IoError(_) | Error::DecodeError(_)) if made > 0 => {
                 whole = false;
                 break;
             }
@@ -288,11 +333,8 @@ fn decode_within(
             Err(e) => return Err(ReadError::Decode(e.to_string())),
         };
         mono.clear();
-        mono.extend(
-            interleaved
-                .chunks_exact(channels)
-                .map(|frame| frame.iter().sum::<f32>() / channels as f32),
-        );
+        let frames = interleaved.chunks_exact(channels);
+        mono.extend(frames.map(|frame| pcm::mono(frame.iter().copied())));
         read += mono.len() as u64;
         if resampler.is_none() {
             if !SAMPLE_RATES.contains(&spec_rate) {
@@ -353,24 +395,55 @@ mod tests {
 
     /// WAV mono 16 bits qui annonce `rate` Hz, avec `samples` échantillons.
     fn wav(name: &str, rate: u32, samples: u32) -> std::path::PathBuf {
-        let data = samples * 2;
+        wav_of(name, rate, 1, &vec![[0; 2]; samples as usize])
+    }
+
+    /// [`wav`] dont les échantillons sont donnés, d'entiers (`format` 1) ou de
+    /// flottants (3).
+    fn wav_of<const N: usize>(
+        name: &str,
+        rate: u32,
+        format: u16,
+        samples: &[[u8; N]],
+    ) -> std::path::PathBuf {
+        let (width, data) = (N as u16, (samples.len() * N) as u32);
         let mut bytes = b"RIFF".to_vec();
         bytes.extend((36 + data).to_le_bytes());
         bytes.extend(b"WAVEfmt ");
         bytes.extend(16u32.to_le_bytes());
-        bytes.extend(1u16.to_le_bytes());
+        bytes.extend(format.to_le_bytes());
         bytes.extend(1u16.to_le_bytes());
         bytes.extend(rate.to_le_bytes());
-        bytes.extend(rate.wrapping_mul(2).to_le_bytes());
-        bytes.extend(2u16.to_le_bytes());
-        bytes.extend(16u16.to_le_bytes());
+        bytes.extend(rate.wrapping_mul(width.into()).to_le_bytes());
+        bytes.extend(width.to_le_bytes());
+        bytes.extend((width * 8).to_le_bytes());
         bytes.extend(b"data");
         bytes.extend(data.to_le_bytes());
-        bytes.resize(bytes.len() + data as usize, 0);
+        bytes.extend(samples.as_flattened());
         let path =
             std::env::temp_dir().join(format!("voxbridge-{name}-{}.wav", std::process::id()));
         std::fs::write(&path, bytes).unwrap();
         path
+    }
+
+    #[test]
+    fn what_is_not_sound_in_a_file_is_silence() {
+        let mut samples = vec![0.5f32; 16_000];
+        samples[4_000] = f32::NAN;
+        samples[8_000] = f32::INFINITY;
+        let samples: Vec<_> = samples.iter().map(|s| s.to_le_bytes()).collect();
+        for rate in [16_000, 48_000] {
+            let path = wav_of("nan", rate, 3, &samples);
+            let mut heard = Vec::new();
+            let read = decode(&path, 16_000, &mut |block, _| {
+                heard.extend_from_slice(block);
+                true
+            });
+            std::fs::remove_file(&path).unwrap();
+            assert!(read.unwrap().whole);
+            assert!(heard.iter().all(|s| s.abs() < 1.0), "{rate} Hz");
+            assert!((heard[heard.len() / 4 * 3] - 0.5).abs() < 0.01, "{rate} Hz");
+        }
     }
 
     /// WebM au son brut (8 kHz, mono) : un groupe d'une seconde à chacune des
@@ -434,6 +507,67 @@ mod tests {
             0x18, 0x53, 0x80, 0x67, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
         ];
         [&head[..], &open, &segment].concat()
+    }
+
+    /// Un disque qui flanche au milieu : ce qui précède est gardé.
+    #[test]
+    fn what_was_read_before_a_disk_error_is_kept() {
+        /// Le disque ne lit plus cette partie ; la fin, où se cherchent des
+        /// étiquettes, si.
+        struct Failing(std::io::Cursor<Vec<u8>>, std::ops::Range<u64>);
+        impl Read for Failing {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if self.1.contains(&self.0.position()) {
+                    return Err(std::io::Error::from_raw_os_error(5));
+                }
+                self.0.read(buf)
+            }
+        }
+        impl Seek for Failing {
+            fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+                self.0.seek(to)
+            }
+        }
+        impl MediaSource for Failing {
+            fn is_seekable(&self) -> bool {
+                true
+            }
+            fn byte_len(&self) -> Option<u64> {
+                Some(self.0.get_ref().len() as u64)
+            }
+        }
+        let path = wav("disque", 8_000, 40 * 8_000);
+        let bytes = std::fs::read(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let size = bytes.len() as u64;
+        let read = |fails_in| {
+            let input = Input {
+                source: Box::new(Failing(std::io::Cursor::new(bytes.clone()), fails_in)),
+                hint: Hint::new(),
+                size,
+                cut: false,
+            };
+            decode_input(input, 8_000, 60, &mut |_, _| true)
+        };
+        let got = read(size / 2..size / 4 * 3).unwrap();
+        assert!(!got.whole && (10.0..30.0).contains(&got.seconds), "{got:?}");
+        // Rien de lu : c'est l'erreur qui se dit.
+        assert!(read(0..size).is_err());
+    }
+
+    /// Un son que rien ne décode ici (AMR d'un téléphone) n'est ni un fichier
+    /// inconnu, ni un fichier sans son.
+    #[test]
+    fn a_sound_format_that_is_not_read_is_told() {
+        let mut bytes = mp4(4);
+        let at = bytes.windows(4).position(|w| w == b"sowt").unwrap();
+        bytes[at..at + 4].copy_from_slice(b"samr");
+        let name = format!("voxbridge-codec-{}.mp4", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        let got = decode(&path, 8_000, &mut |_, _| true);
+        std::fs::remove_file(&path).unwrap();
+        assert!(matches!(got, Err(ReadError::Codec(_))), "{got:?}");
     }
 
     /// MP4 au son brut (8 kHz, mono), son index en tête : `tenths` paquets

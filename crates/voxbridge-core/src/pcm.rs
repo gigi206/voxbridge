@@ -21,6 +21,19 @@ pub fn i16_to_f32(x: i16) -> f32 {
     f32::from(x) / 32768.0
 }
 
+/// Au-delà, ce n'est plus du son, même pas celui d'un fichier écrit sans
+/// ramener ses entiers à ±1 (±2³¹).
+const LOUDEST: f32 = 1e12;
+
+/// Moyenne des voies d'une trame. Une valeur qui n'est pas un nombre, ou
+/// démesurée, devient du silence : un moteur d'écoute s'arrêterait dessus, et
+/// tout le programme avec lui.
+pub fn mono(frame: impl ExactSizeIterator<Item = f32>) -> f32 {
+    let channels = frame.len() as f32;
+    let mean = frame.sum::<f32>() / channels;
+    if mean.abs() <= LOUDEST { mean } else { 0.0 }
+}
+
 /// Échantillons f32 → PCM16 little-endian encodé en base64.
 pub fn encode_pcm16le_base64(samples: &[f32]) -> String {
     let bytes: Vec<u8> = samples
@@ -62,6 +75,18 @@ mod tests {
         assert_eq!(f32_to_i16(-1.0), i16::MIN);
         assert_eq!(f32_to_i16(f32::NAN), 0);
         assert_eq!(f32_to_i16(0.5), 16384);
+    }
+
+    #[test]
+    fn what_is_not_sound_is_silence() {
+        let mono = |frame: &[f32]| mono(frame.iter().copied());
+        assert_eq!(mono(&[0.2, 0.4]), 0.3);
+        assert_eq!(mono(&[-2.0]), -2.0);
+        for odd in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX] {
+            assert_eq!(mono(&[odd, 0.5]), 0.0, "{odd}");
+        }
+        assert_eq!(mono(&[f32::MAX, f32::MAX]), 0.0);
+        assert_eq!(mono(&[f32::INFINITY, f32::NEG_INFINITY]), 0.0);
     }
 
     #[test]

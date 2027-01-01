@@ -5,6 +5,7 @@
 use pipewire as pw;
 use pw::spa;
 use pw::spa::pod::Pod;
+use voxbridge_core::pcm::mono;
 
 use crate::format;
 
@@ -136,9 +137,8 @@ pub(crate) fn push_mono(
     if n > 0
         && let Ok(chunk) = producer.write_chunk_uninit(n)
     {
-        chunk.fill_from_iter(samples.chunks_exact(channels).take(n).map(|frame| {
-            frame.iter().map(|&b| f32::from_le_bytes(b)).sum::<f32>() / channels as f32
-        }));
+        let frames = samples.chunks_exact(channels).take(n);
+        chunk.fill_from_iter(frames.map(|f| mono(f.iter().map(|&b| f32::from_le_bytes(b)))));
     }
     (frames as u64, (frames - n) as u64)
 }

@@ -5731,6 +5731,7 @@ dependencies = [
  "symphonia",
  "symphonia-adapter-libopus",
  "thiserror 2.0.21",
+ "voxbridge-core",
 ]
 
 [[package]]
