@@ -413,10 +413,14 @@ impl Loading {
     /// échec. Rien si la carte ne se lit pas.
     pub fn note(needed: u64) -> Option<(Self, Option<String>)> {
         let mut loading = LOADING.locked();
-        let free = left_for_another(free_vram().ok()?, &loading);
+        Some(Self::noted(&mut loading, free_vram().ok()?, needed))
+    }
+
+    /// Le même, d'une carte où `free` Mio sont libres.
+    fn noted(loading: &mut Vec<(u64, u64)>, free: u64, needed: u64) -> (Self, Option<String>) {
+        let free = left_for_another(free, loading);
         let short = (free < needed).then(|| no_room(needed));
-        let left = free.saturating_sub(needed);
-        Some((Self::hold(&mut loading, left), short))
+        (Self::hold(loading, free.saturating_sub(needed)), short)
     }
 
     /// Note qu'il restera `left` Mio.
@@ -590,6 +594,13 @@ mod tests {
         // Un autre programme en a pris davantage.
         assert_eq!(left_for_another(500, &loading), 500);
         assert_eq!(left_for_another(6000, &[]), 6000);
+        // Hibiki, chargé dans voxbridge même, compte aussi ; jamais refusé, il
+        // dit seulement que la place manquait.
+        let mut loading = Vec::new();
+        let (_first, short) = Loading::noted(&mut loading, 6000, 3500);
+        assert_eq!((short, left_for_another(6000, &loading)), (None, 2500));
+        let (_second, short) = Loading::noted(&mut loading, 6000, 3500);
+        assert!(short.is_some() && left_for_another(6000, &loading) == 0);
     }
 
     /// Faux `llama-server` : écrit `devices` et compte ses appels.

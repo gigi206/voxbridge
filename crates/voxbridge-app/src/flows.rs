@@ -457,8 +457,8 @@ fn pump(
 struct CardRoom(Option<(Loading, Option<String>)>);
 
 impl CardRoom {
-    /// `event`, un échec faute de place dit en clair (celui de CUDA ne l'est
-    /// pas) ; prêt ou en échec, il ne se charge plus.
+    /// `event`, un échec faute de place dit en clair (« out of memory » de CUDA
+    /// ne l'est pas) ; prêt ou en échec, il ne se charge plus.
     fn explain(&mut self, mut event: EngineEvent) -> EngineEvent {
         match &mut event {
             EngineEvent::Status {
@@ -470,7 +470,10 @@ impl CardRoom {
                 fatal: true,
                 ..
             } => {
-                if let Some((_, Some(why))) = self.0.take() {
+                let full = message.contains("out of memory");
+                if let Some((_, Some(why))) = self.0.take()
+                    && full
+                {
                     *message = why;
                 }
             }
@@ -706,19 +709,21 @@ mod tests {
     #[test]
     fn a_full_card_explains_the_failure() {
         let side = Side::Outgoing;
-        let failed = || EngineEvent::Error {
+        const FULL: &str = r#"DriverError(CUDA_ERROR_OUT_OF_MEMORY, "out of memory")"#;
+        let failed = |message: &str| EngineEvent::Error {
             side,
-            message: "candle : out of memory".into(),
+            message: message.into(),
             fatal: true,
         };
         let ready = EngineEvent::Status {
             side,
             status: EngineStatus::Ready,
         };
-        let said = |room: &mut CardRoom| match room.explain(failed()) {
+        let told = |room: &mut CardRoom, why| match room.explain(failed(why)) {
             EngineEvent::Error { message, .. } => message,
             other => panic!("{other:?}"),
         };
+        let said = |room: &mut CardRoom| told(room, FULL);
         let room = |short: Option<&str>| {
             let loading = Loading::for_test();
             let held = loading.held();
@@ -730,11 +735,14 @@ mod tests {
         assert_eq!(said(&mut full), "pas de place");
         assert!(!held(), "la place est rendue");
         let (mut free, _) = room(None);
-        assert_eq!(said(&mut free), "candle : out of memory");
+        assert_eq!(said(&mut free), FULL);
         let (mut loaded, held) = room(Some("pas de place"));
         loaded.explain(ready);
         assert!(!held());
-        assert_eq!(said(&mut loaded), "candle : out of memory");
+        assert_eq!(said(&mut loaded), FULL);
+        // Place comptée large : il peut échouer pour autre chose.
+        let (mut other, _) = room(Some("pas de place"));
+        assert_eq!(told(&mut other, "poids abîmés"), "poids abîmés");
     }
 
     /// Un fil qui panique le dit, puis dit sa fin.
