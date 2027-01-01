@@ -71,18 +71,21 @@ pub(crate) fn series(c: &Captures) -> String {
 
 /// « UTC-5 », « GMT−05:00 » : un décalage (« GMT » peut-être déjà épelé), entre
 /// ce qui ferait de lui la fin d'un intervalle.
-pub(crate) const OFFSET: &str = r"(\d~(?:(?:[aApP]\.?[mM]\.?|h|heures?|hours?|horas?|ore|Uhr|uur)~)?)?\b(UTC|GMT|gé-emme-té)([-−–])(\d{1,2})(:[0-5]\d)?\b(~(?:UTC|GMT|gé-emme-té|(?:[aApP]\.?[mM]|h|heures?|hours?|horas?|ore|Uhr|uur)\b))?";
+pub(crate) const OFFSET: &str = r"(\d~(?:(?:[aApP]\.?[mM]\.?|h|heures?|hours?|horas?|ore|Uhr|uur)~)?)?\b(UTC|GMT|gé-emme-té)([-−–])(\d{1,2})(:[0-5]\d)?\b(~(?:(UTC|GMT|gé-emme-té|[aApP]\.?[mM]\b)|(?:h|heures?|hours?|horas?|ore|Uhr|uur)\b))?";
 
 /// Le décalage que [`OFFSET`] a trouvé, son signe en mot ; pas un intervalle
 /// (« 10:00 UTC–12:00 », « 9 AM GMT-5 PM GMT »), ni plus de douze heures.
 pub(crate) fn offset(c: &Captures, minus: &str) -> String {
-    let after_an_hour = c.get(1).is_some();
-    let interval = after_an_hour && (&c[3] == "–" || c.get(5).is_some());
-    if interval || c.get(6).is_some() || !matches!(c[4].parse(), Ok(0..=12)) {
+    // « 9 h UTC-12 h », « 10:00 UTC-12:00 » ; pas « UTC-5 heures », ni
+    // « 9 h UTC−05:00 », au vrai signe moins.
+    let goes_on = &c[3] == "–" || c.get(6).is_some() || &c[3] == "-" && c.get(5).is_some();
+    let interval = c.get(7).is_some() || c.get(1).is_some() && goes_on;
+    if interval || !matches!(c[4].parse(), Ok(0..=12)) {
         return c[0].to_owned();
     }
     let part = |i| c.get(i).map_or("", |m| m.as_str());
-    format!("{}{} {minus} {}{}", part(1), &c[2], &c[4], part(5))
+    let (before, minutes, unit) = (part(1), part(5), part(6));
+    format!("{before}{} {minus} {}{minutes}{unit}", &c[2], &c[4])
 }
 
 /// « 1/2 », « 2/3 »… : la fraction en un seul signe.

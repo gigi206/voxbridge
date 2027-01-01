@@ -712,19 +712,25 @@ const LETTERED: [&str; 13] = [
 ];
 
 /// Le numéro qui suit `before` désigne une figure, une section… : « Figure
-/// 3h », « Figs. 2d to 3h ».
+/// 3h », « Figs. 2d to 3h » ; pas « Step 1: 2.5h », « cut each step to 2h ».
 fn lettered(before: &str) -> bool {
-    before
-        .split_whitespace()
-        .rev()
-        .map(|w| {
-            w.trim_matches(|c: char| !c.is_alphanumeric())
-                .to_lowercase()
-        })
-        .find(|w| {
-            !w.starts_with(|c: char| c.is_ascii_digit()) && !["", "and", "or", "to"].contains(&&**w)
-        })
-        .is_some_and(|w| LETTERED.contains(&w.trim_end_matches('s')))
+    let numbered = |w: &str| w.starts_with(|c: char| c.is_ascii_digit());
+    let mut words = before.split_whitespace().rev().peekable();
+    while let Some(word) = words.next() {
+        let name = word.trim_matches(|c: char| !c.is_alphanumeric());
+        let name = name.to_lowercase();
+        if LETTERED.contains(&name.trim_end_matches('s')) {
+            return !word.ends_with([':', ',']);
+        }
+        let goes_on = match &*name {
+            "and" | "or" | "to" => words.peek().is_some_and(|w| numbered(w)),
+            _ => numbered(word) && !word.ends_with([':', ',']),
+        };
+        if !goes_on {
+            return false;
+        }
+    }
+    false
 }
 
 /// « 3h and 5h » : la seconde durée, après la première.
@@ -744,6 +750,8 @@ fn lasts_hours(before: &str, after: &str) -> bool {
     };
     let announced = BEFORE_A_DURATION.contains(&&*lower)
         || lower == "open"
+        // « 1d 12h » ; pas « Fig. 2d, 2h ».
+        || last.strip_suffix('d').is_some_and(|days| days.parse::<u32>().is_ok())
         || timed(last)
         || ["and", "or", "then"].contains(&&*lower) && timed(previous)
         // « It took me 3h to fix. »
@@ -1060,7 +1068,9 @@ pub(super) fn prepared(text: &str) -> String {
         // L'espace que [`LETTERS`] attend, comme plus haut.
         match c.get(3) {
             Some(minutes) => format!("{}{} h {} min", &c[1], &c[2], minutes.as_str()),
-            None if !lettered(before) && (c[2].contains('.') || lasts_hours(before, after)) => {
+            // « Item 4 (2.5h) » : la parenthèse n'est pas un numéro.
+            None if &c[1] != "(" && lettered(before) => c[0].to_owned(),
+            None if c[2].contains('.') || lasts_hours(before, after) => {
                 format!("{}{} h", &c[1], &c[2])
             }
             None => c[0].to_owned(),
