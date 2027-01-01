@@ -246,6 +246,9 @@ pub(crate) fn spell(word: &str) -> String {
 /// page 42 »).
 const COUNTED: &str = "fois|personnes?|cuillères?|cuillerées?|pincées?|gousses?|gouttes?|tranches?|tasses?|boîtes?|bouteilles?|feuilles?|branches?|bottes?|noix|carottes?|pommes?|tomates?|courgettes?|aubergines?|échalotes?|oranges?|étoiles?";
 
+/// Les mêmes, souvent numérotés : seulement au pluriel, et après « ou ».
+const NUMBERED: &str = "pages|places|voix|femmes|filles|chaises|tables|lignes|photos|questions|réponses|chambres|voitures|villes|langues|phrases";
+
 const DAYS: &str = "années?|journées?|nuits?|semaines?";
 const HOURS: &str = "heures?|h|minutes?|min|secondes?";
 
@@ -628,6 +631,8 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
                 format!("{}{} {}{several}{}", &c[1], &c[2], ordinal(whole), &c[4])
             },
         ),
+        // « UTC-5 », « UTC−05:00 » ; pas « de 10:00 UTC–12:00 ».
+        rule(rules::OFFSET, |c| rules::offset(c, "moins")),
         rule(r"\b(\d{1,2}):(\d\d)(?::(\d\d))?\b", |c| {
             match c.get(3).map_or("00", |s| s.as_str()) {
                 "00" => format!("{} h {}", &c[1], &c[2]),
@@ -652,8 +657,6 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         rule(r"(^|[\s(])[-−–]([€$£¥]?\d)", |c| {
             format!("{}moins {}", &c[1], &c[2])
         }),
-        // « UTC-5 », « UTC−05:00 » ; pas « de 10:00 UTC–12:00 ».
-        rule(rules::OFFSET, |c| rules::offset(c, "moins")),
         // « J-7 », « par rapport à N-1 ».
         rule(r"\b([JHN])-(\d)", |c| format!("{} moins {}", &c[1], &c[2])),
         // « Page 1/3 », « épisode 1/2 » : un rang et un total ; pas « un épisode
@@ -810,7 +813,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         // 1 ou 2 tonnes ».
         rule(
             &format!(
-                r"(\d[,.]|\d~à~|[nN][°º]~|\b(?:[eé]tage|[éÉ]tape|[gG]roupe|[hH]all|[lL]igne|[lL]ot|[nN]iveau|[pP]orte|[qQ]uai|[tT]erminal|[zZ]one) )?\b1 ((?:à|ou) \d+~(?:{COUNTED}|parts|tonnes?)|ou \d+~(?:{DAYS}|{HOURS}))\b"
+                r"(\d[,.]|\d~à~|[nN][°º]~|\b(?:[eé]tage|[éÉ]tape|[gG]roupe|[hH]all|[lL]igne|[lL]ot|[nN]iveau|[pP]orte|[qQ]uai|[tT]erminal|[zZ]one) )?\b1 ((?:à|ou) \d+~(?:{COUNTED}|parts|tonnes?)|ou \d+~(?:{DAYS}|{HOURS}|{NUMBERED}))\b"
             ),
             |c| match c.get(1) {
                 Some(_) => c[0].into(),
@@ -822,7 +825,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         // 6 minutes » une décimale.
         rule(
             &format!(
-                r"(^|[,;:!?…]\s|[(«]~|\b(?i:de|dans|en|sous|après|avant|pendant|durant|environ|puis|encore|fois|faut|dure|prend|compte[rz]|attendre|attendez|cuire|bouillir|mariner|mijoter|patienter|reposer|il y a|au moins|toutes les|reste|prévoir|prévoyez) |\b[dD]['’])1 à (\d+~(?:{DAYS}|{HOURS})\b)"
+                r"(^|[,;:!?…]\s|[(«]~|\b(?i:de|dans|en|sous|après|avant|pendant|durant|environ|puis|encore|fois|faut|dure|prend|compte[rz]|attendre|attendez|cuire|bouillir|mariner|mijoter|patienter|reposer|infuser|revenir|agir|dorer|chauffer|tremper|il y a|au moins|toutes les|reste|prévoir|prévoyez) |\b[dD]['’])1 à (\d+~(?:{DAYS}|{HOURS})\b)"
             ),
             |c| format!("{}une à {}", &c[1], &c[2]),
         ),

@@ -671,9 +671,14 @@ fn part(c: &Captures, after: &str) -> String {
 static AND_A_PART: LazyLock<Regex> =
     LazyLock::new(|| rules::pattern(&format!(r"(\d)~({})", rules::RARE_FRACTION), ""));
 
-/// « 4.5/5 », « 4/5 stars », une note ; « 8/10 » est aussi une date.
-static SCORE: LazyLock<Regex> =
-    LazyLock::new(|| rules::pattern(r"\b(?:(\d\.\d)/(5|10)\b|(\d)/(5|10)(~stars?\b))", ""));
+/// « 4.5/5 », « 4/5 stars », une note ; « 8/10 » est aussi une date, et un
+/// « 4/5 star hotel » en a quatre ou cinq.
+static SCORE: LazyLock<Regex> = LazyLock::new(|| {
+    rules::pattern(
+        r"\b(?:(\d\.\d)/(5|10)\b|(\d)/(5|10)(~stars\b|~star (?:rating|review|score)s?\b))",
+        "",
+    )
+});
 
 /// « UTC−05:00 », puis « UTC+02:00 » : un décalage, pas une heure (« two
 /// o'clock »).
@@ -689,10 +694,37 @@ static HOURS: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 
+/// Ce qui se numérote « 3h ».
+const LETTERED: [&str; 12] = [
+    "fig", "figs", "figure", "figures", "panel", "panels", "rule", "rules", "section", "sections",
+    "table", "tables",
+];
+
+/// Le numéro qui suit `before` désigne une figure, une section… : « Figure
+/// 3h », « Figs. 2d and 3h ».
+fn lettered(before: &str) -> bool {
+    before
+        .split_whitespace()
+        .rev()
+        .map(|w| {
+            w.trim_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase()
+        })
+        .find(|w| {
+            !w.starts_with(|c: char| c.is_ascii_digit()) && !["", "and", "or"].contains(&&**w)
+        })
+        .is_some_and(|w| LETTERED.contains(&&*w))
+}
+
+/// « 3h and 5h » : la seconde durée, après la première.
+static ANOTHER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^ (?:and|or) [0-9]+h\b").unwrap());
+
 /// « Nh », entre `before` et `after`, compte des heures ; pas « the AMD 11h
 /// processors », « feature 21h », « Figure 3h ».
 fn lasts_hours(before: &str, after: &str) -> bool {
     let (last, previous) = last_words(before);
+    // « Every 3h and 5h » ; pas « for 11h and 12h processors ».
+    let after = ANOTHER.find(after).map_or(after, |m| &after[m.end()..]);
     let (lower, next) = (last.to_lowercase(), first_word(after));
     let timed = |word: &str| {
         let word = word.trim_end_matches(',');
@@ -1017,7 +1049,7 @@ pub(super) fn prepared(text: &str) -> String {
         // L'espace que [`LETTERS`] attend, comme plus haut.
         match c.get(3) {
             Some(minutes) => format!("{}{} h {} min", &c[1], &c[2], minutes.as_str()),
-            None if c[2].contains('.') || lasts_hours(before, after) => {
+            None if !lettered(before) && (c[2].contains('.') || lasts_hours(before, after)) => {
                 format!("{}{} h", &c[1], &c[2])
             }
             None => c[0].to_owned(),

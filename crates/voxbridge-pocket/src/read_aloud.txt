@@ -662,8 +662,14 @@ fr|Ouvert 7j/7 jours fériés compris, dépannage 7j/7 jour et nuit, 6j/7 jours 
 fr|Un budget de 5 millions d'€, 3 millions de $, le cours de l'€, des milliers d'€. → Un budget de cinq millions d'euros, trois millions de dollars, le cours de l'euro, des milliers d'euros.
 fr|Une densité de 105 hab./km², un menu à 25 €/pers, 1 200 €/hab. La ville a 3 000 hab. Elle grandit. → Une densité de cent cinq habitants par kilomètre carré, un menu à vingt-cinq euros par personne, mille deux cents euros par habitant. La ville a trois mille habitants. Elle grandit.
 fr|Il y a 1 à 2 semaines. Prévoyez 1 à 2 heures, toutes les 1 à 2 heures, une pause d'1 à 2 minutes. → Il y a une à deux semaines. Prévoyez une à deux heures, toutes les une à deux heures, une pause d'une à deux minutes.
+fr|J'ai 1 ou 2 questions. Laisser infuser 1 à 2 minutes. Exercices 1 à 3 page 42. → J'ai une ou deux questions. Laisser infuser une à deux minutes. Exercices un à trois page quarante-deux.
+fr|De 10:00 UTC-12:00 UTC, de 10 h UTC–12 h UTC, à 10 h UTC-5. → De dix heures UTC-douze heures UTC, de dix heures UTC, douze heures UTC, à dix heures UTC moins cinq.
 fr|New York est à UTC-5, Paris à UTC+2, Bogota à GMT−05:00. → New York est à UTC moins cinq, Paris à UTC plus deux, Bogota à gé-emme-té moins cinq heures.
 en|Bosch, born c. 1450, painted it (c. 1500), perhaps ca. 1505. → Bosch, born circa fourteen fifty, painted it, circa fifteen hundred, perhaps circa fifteen oh five.
+en|Bosch (c. 1450 – c. 1516), from c. 1500 to c. 1600. → Bosch, circa fourteen fifty, circa fifteen sixteen, from circa fifteen hundred to circa sixteen hundred.
+en|9 AM GMT–5 PM GMT, 2 PM GMT-4 PM GMT, from 14:00 UTC-16:00. → Nine a.m. GMT, five p.m. GMT, two p.m. GMT four p.m. GMT, from fourteen hundred UTC-sixteen hundred.
+en|Figs. 2d and 3h, Fig. 2d, 2h. Section 4.2h applies. Support for 11h and 12h processors, every 3h and 5h. → Figs. two d and three h, figure two d, two h. Section four point two h applies. Support for eleven h and twelve h processors, every three hours and five hours.
+en|The 4/5 star hotels got a 4/5 star review. → The four five star hotels got a four out of five star review.
 en|Pick a, b or c. 2000 people did. → Pick a, b or c. two thousand people did.
 en|New York is UTC-5, Paris UTC+02:00, Bogota UTC−05:00, from 10:00 UTC–12:00. → New York is UTC minus five, Paris UTC plus two, Bogota UTC minus five, from ten o'clock UTC, twelve o'clock.
 en|It took me 3h to fix, then 2h 30m. A 24h race, every 5h, in 5.5h. → It took me three hours to fix, then two hours thirty minutes. A twenty-four hour race, every five hours, in five point five hours.
