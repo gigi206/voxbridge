@@ -722,9 +722,12 @@ fn lettered(before: &str) -> bool {
         if LETTERED.contains(&name.trim_end_matches('s')) {
             return !word.ends_with([':', ',']);
         }
-        let goes_on = match &*name {
-            "and" | "or" | "to" => words.peek().is_some_and(|w| numbered(w)),
-            _ => numbered(word) && !word.ends_with([':', ',']),
+        let goes_on = if ["and", "or", "to"].contains(&&*name) || word == "&" {
+            words.peek().is_some_and(|w| numbered(w))
+        } else {
+            // « Figs. 1h, 2h » ; pas « Chapter 3, 1.5h of audio ».
+            let whole = name.ends_with(|c: char| c.is_ascii_digit());
+            numbered(word) && !word.ends_with(':') && !(whole && word.ends_with(','))
         };
         if !goes_on {
             return false;

@@ -674,6 +674,7 @@ fr|De 10 heures UTC–12 heures UTC. → De dix heures UTC, douze heures UTC.
 en|New York is UTC-5 hours. At 9 UTC−05:00. Uptime: 1d 12h. → New York is UTC minus five hours. At nine UTC minus five. Uptime: one d twelve hours.
 es|Bogotá está en GMT-5 horas. → Bogotá está en GMT menos cinco horas.
 fr|New York est à UTC-5 heures, à 9 heures UTC−05:00. → New York est à UTC moins cinq heures, à neuf heures UTC moins cinq heures.
+en|See Figs. 1h, 2h and 3h. See Figs. 2a, 2d to 2h. Sections 4.1a, 4.2h. Sections 4.1 & 4.2h apply. → See Figs. one h, two h and three h. See Figs. two a, two d to two h. Sections four point one a, four point two h. Sections four point one & four point two h apply.
 en|Step 1: 1.5h. Item 4 (2.5h). Chapter 3, 1.5h of audio. We cut each step to 2h. → Step one: one point five hours. Item four, two point five hours. Chapter three, one point five hours of audio. We cut each step to two hours.
 en|Option a; c. 2000 people came. See Article 6.1h and Figs. 3d to 3h. Runtime: 4.5h. → Option a, c. two thousand people came. See Article six point one h and Figs. three d to three h. Runtime: four point five hours.
 en|Figs. 2d and 3h, Fig. 2d, 2h. Section 4.2h applies. Support for 11h and 12h processors, every 3h and 5h. → Figs. two d and three h, figure two d, two h. Section four point two h applies. Support for eleven h and twelve h processors, every three hours and five hours.
