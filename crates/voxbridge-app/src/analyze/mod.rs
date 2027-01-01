@@ -125,6 +125,7 @@ fn read_error(e: &ReadError) -> String {
             eprintln!("son illisible : {why}");
             tr!("analysis.sound_format_not_read").to_owned()
         }
+        ReadError::Unknown => tr!("analysis.no_known_audio_track").to_owned(),
         ReadError::NoAudio => tr!("analysis.no_audio_track").to_owned(),
         ReadError::RateChanged => tr!("analysis.sample_rate_changes").to_owned(),
         ReadError::BadRate(rate) => tr!("common.impossible_sample_rate"),

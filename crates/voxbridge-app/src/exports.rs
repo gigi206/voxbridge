@@ -1,7 +1,8 @@
 //! Fichiers demandés à une commande (`--srt`, `--out`…) : leur dossier regardé
 //! avant de commencer, et tous essayés à la fin.
 
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
+use std::io::Write as _;
 use std::path::Path;
 
 use anyhow::{Result, anyhow, ensure};
@@ -45,11 +46,21 @@ pub fn write(exports: impl IntoIterator<Item = (impl AsRef<Path>, String)>) -> R
     let failed: Vec<String> = exports
         .into_iter()
         .filter_map(|(path, text)| {
-            let error = std::fs::write(&path, text).err()?;
+            let error = write_one(path.as_ref(), &text).err()?;
             Some(format!("{} : {error}", path.as_ref().display()))
         })
         .collect();
     ensure!(failed.is_empty(), "{}", failed.join("\n"));
+    Ok(())
+}
+
+/// Attend le disque, comme [`crate::files::save_new`] ; un tube n'en a pas.
+fn write_one(path: &Path, text: &str) -> std::io::Result<()> {
+    let mut file = File::create(path)?;
+    file.write_all(text.as_bytes())?;
+    if file.metadata()?.is_file() {
+        file.sync_all()?;
+    }
     Ok(())
 }
 

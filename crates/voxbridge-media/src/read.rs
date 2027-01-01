@@ -55,6 +55,9 @@ pub enum ReadError {
     /// AAC à plus de deux voies…).
     #[error("son d'un format inconnu : {0}")]
     Codec(String),
+    /// Aucune piste son reconnue, mais une piste inconnue, qui en est peut-être.
+    #[error("aucune piste son reconnue")]
+    Unknown,
     /// Aucune piste son.
     #[error("aucune piste son")]
     NoAudio,
@@ -250,11 +253,12 @@ fn decode_input(
     let (options, tags) = (FormatOptions::default(), MetadataOptions::default());
     let mut format = guarded(|| probe.probe(&hint, stream, options, tags))
         .map_err(|e| ReadError::Unsupported(e.to_string()))?;
-    // Une piste dont le contenu n'est pas reconnu est peut-être du son.
-    let unknown = format.tracks().iter().any(|t| t.codec_params.is_none());
-    let none = || match unknown {
-        true => ReadError::Codec("piste inconnue".to_owned()),
-        false => ReadError::NoAudio,
+    let sound = |t: &&Track| t.codec_params.as_ref().is_some_and(|p| p.audio().is_some());
+    let tracks = format.tracks().iter().filter(sound).count();
+    let none = || match tracks {
+        0 if format.tracks().iter().any(|t| t.codec_params.is_none()) => ReadError::Unknown,
+        0 => ReadError::NoAudio,
+        _ => ReadError::Codec("codec inconnu".to_owned()),
     };
     let track = format.default_track(TrackType::Audio).ok_or_else(none)?;
     let params = track
@@ -266,8 +270,6 @@ fn decode_input(
         .make_audio_decoder(params, &AudioDecoderOptions::default())
         .map_err(|e| ReadError::Codec(e.to_string()))?;
     let id = track.id;
-    let sound = |t: &&Track| t.codec_params.as_ref().is_some_and(|p| p.audio().is_some());
-    let tracks = format.tracks().iter().filter(sound).count();
     let kind = format.format_info().format;
     // Sans taille dite : des flottants de 32 bits.
     let frame = params.bits_per_sample.unwrap_or(32) / 8
@@ -555,19 +557,29 @@ mod tests {
         assert!(read(0..size).is_err());
     }
 
-    /// Un son que rien ne décode ici (AMR d'un téléphone) n'est ni un fichier
-    /// inconnu, ni un fichier sans son.
+    /// Un son que rien ne décode ici n'est ni un fichier inconnu, ni un fichier
+    /// sans son.
     #[test]
     fn a_sound_format_that_is_not_read_is_told() {
-        let mut bytes = mp4(4);
-        let at = bytes.windows(4).position(|w| w == b"sowt").unwrap();
-        bytes[at..at + 4].copy_from_slice(b"samr");
-        let name = format!("voxbridge-codec-{}.mp4", std::process::id());
-        let path = std::env::temp_dir().join(name);
-        std::fs::write(&path, bytes).unwrap();
-        let got = decode(&path, 8_000, &mut |_, _| true);
-        std::fs::remove_file(&path).unwrap();
-        assert!(matches!(got, Err(ReadError::Codec(_))), "{got:?}");
+        let read = |from: &[u8], to: &[u8]| {
+            let mut bytes = mp4(4);
+            let at = bytes.windows(from.len()).position(|w| w == from).unwrap();
+            bytes[at..at + to.len()].copy_from_slice(to);
+            let name = format!("voxbridge-codec-{}.mp4", std::process::id());
+            let path = std::env::temp_dir().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            let got = decode(&path, 8_000, &mut |_, _| true);
+            std::fs::remove_file(&path).unwrap();
+            got.unwrap_err()
+        };
+        let got = read(b"sowt", b"ac-3");
+        assert!(matches!(got, ReadError::Codec(_)), "{got:?}");
+        // AMR d'un téléphone, code temporel d'une caméra : rien ne dit si la
+        // piste est du son.
+        for unknown in [b"samr", b"tmcd"] {
+            let got = read(b"sowt", unknown);
+            assert!(matches!(got, ReadError::Unknown), "{got:?}");
+        }
     }
 
     /// MP4 au son brut (8 kHz, mono), son index en tête : `tenths` paquets

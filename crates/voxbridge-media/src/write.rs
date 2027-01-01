@@ -187,7 +187,7 @@ impl Writer {
         }
     }
 
-    /// Encode la fin et ferme le fichier.
+    /// Encode la fin et ferme le fichier, une fois le tout sur le disque.
     pub fn finish(mut self) -> io::Result<()> {
         let pending = std::mem::take(&mut self.pending);
         match &mut self.codec {
@@ -221,7 +221,7 @@ impl Writer {
                         if last { end.min(*encoded) } else { *encoded },
                     )?;
                 }
-                ogg.inner_mut().flush()
+                on_disk(ogg.inner_mut())
             }
             Codec::Mp3 { encoder, file } => {
                 let mut out = Vec::with_capacity(lame::max_required_buffer_size(pending.len()));
@@ -233,7 +233,7 @@ impl Writer {
                     .flush_to_vec::<lame::FlushNoGap>(&mut out)
                     .map_err(|e| failed(format!("{e:?}")))?;
                 file.write_all(&out)?;
-                file.flush()
+                on_disk(file)
             }
             Codec::Flac {
                 config,
@@ -257,10 +257,16 @@ impl Writer {
                 file.flush()?;
                 file.seek(SeekFrom::Start(0))?;
                 file.write_all(&flac_header(info)?)?;
-                file.flush()
+                on_disk(file)
             }
         }
     }
+}
+
+/// Attend le disque : un dossier du réseau plein ne refuse qu'à ce moment-là.
+fn on_disk(file: &mut BufWriter<File>) -> io::Result<()> {
+    file.flush()?;
+    file.get_ref().sync_all()
 }
 
 fn opus_codec(file: BufWriter<File>, kbps: u32) -> io::Result<Codec> {
