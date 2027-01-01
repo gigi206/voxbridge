@@ -140,8 +140,10 @@ impl VoxApp {
             cs.block(tr!("common.the_chosen_output_isnt_plugged_in").to_owned());
         }
         let ready = |pick: &Pick| cs.availability(Slot::Voice, pick).usable();
-        if voice_to_pick(&self.reading_step(), &self.cfg.services, ready) {
-            cs.block(tr!("reading_page.voice_to_pick_in_the_list").to_owned());
+        // Tel qu'il servirait : Pocket lit à la place de siwis hors du français.
+        let voice = cs.steps.iter().find(|s| s.slot == Slot::Voice);
+        if voice.is_some_and(|step| voice_to_pick(step, &self.cfg.services, ready)) {
+            cs.block(tr!("reading_page.write_the_name_of_the_voice").to_owned());
         }
         let blocked = cs.blocked;
         self.page_title(
@@ -351,7 +353,7 @@ impl VoxApp {
             } else if service {
                 tile.detail = match step.voice_or_default(&step.pick, &self.cfg.services) {
                     Some(voice) => tr!("reading_page.voice"),
-                    None => tr!("reading_page.voice_to_pick_in_the_list").into(),
+                    None => tr!("reading_page.write_the_name_of_the_voice").into(),
                 };
             } else if swapped {
                 tile.detail = tr!("reading_page.siwis_only_reads_french_pocket_reads").into();
@@ -972,7 +974,7 @@ fn voice_to_pick(step: &Step, services: &[ServiceConfig], ready: impl Fn(&Pick) 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use voxbridge_core::catalog::{Context, GeminiModel, Offer};
+    use voxbridge_core::catalog::{Chain, Context, GeminiModel, Langs, Offer};
     use voxbridge_core::config::{Capability, ServiceModel, TriageProtocol};
 
     use crate::reader::{ReadSettings, ReadVoice};
@@ -1010,6 +1012,19 @@ mod tests {
             "pas téléchargée"
         );
         assert!(!voice_to_pick(&step, &services, |_| true));
+        // Siwis en relais, texte anglais : Pocket lirait à sa place.
+        step.backups = vec![Pick::engine(EngineId::Siwis)];
+        let langs = Langs {
+            target: Some(Lang::new("en")),
+            ..Langs::default()
+        };
+        let chain = Chain {
+            steps: vec![step.clone()],
+            ..Chain::default()
+        };
+        let used = catalog::active(ACTIVITY, &chain, &langs, false);
+        let pocket = |pick: &Pick| pick.engine == EngineId::Pocket;
+        assert!(!voice_to_pick(&used[0], &services, pocket));
         step.backups.clear();
         step.set_voice(&tts, "nova");
         assert!(!voice_to_pick(&step, &services, |_| false));

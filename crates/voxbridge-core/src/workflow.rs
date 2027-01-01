@@ -738,6 +738,21 @@ mod tests {
         assert_eq!((VERSION, &fields[..]), (1, &known[..]));
     }
 
+    /// Le nom de la voix d'un service sans liste ne manque que si elle sort.
+    #[test]
+    fn a_voice_nobody_hears_needs_no_name() {
+        let services = [ServiceConfig {
+            id: "s1".into(),
+            ..ServiceConfig::default()
+        }];
+        let tts = Pick::new(EngineId::Service("s1".into()), Some("tts".into()));
+        let mut w = workflow(Source::Text, vec![Step::new(Kind::Speak, tts.clone())]);
+        w.outputs = vec![Output::Copy];
+        assert!(!w.needs_voice(0, &tts, &services));
+        w.outputs.push(Output::Play);
+        assert!(w.needs_voice(0, &tts, &services));
+    }
+
     /// Une étape « Dire » s'entend d'office, sauf si sa voix sort déjà.
     #[test]
     fn an_added_voice_is_heard() {
