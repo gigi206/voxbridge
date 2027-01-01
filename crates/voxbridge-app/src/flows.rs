@@ -457,8 +457,8 @@ fn pump(
 struct CardRoom(Option<(Loading, Option<String>)>);
 
 impl CardRoom {
-    /// `event`, un échec faute de place dit en clair (« out of memory » de CUDA
-    /// ne l'est pas) ; prêt ou en échec, il ne se charge plus.
+    /// `event`, un échec faute de place dit en clair (celui de CUDA ne l'est
+    /// pas) ; prêt ou en échec, il ne se charge plus.
     fn explain(&mut self, mut event: EngineEvent) -> EngineEvent {
         match &mut event {
             EngineEvent::Status {
@@ -470,7 +470,10 @@ impl CardRoom {
                 fatal: true,
                 ..
             } => {
-                let full = message.contains("out of memory");
+                // De CUDA, ou de cuBLAS créé sur une carte déjà pleine.
+                let full = ["out of memory", "ALLOC_FAILED"]
+                    .iter()
+                    .any(|said| message.contains(said));
                 if let Some((_, Some(why))) = self.0.take()
                     && full
                 {
@@ -736,6 +739,11 @@ mod tests {
         assert!(!held(), "la place est rendue");
         let (mut free, _) = room(None);
         assert_eq!(said(&mut free), FULL);
+        let (mut blas, _) = room(Some("pas de place"));
+        assert_eq!(
+            told(&mut blas, "CUBLAS_STATUS_ALLOC_FAILED"),
+            "pas de place"
+        );
         let (mut loaded, held) = room(Some("pas de place"));
         loaded.explain(ready);
         assert!(!held());

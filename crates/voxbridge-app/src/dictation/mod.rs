@@ -1251,8 +1251,15 @@ mod tests {
         assert_eq!(settings.listener(true), Ok((&gemini, None)));
         let (listen, why) = settings.listener(false).unwrap();
         assert!(*listen == cohere && why.is_some());
+        // Son service retiré : pareil, même avec la clé.
+        settings.listen = Some(Listener::Unavailable {
+            name: "essai".into(),
+            why: "retiré".into(),
+        });
+        let (listen, why) = settings.listener(true).unwrap();
+        assert_eq!((listen, why.as_deref()), (&cohere, Some("retiré")));
         settings.relays.clear();
-        assert!(settings.listener(false).is_err());
+        assert_eq!(settings.listener(true), Err("retiré".into()));
         settings.listen = None;
         assert!(settings.listener(true).is_err());
     }

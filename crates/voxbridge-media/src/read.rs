@@ -561,23 +561,24 @@ mod tests {
     /// sans son.
     #[test]
     fn a_sound_format_that_is_not_read_is_told() {
-        let read = |from: &[u8], to: &[u8]| {
-            let mut bytes = mp4(4);
-            let at = bytes.windows(from.len()).position(|w| w == from).unwrap();
-            bytes[at..at + to.len()].copy_from_slice(to);
+        let read = |codec, more: &[u8]| {
             let name = format!("voxbridge-codec-{}.mp4", std::process::id());
             let path = std::env::temp_dir().join(name);
-            std::fs::write(&path, bytes).unwrap();
+            std::fs::write(&path, mp4_of(codec, more, 4)).unwrap();
             let got = decode(&path, 8_000, &mut |_, _| true);
             std::fs::remove_file(&path).unwrap();
             got.unwrap_err()
         };
-        let got = read(b"sowt", b"ac-3");
-        assert!(matches!(got, ReadError::Codec(_)), "{got:?}");
+        // AC-3 d'un film, avec ou sans la boîte qui le décrit.
+        let dac3: &[u8] = &[0, 0, 0, 11, b'd', b'a', b'c', b'3', 0x10, 0x08, 0];
+        for more in [dac3, &[]] {
+            let got = read(b"ac-3", more);
+            assert!(matches!(got, ReadError::Codec(_)), "{got:?}");
+        }
         // AMR d'un téléphone, code temporel d'une caméra : rien ne dit si la
         // piste est du son.
         for unknown in [b"samr", b"tmcd"] {
-            let got = read(b"sowt", unknown);
+            let got = read(unknown, &[]);
             assert!(matches!(got, ReadError::Unknown), "{got:?}");
         }
     }
@@ -585,6 +586,11 @@ mod tests {
     /// MP4 au son brut (8 kHz, mono), son index en tête : `tenths` paquets
     /// d'un dixième de seconde, en deux moitiés.
     fn mp4(tenths: u32) -> Vec<u8> {
+        mp4_of(b"sowt", &[], tenths)
+    }
+
+    /// Le même, son son dit en `codec`, que décrivent les boîtes `more`.
+    fn mp4_of(codec: &[u8; 4], more: &[u8], tenths: u32) -> Vec<u8> {
         /// Boîte : sa taille, son nom, ses contenus.
         fn atom(name: &[u8; 4], content: &[&[u8]]) -> Vec<u8> {
             let content = content.concat();
@@ -607,7 +613,7 @@ mod tests {
             let stbl = atom(
                 b"stbl",
                 &[
-                    &atom(b"stsd", &[&words(&[0, 1]), &atom(b"sowt", &[&sound])]),
+                    &atom(b"stsd", &[&words(&[0, 1]), &atom(codec, &[&sound, more])]),
                     &atom(b"stts", &[&words(&[0, 1, tenths, frames])]),
                     &atom(b"stsc", &[&words(&[0, 1, 1, tenths / 2, 1])]),
                     &atom(b"stsz", &[&words(&[0, frames * 2, tenths])]),

@@ -140,9 +140,7 @@ impl VoxApp {
             cs.block(tr!("common.the_chosen_output_isnt_plugged_in").to_owned());
         }
         let ready = |pick: &Pick| cs.availability(Slot::Voice, pick).usable();
-        // Tel qu'il servirait : Pocket lit à la place de siwis hors du français.
-        let voice = cs.steps.iter().find(|s| s.slot == Slot::Voice);
-        if voice.is_some_and(|step| voice_to_pick(step, &self.cfg.services, ready)) {
+        if voice_to_pick(&cs.steps, &self.cfg.services, ready) {
             cs.block(tr!("reading_page.write_the_name_of_the_voice").to_owned());
         }
         let blocked = cs.blocked;
@@ -965,8 +963,16 @@ fn voice_list<'a>(key: &'a str, hint: &'a str) -> SearchedList<'a> {
 }
 
 /// Le modèle de service en tête attend sa voix, et aucun relais prêt (`ready`)
-/// ne lirait à sa place.
-fn voice_to_pick(step: &Step, services: &[ServiceConfig], ready: impl Fn(&Pick) -> bool) -> bool {
+/// ne lirait à sa place. `steps` : telles qu'elles servent ([`catalog::active`]),
+/// Pocket y lit à la place de siwis hors du français.
+fn voice_to_pick(
+    steps: &[Step],
+    services: &[ServiceConfig],
+    ready: impl Fn(&Pick) -> bool,
+) -> bool {
+    let Some(step) = steps.iter().find(|s| s.slot == Slot::Voice) else {
+        return false;
+    };
     let reads = |pick: &Pick| !step.needs_voice(pick, services) && ready(pick);
     step.needs_voice(&step.pick, services) && !step.backups.iter().any(reads)
 }
@@ -1005,13 +1011,21 @@ mod tests {
         }];
         let tts = Pick::new(EngineId::Service("s1".into()), Some("tts".into()));
         let mut step = Step::new(Slot::Voice, tts.clone());
-        assert!(voice_to_pick(&step, &services, |_| true));
+        assert!(voice_to_pick(
+            std::slice::from_ref(&step),
+            &services,
+            |_| true
+        ));
         step.backups.push(Pick::engine(EngineId::Pocket));
         assert!(
-            voice_to_pick(&step, &services, |_| false),
+            voice_to_pick(std::slice::from_ref(&step), &services, |_| false),
             "pas téléchargée"
         );
-        assert!(!voice_to_pick(&step, &services, |_| true));
+        assert!(!voice_to_pick(
+            std::slice::from_ref(&step),
+            &services,
+            |_| true
+        ));
         // Siwis en relais, texte anglais : Pocket lirait à sa place.
         step.backups = vec![Pick::engine(EngineId::Siwis)];
         let langs = Langs {
@@ -1024,10 +1038,14 @@ mod tests {
         };
         let used = catalog::active(ACTIVITY, &chain, &langs, false);
         let pocket = |pick: &Pick| pick.engine == EngineId::Pocket;
-        assert!(!voice_to_pick(&used[0], &services, pocket));
+        assert!(!voice_to_pick(&used, &services, pocket));
         step.backups.clear();
         step.set_voice(&tts, "nova");
-        assert!(!voice_to_pick(&step, &services, |_| false));
+        assert!(!voice_to_pick(
+            std::slice::from_ref(&step),
+            &services,
+            |_| false
+        ));
     }
 
     /// Tout ce que les listes de la Lecture laissent prendre se garde dans
