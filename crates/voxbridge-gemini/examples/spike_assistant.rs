@@ -169,25 +169,32 @@ fn speakers(dialogue: &Path) -> Result<Vec<(String, String)>> {
         .collect()
 }
 
-/// Rapport de dictée : en-tête `NN_16k.wav : …` puis texte indenté.
+/// Rapport de dictée : en-tête `NN.wav : …` (ou `NN_16k.wav`) puis texte
+/// indenté ; chaque réplique y est, même reconnue vide.
 fn stt_report(path: &Path, n: usize) -> Result<Vec<String>> {
-    let mut texts = vec![String::new(); n];
+    let mut texts = vec![None; n];
     let mut current = None;
     for line in std::fs::read_to_string(path)?.lines() {
         if let Some(text) = line.strip_prefix("   ") {
             if let Some(i) = current.take() {
-                texts[i] = text.trim().to_owned();
+                texts[i] = Some(text.trim().to_owned());
             }
         } else if let Some((name, _)) = line.split_once(" : ") {
             current = name
-                .split('_')
+                .split(['_', '.'])
                 .next()
                 .and_then(|d| d.parse::<usize>().ok())
                 .filter(|&k| (1..=n).contains(&k))
                 .map(|k| k - 1);
+            if let Some(i) = current {
+                texts[i].get_or_insert_default();
+            }
         }
     }
-    Ok(texts)
+    let missing = |(i, text): (usize, Option<String>)| {
+        text.with_context(|| format!("réplique {} absente du rapport", i + 1))
+    };
+    texts.into_iter().enumerate().map(missing).collect()
 }
 
 fn transcript(lines: &[(String, String)], texts: &[String], upto: usize, from: usize) -> String {
