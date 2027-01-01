@@ -61,6 +61,8 @@ sleep 1
 # Appui simulé par défaut : 2 s après la fin de parole locale.
 ARGS=("$@")
 [[ " ${ARGS[*]} " == *" --appui-apres "* ]] || ARGS+=(--appui-apres 2)
+# Ceux d'un passage précédent ne doivent pas être jugés à la place.
+rm -f "$OUT"/{segments.tsv,assistant.jsonl}
 HOME=${VB_HOME:-$HOME} XDG_CONFIG_HOME=$TMP/config XDG_STATE_HOME=$TMP/state \
     "${VB_BIN:-./target/release/voxbridge}" assistant --app "$APP" --mic voxtest_mic \
     --tsv "$OUT/segments.tsv" --journal "$OUT/assistant.jsonl" \
@@ -87,9 +89,7 @@ wait "${PIDS[@]}" 2>/dev/null || true
 PIDS=()
 # Derniers textes (≈ 2 s) et dernières réponses.
 sleep 8
-kill -INT "$VB_PID"
-wait "$VB_PID" 2>/dev/null || true
-VB_PID=""
+stop_voxbridge "$LOG"
 python3 -I scripts/e2e_assistant_check.py "$OUT/segments.tsv" "$OUT/assistant.jsonl" \
     "$DIALOGUE/chronologie.tsv" "$TEXTE" "$ATTENDU" | tee "$OUT/controle.txt"
 echo "journal : $LOG | événements : $OUT/assistant.jsonl"

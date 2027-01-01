@@ -50,6 +50,8 @@ setsid pw-loopback -n voxtest-mic \
     >/dev/null 2>&1 &
 sleep 1
 
+# Ceux d'un passage précédent ne doivent pas être jugés à la place.
+rm -f "$OUT"/{segments.tsv,sous-titres.srt,sous-titres.txt}
 HOME=${VB_HOME:-$HOME} XDG_CONFIG_HOME=$TMP/config XDG_STATE_HOME=$TMP/state \
     "${VB_BIN:-./target/release/voxbridge}" subtitles --app "$APP" --mic voxtest_mic \
     --srt "$OUT/sous-titres.srt" --text "$OUT/sous-titres.txt" --tsv "$OUT/segments.tsv" \
@@ -74,14 +76,14 @@ pw-play --target voxtest_mic_in \
     -P '{ node.dont-reconnect = true node.dont-move = true }' "$DIALOGUE/moi.wav" &
 PIDS+=($!)
 sleep 3
-echo "application pendant les sous-titres : $(app_sink "$APP")"
+DURING=$(app_sink "$APP")
+echo "application pendant les sous-titres : $DURING"
+[[ $DURING == voxtest_app_out ]] || { echo "ÉCHEC : l'application a changé de sortie"; exit 1; }
 wait "${PIDS[@]}" 2>/dev/null || true
 PIDS=()
 # Derniers textes (Gemini : ≈ 2 s après la fin de parole).
 sleep 5
-kill -INT "$VB_PID"
-wait "$VB_PID" 2>/dev/null || true
-VB_PID=""
+stop_voxbridge "$LOG"
 echo "début de la lecture (horloge) : $START"
 python3 -I scripts/e2e_subtitles_check.py "$OUT/segments.tsv" "$DIALOGUE/chronologie.tsv" "$TEXTE" | tee "$OUT/controle.txt"
 echo "journal : $LOG | sous-titres : $OUT/sous-titres.srt"

@@ -60,6 +60,8 @@ EOF
 
 MODULES+=("$(pactl load-module module-null-sink sink_name=voxtest_app_out sink_properties=device.description=voxtest_app_out)")
 sleep 0.5
+# Ceux d'un passage précédent ne doivent pas être jugés à la place.
+rm -f "$OUT"/{segments.tsv,sous-titres.srt,sous-titres.txt}
 HOME=${VB_HOME:-$HOME} XDG_CONFIG_HOME=$TMP/config XDG_STATE_HOME=$TMP/state \
     "${VB_BIN:-./target/release/voxbridge}" subtitles --app "$APP" --app-lang fr-FR \
     --srt "$OUT/sous-titres.srt" --text "$OUT/sous-titres.txt" --tsv "$OUT/segments.tsv" \
@@ -80,9 +82,7 @@ PLAY_PID=$!
 wait "$PLAY_PID" 2>/dev/null || true
 PLAY_PID=""
 sleep 5
-kill -INT "$VB_PID"
-wait "$VB_PID" 2>/dev/null || true
-VB_PID=""
+stop_voxbridge "$LOG"
 
 python3 -I - "$OUT/segments.tsv" "$OUT/reference.txt" <<'EOF' | tee "$OUT/controle.txt"
 import re, statistics, sys

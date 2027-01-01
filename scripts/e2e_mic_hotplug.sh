@@ -79,9 +79,9 @@ wait "$REC_PID" 2>/dev/null || true
 REC_PID=""
 echo "débranché à ${UNPLUG} s, rebranché à ${REPLUG} s (temps de l'enregistrement)"
 grep -E "info :|incident|ERREUR" "$LOG" || true
-grep "capté" "$LOG" | tail -1
+grep "capté" "$LOG" | tail -1 || true
 # Parole traduite par tranche de 2 s (blocs de 100 ms au-dessus de −45 dBFS).
-python3 -I - "$REC" <<'EOF'
+python3 -I - "$REC" "$REPLUG" <<'EOF'
 import sys, wave, array, math
 w = wave.open(sys.argv[1]); rate = w.getframerate()
 pcm = array.array("h", w.readframes(w.getnframes()))
@@ -92,5 +92,8 @@ for i in range(0, len(pcm) - block + 1, block):
     rms = math.sqrt(sum(s * s for s in b) / len(b)) / 32768
     voiced.append(rms > 10 ** (-45 / 20))
 print("parole par tranche de 2 s :", " ".join(f"{i*2}:{sum(voiced[i*20:(i+1)*20])/10:.1f}" for i in range((len(voiced) + 19) // 20)))
+# Ce qui se disait au débranchement est fini depuis longtemps.
+if sum(voiced[int(float(sys.argv[2]) * 10):]) < 10:
+    sys.exit("ÉCHEC : la traduction n'a pas repris une fois le micro rebranché")
 EOF
 echo "enregistrement : $REC"

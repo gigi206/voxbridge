@@ -86,5 +86,6 @@ case $MODE in
     unchanged) [[ $DURING == voxtest_app_out ]] || fail "l'appli a changé de sortie" ;;
     *) [[ -n $DURING && $DURING != voxtest_app_out ]] || fail "l'appli n'est pas redirigée" ;;
 esac
+grep -q 'flux appli [1-9]' "$LOG" || fail "l'appli n'est pas comptée"
 grep -q '\] \[traduit' "$LOG" || fail "l'appli n'est ni entendue ni traduite"
 exit "$CODE"

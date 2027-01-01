@@ -87,8 +87,9 @@ done
 
 TRAVAIL=$(mktemp -d)
 LANCES=()
+EN_COURS=
 menage() {
-    for pid in "${LANCES[@]}"; do
+    for pid in $EN_COURS "${LANCES[@]}"; do
         kill -CONT "$pid" 2>/dev/null || true
         kill "$pid" 2>/dev/null || true
     done
@@ -96,6 +97,8 @@ menage() {
     rm -rf "${TRAVAIL:?}"
 }
 trap menage EXIT
+# Sans attendre la fin de l'essai en cours, ni accuser PipeWire, arrêté aussi.
+trap 'echo interrompu >&2; exit 130' INT TERM HUP
 mkdir -p "$TRAVAIL"/{run,config,etat,tmp,maison/.cache}
 chmod 700 "$TRAVAIL/run"
 # Les modèles, et rien d'autre du dossier personnel.
@@ -168,7 +171,10 @@ for choix in "${CHOISIS[@]}"; do
     seul=$(mktemp -d "$TRAVAIL/essai.XXXXXX")
     "${A_PART[@]}" XDG_CONFIG_HOME="$seul/config" XDG_STATE_HOME="$seul/etat" \
         VOXBRIDGE_PW_PID="$SERVEUR" VOXBRIDGE_WP_PID_FILE="$TRAVAIL/wireplumber.pid" timeout 300 "${PROGRAMMES[$paquet]}" \
-        --ignored --exact "$essai" >"$sortie" 2>&1 </dev/null || true
+        --ignored --exact "$essai" >"$sortie" 2>&1 </dev/null &
+    EN_COURS=$!
+    wait "$EN_COURS" || true
+    EN_COURS=
     # Figé par un essai, si cet essai a échoué ; mort, son verdict d'abord.
     mort=
     kill -CONT "$SERVEUR" 2>/dev/null || mort=oui

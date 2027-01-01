@@ -19,6 +19,19 @@ for i in json.load(sys.stdin):
 # comprises : à comparer à celui du départ.
 targets() { pw-metadata -n default 2>/dev/null | grep -cE "target\.(object|node)" || true; }
 
+# stop_voxbridge <journal> : demande à voxbridge (VB_PID) de finir, et l'attend.
+# Un échec à l'arrêt (fichier pas écrit, plantage) est celui de l'essai.
+stop_voxbridge() {
+    local code=0
+    kill -INT "$VB_PID"
+    wait "$VB_PID" || code=$?
+    VB_PID=""
+    ((code)) || return 0
+    echo "ÉCHEC : voxbridge a fini en erreur ($code)"
+    tail -n 20 "$1"
+    exit 1
+}
+
 # finish <code> <défauts du départ> : fin du ménage. Des défauts modifiés font
 # échouer un essai qui avait réussi.
 finish() {

@@ -62,6 +62,15 @@ check_back() { # quand
     echo "ÉCHEC : attendu voxtest_app_out, $TARGETS métadonnées, pas de fichier d'état"
     CODE=1
 }
+# voxbridge a pris l'appli, et noté comment la rendre.
+check_taken() {
+    local sink state
+    sink=$(app_sink) state=$(state_file)
+    echo "pendant : $sink | fichier d'état : $state"
+    [[ -n $sink && $sink != voxtest_app_out && $state != absent ]] && return
+    echo "ÉCHEC : l'appli n'est pas redirigée"
+    CODE=1
+}
 echo "appli au départ : $(app_sink)"
 
 echo "=== 1. arrêt normal pendant que l'appli joue"
@@ -70,7 +79,7 @@ LOG1=$OUT_DIR/recovery_1.log
 VB=$!
 wait_ready "$LOG1"
 sleep 3
-echo "pendant : $(app_sink) | fichier d'état : $(state_file)"
+check_taken
 kill -INT "$VB"; wait "$VB" || true
 VB=""
 sleep 1
@@ -82,7 +91,7 @@ LOG2=$OUT_DIR/recovery_2.log
 VB=$!
 wait_ready "$LOG2"
 sleep 3
-echo "pendant : $(app_sink)"
+check_taken
 kill -9 "$VB"; wait "$VB" 2>/dev/null || true
 VB=""
 sleep 1

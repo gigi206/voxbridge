@@ -59,6 +59,7 @@ kill -INT "$VB_PID" && wait "$VB_PID" 2>/dev/null || true
 VB_PID=""
 
 grep -E "info :|latence de fin" "$LOG" || true
+grep -q '\] \[traduit' "$LOG" || { echo "ÉCHEC : rien n'a été traduit"; exit 1; }
 echo "journal : $LOG | enregistrement : $REC"
 python3 -I - "$REC" <<'EOF'
 import array, math, sys, wave
