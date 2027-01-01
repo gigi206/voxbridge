@@ -3,14 +3,16 @@
 
 use eframe::egui::{self, Ui};
 use voxbridge_core::catalog::{self, Activity};
-use voxbridge_core::config::DictationOutput;
+use voxbridge_core::config::{DictationOutput, Lang};
 use voxbridge_core::usages::{self, LocalPart, Usage};
 
 use super::VoxApp;
-use crate::dictation::{AppProfile, DictationSettings, focus};
+use crate::dictation::{AppProfile, DictationSettings, Listener, focus};
 use crate::i18n::tr;
 use crate::icons;
 use crate::kit::{self, Button};
+use crate::listen_setup;
+use crate::theme::pal;
 
 const ACTIVITY: Activity = Activity::Dictation;
 const POPUP_WIDTH: f32 = 290.0;
@@ -138,11 +140,47 @@ impl VoxApp {
                 });
             }
         });
+        // Un profil garde sa langue, pas son moteur d'écoute.
+        let listen = self.dictation_settings().listen;
+        let theirs = self.profiles.for_apps(ACTIVITY, &self.cfg, &self.stored);
+        for found in theirs {
+            let (profile, dictation) = (&found.name, &found.settings.cfg.dictation);
+            if let Some(why) = refuses(listen.as_ref(), &dictation.language) {
+                ui.add_space(8.0);
+                kit::callout(ui, pal().warn, &tr!("dictation.under_profile"));
+            }
+        }
         if let Some((app, to)) = assigned {
             let done =
                 self.profiles
                     .assign_app(ACTIVITY, &app, to.as_deref(), &self.cfg, &self.stored);
             self.profile_result(ACTIVITY, done);
         }
+    }
+}
+
+/// Pourquoi le moteur d'écoute de la page (`listen`) n'écrirait rien dans
+/// cette langue, s'il y a lieu.
+fn refuses(listen: Option<&Listener>, lang: &Lang) -> Option<String> {
+    listen_setup::language(listen?.local()?, lang).err()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use voxbridge_core::config::LocalAsr;
+
+    /// Le profil d'une application parle une langue que l'écoute de la page ne
+    /// connaît pas : la page le dit avant le premier appui.
+    #[test]
+    fn a_profile_tells_when_the_page_engine_cannot_hear_it() {
+        let refused =
+            |listen: Listener, lang: &str| refuses(Some(&listen), &Lang::new(lang)).is_some();
+        assert!(refused(Listener::Local(LocalAsr::Cohere), "uk"));
+        assert!(refused(Listener::Local(LocalAsr::Cohere), "auto"));
+        assert!(!refused(Listener::Local(LocalAsr::Cohere), "fr"));
+        assert!(!refused(Listener::Local(LocalAsr::Nemotron), "uk"));
+        assert!(!refused(Listener::Gemini("modèle".into()), "uk"));
+        assert_eq!(refuses(None, &Lang::new("uk")), None);
     }
 }

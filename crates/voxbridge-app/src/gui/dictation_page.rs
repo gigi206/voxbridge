@@ -129,7 +129,7 @@ pub(super) fn setup_items(i: &SetupInputs) -> Vec<SetupItem> {
 
 impl VoxApp {
     /// La dictée telle que sa chaîne la fait tourner.
-    fn dictation_settings(&self) -> DictationSettings {
+    pub(super) fn dictation_settings(&self) -> DictationSettings {
         DictationSettings::new(&self.cfg, &self.chain(ACTIVITY))
     }
 

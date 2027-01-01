@@ -820,7 +820,8 @@ impl Worker {
     /// reviennent après l'énoncé.
     fn press(&mut self, press: Press) -> Option<Listening> {
         let worn = press.profile.map(|p| (p.name, self.wear(p.settings)));
-        let listening = self.listen_for(press.to_deliver);
+        let profile = worn.as_ref().map(|(name, _)| name.as_str());
+        let listening = self.listen_for(press.to_deliver, profile);
         match (listening, worn) {
             (Some(mut l), Some((name, base))) => {
                 (l.profile, l.base) = (Some(name), Some(Box::new(base)));
@@ -844,7 +845,8 @@ impl Worker {
         std::mem::replace(&mut self.settings, next)
     }
 
-    fn listen_for(&mut self, to_deliver: bool) -> Option<Listening> {
+    /// `profile` : celui de l'application, d'où vient la langue.
+    fn listen_for(&mut self, to_deliver: bool, profile: Option<&str>) -> Option<Listening> {
         if let Primary::None(reason) = &self.primary {
             self.send(DictationEvent::Failed(reason.clone()));
             return None;
@@ -881,9 +883,12 @@ impl Worker {
         let local = match &self.primary {
             Primary::Local(engine) => match engine.start(&lang) {
                 Ok(utterance) => Some(utterance),
-                Err(e) => {
+                Err(why) => {
                     drop(mic);
-                    self.send(DictationEvent::Failed(e));
+                    self.send(DictationEvent::Failed(match profile {
+                        Some(profile) => tr!("dictation.under_profile"),
+                        None => why,
+                    }));
                     return None;
                 }
             },
