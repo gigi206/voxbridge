@@ -117,7 +117,7 @@ fn table(language: Language) -> Table {
                 (r"\bvs\b\.?", "versus"),
                 // « (c. 1450 – c. 1516) », « born c. 1450 » ; pas « a, b or c. 2000 people ».
                 (
-                    r"(\(|[;–—] |\b(?:[aA]round|[bB]orn|[bB]uilt|[bB]y|[dD]ated|[dD]ied|[fF]rom|[iI]n|of|[sS]ince|to|[uU]ntil) )c\.~(\d{3,4})\b",
+                    r"(\(|[–—] |\b(?:[aA]round|[bB]orn|[bB]uilt|[bB]y|[dD]ated|[dD]ied|[fF]rom|[iI]n|[sS]ince|to|[uU]ntil) )c\.~(\d{3,4})\b",
                     "${1}circa ${2}",
                 ),
                 (r"\bca\.~(\d)", "circa ${1}"),

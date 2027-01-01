@@ -694,14 +694,25 @@ static HOURS: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 
-/// Ce qui se numérote « 3h ».
-const LETTERED: [&str; 12] = [
-    "fig", "figs", "figure", "figures", "panel", "panels", "rule", "rules", "section", "sections",
-    "table", "tables",
+/// Ce qui se numérote « 3h », au singulier.
+const LETTERED: [&str; 13] = [
+    "appendix",
+    "article",
+    "chapter",
+    "clause",
+    "fig",
+    "figure",
+    "item",
+    "panel",
+    "paragraph",
+    "rule",
+    "section",
+    "step",
+    "table",
 ];
 
 /// Le numéro qui suit `before` désigne une figure, une section… : « Figure
-/// 3h », « Figs. 2d and 3h ».
+/// 3h », « Figs. 2d to 3h ».
 fn lettered(before: &str) -> bool {
     before
         .split_whitespace()
@@ -711,9 +722,9 @@ fn lettered(before: &str) -> bool {
                 .to_lowercase()
         })
         .find(|w| {
-            !w.starts_with(|c: char| c.is_ascii_digit()) && !["", "and", "or"].contains(&&**w)
+            !w.starts_with(|c: char| c.is_ascii_digit()) && !["", "and", "or", "to"].contains(&&**w)
         })
-        .is_some_and(|w| LETTERED.contains(&&*w))
+        .is_some_and(|w| LETTERED.contains(&w.trim_end_matches('s')))
 }
 
 /// « 3h and 5h » : la seconde durée, après la première.
@@ -728,7 +739,7 @@ fn lasts_hours(before: &str, after: &str) -> bool {
     let (lower, next) = (last.to_lowercase(), first_word(after));
     let timed = |word: &str| {
         let word = word.trim_end_matches(',');
-        let number = word.trim_end_matches(['d', 'h', 'm', 's']);
+        let number = word.trim_end_matches(['h', 'm', 's']);
         number.len() < word.len() && number.parse::<f32>().is_ok()
     };
     let announced = BEFORE_A_DURATION.contains(&&*lower)

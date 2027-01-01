@@ -71,7 +71,7 @@ pub(crate) fn series(c: &Captures) -> String {
 
 /// « UTC-5 », « GMT−05:00 » : un décalage (« GMT » peut-être déjà épelé), entre
 /// ce qui ferait de lui la fin d'un intervalle.
-pub(crate) const OFFSET: &str = r"(\d~(?:(?:[aApP]\.?[mM]\.?|h|Uhr|uur)~)?)?\b(UTC|GMT|gé-emme-té)([-−–])(\d{1,2})(:[0-5]\d)?\b(~(?:UTC|GMT|gé-emme-té|(?:[aApP]\.?[mM]|h|Uhr|uur)\b))?";
+pub(crate) const OFFSET: &str = r"(\d~(?:(?:[aApP]\.?[mM]\.?|h|heures?|hours?|horas?|ore|Uhr|uur)~)?)?\b(UTC|GMT|gé-emme-té)([-−–])(\d{1,2})(:[0-5]\d)?\b(~(?:UTC|GMT|gé-emme-té|(?:[aApP]\.?[mM]|h|heures?|hours?|horas?|ore|Uhr|uur)\b))?";
 
 /// Le décalage que [`OFFSET`] a trouvé, son signe en mot ; pas un intervalle
 /// (« 10:00 UTC–12:00 », « 9 AM GMT-5 PM GMT »), ni plus de douze heures.

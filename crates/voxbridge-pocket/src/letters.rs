@@ -247,7 +247,7 @@ pub(crate) fn spell(word: &str) -> String {
 const COUNTED: &str = "fois|personnes?|cuillères?|cuillerées?|pincées?|gousses?|gouttes?|tranches?|tasses?|boîtes?|bouteilles?|feuilles?|branches?|bottes?|noix|carottes?|pommes?|tomates?|courgettes?|aubergines?|échalotes?|oranges?|étoiles?";
 
 /// Les mêmes, souvent numérotés : seulement au pluriel, et après « ou ».
-const NUMBERED: &str = "pages|places|voix|femmes|filles|chaises|tables|lignes|photos|questions|réponses|chambres|voitures|villes|langues|phrases";
+const NUMBERED: &str = "places|voix|femmes|filles|chaises|tables|lignes|photos|questions|réponses|chambres|voitures|villes|langues|phrases";
 
 const DAYS: &str = "années?|journées?|nuits?|semaines?";
 const HOURS: &str = "heures?|h|minutes?|min|secondes?";

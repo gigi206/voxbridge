@@ -668,6 +668,10 @@ fr|New York est à UTC-5, Paris à UTC+2, Bogota à GMT−05:00. → New York es
 en|Bosch, born c. 1450, painted it (c. 1500), perhaps ca. 1505. → Bosch, born circa fourteen fifty, painted it, circa fifteen hundred, perhaps circa fifteen oh five.
 en|Bosch (c. 1450 – c. 1516), from c. 1500 to c. 1600. → Bosch, circa fourteen fifty, circa fifteen sixteen, from circa fifteen hundred to circa sixteen hundred.
 en|9 AM GMT–5 PM GMT, 2 PM GMT-4 PM GMT, from 14:00 UTC-16:00. → Nine a.m. GMT, five p.m. GMT, two p.m. GMT four p.m. GMT, from fourteen hundred UTC-sixteen hundred.
+es|De 9 h UTC–12 h UTC, a las 9 h UTC-3. → De nueve horas UTC, doce horas UTC, a las nueve horas UTC menos tres.
+pt|Das 9h UTC–12h UTC, UTC-3. → Das nove horas UTC, doze horas UTC, UTC menos três.
+fr|De 10 heures UTC–12 heures UTC. → De dix heures UTC, douze heures UTC.
+en|Option a; c. 2000 people came. See Article 6.1h and Figs. 3d to 3h. Runtime: 4.5h. → Option a, c. two thousand people came. See Article six point one h and Figs. three d to three h. Runtime: four point five hours.
 en|Figs. 2d and 3h, Fig. 2d, 2h. Section 4.2h applies. Support for 11h and 12h processors, every 3h and 5h. → Figs. two d and three h, figure two d, two h. Section four point two h applies. Support for eleven h and twelve h processors, every three hours and five hours.
 en|The 4/5 star hotels got a 4/5 star review. → The four five star hotels got a four out of five star review.
 en|Pick a, b or c. 2000 people did. → Pick a, b or c. two thousand people did.
