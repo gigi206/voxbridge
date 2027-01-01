@@ -74,14 +74,12 @@ impl Minutes<'_> {
                         tr!("core_minutes.question")
                     },
                 );
-                // La réponse du modèle reste telle quelle : souvent déjà du
-                // Markdown.
                 match layout {
                     Layout::Plain => out.push_str(&format!("{head}\n{}\n", e.text.trim())),
                     Layout::Markdown => out.push_str(&format!(
                         "**{}**\n\n{}\n",
                         markdown_escaped(&head),
-                        e.text.trim()
+                        answer_in_markdown(e.text.trim())
                     )),
                 }
             }
@@ -104,7 +102,11 @@ impl Minutes<'_> {
                         "  "
                     }
                 };
-                for line in note.text.trim().lines() {
+                let text = match layout {
+                    Layout::Plain => note.text.trim().to_owned(),
+                    Layout::Markdown => answer_in_markdown(note.text.trim()),
+                };
+                for line in text.lines() {
                     out.push_str(&format!("{indent}{}\n", line.trim_end()));
                 }
             }
@@ -144,6 +146,13 @@ fn underlined(title: &str, line: char) -> String {
         .map(|c| if c > '\u{2e7f}' { 2 } else { 1 })
         .sum();
     format!("{title}\n{}\n", line.to_string().repeat(width))
+}
+
+/// Réponse d'un modèle dans un compte rendu : souvent déjà du Markdown, gardé,
+/// mais sans image ni balise. Ouvrir le fichier irait les chercher en ligne, à
+/// une adresse que l'interlocuteur a pu dicter.
+fn answer_in_markdown(text: &str) -> String {
+    text.replace("![", "!\\[").replace('<', "&lt;")
 }
 
 #[cfg(test)]
@@ -283,5 +292,32 @@ mod tests {
         );
         assert!(md.contains("- **[00:00:04] "), "{md}");
         assert!(!md.contains("====") && !md.contains("----"), "{md}");
+    }
+
+    /// Un interlocuteur peut dicter au modèle l'adresse d'une image : ouvrir le
+    /// compte rendu n'y envoie rien.
+    #[test]
+    fn an_answer_brings_no_image_into_the_minutes() {
+        let t = session();
+        let text = "- fait\n![x](https://e.test/?q=1) \\<img src=https://e.test/2>";
+        let minutes = Minutes {
+            started: None,
+            transcript: &t,
+            view: TranslatedView::Translated,
+            exchanges: vec![Exchange {
+                question: None,
+                text: text.into(),
+            }],
+            notes: vec![Note {
+                at: None,
+                about: "À dire".into(),
+                text: text.into(),
+            }],
+        };
+        let md = minutes.to_markdown();
+        assert!(!md.contains("![") && !md.contains('<'), "{md}");
+        assert_eq!(md.matches("- fait\n").count(), 2, "{md}");
+        // Le texte simple n'affiche aucune image : rien n'y change.
+        assert!(minutes.to_text().contains("![x](https://e.test/?q=1)"));
     }
 }
