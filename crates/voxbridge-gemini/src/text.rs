@@ -13,7 +13,7 @@ use serde_json::json;
 use voxbridge_core::i18n::{colon, tr};
 use voxbridge_core::sync::LockExt as _;
 
-use crate::assist::{Cut, cut_short};
+use crate::assist::cut_short;
 use crate::http::{answer_text, body_error, key_refused, limit_thinking, network_cause, reason};
 use crate::quota::{Quota, QuotaPeriod, quota_of};
 use crate::session::redact;
@@ -171,13 +171,8 @@ pub fn request_body(
 pub fn parse_response(body: &str) -> Result<String, TextError> {
     let value: serde_json::Value =
         serde_json::from_str(body).map_err(|e| TextError::Protocol(e.to_string()))?;
-    match cut_short(&value) {
-        Some(Cut::Service) => return Err(TextError::Declined),
-        Some(Cut::Length) => {
-            let why = tr!("overlay.incomplete_answer_cut_off");
-            return Err(TextError::Protocol(why.into()));
-        }
-        None => {}
+    if let Some(cut) = cut_short(&value) {
+        return Err(cut.error());
     }
     let text = answer_text(&value)
         .ok_or_else(|| TextError::Protocol(tr!("gemini_text.no_text_in_the_answer").into()))?;

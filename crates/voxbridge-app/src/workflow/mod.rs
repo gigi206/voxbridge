@@ -1031,16 +1031,20 @@ mod tests {
     fn an_answer_cut_short_stops_there() {
         use crate::services::http::testing::{http, serve};
 
-        let body = "data: {\"choices\":[{\"delta\":{\"content\":\"Un début\"}}]}\n\n\
-                    data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\n\
-                    data: [DONE]\n\n";
-        let stream = http("200 OK", "content-type: text/event-stream\r\n", body);
-        let (url, _requests) = serve(vec![stream]);
-        let (done, spoke) = instruct_then_speak(url, "cut");
-        let cut = tr!("common.answer_incomplete");
-        assert_eq!(done.failure.as_deref(), Some(cut));
-        assert!(!spoke);
-        assert_eq!(done.copy.as_deref(), Some("Un début"));
+        for why in ["length", "content_filter"] {
+            let body = format!(
+                "data: {{\"choices\":[{{\"delta\":{{\"content\":\"Un début\"}}}}]}}\n\n\
+                 data: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"{why}\"}}]}}\n\n\
+                 data: [DONE]\n\n"
+            );
+            let stream = http("200 OK", "content-type: text/event-stream\r\n", body);
+            let (url, _requests) = serve(vec![stream]);
+            let (done, spoke) = instruct_then_speak(url, "cut");
+            let cut = tr!("common.answer_incomplete");
+            assert_eq!(done.failure.as_deref(), Some(cut), "{why}");
+            assert!(!spoke);
+            assert_eq!(done.copy.as_deref(), Some("Un début"), "{why}");
+        }
     }
 
     /// Arrêté avant le premier son : aucun fichier vide n'est laissé ni

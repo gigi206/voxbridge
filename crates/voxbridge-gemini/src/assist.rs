@@ -263,12 +263,14 @@ fn text_body(system: &str, max_tokens: u32, prompt: &str, minimal_thinking: bool
     .to_string()
 }
 
-/// Réponse entière d'un service. La panne qu'elle dit à la place (acceptée en
-/// HTTP 200) est la sienne, comme dans un flux.
+/// Réponse entière d'un service. La panne ou le refus qu'elle dit à la place
+/// (acceptés en HTTP 200) sont les siens, comme dans un flux.
 fn whole_answer(body: &str) -> Result<Value, TextError> {
     let value = serde_json::from_str(body).map_err(|e| TextError::Protocol(e.to_string()))?;
     match said_error(&value) {
         Some(error) => Err(stream_error(error, body)),
+        // Des fiches commencées seraient illisibles, et redemandées.
+        None if declined(&value) => Err(TextError::Declined),
         None => Ok(value),
     }
 }
@@ -285,27 +287,23 @@ fn said_error(v: &Value) -> Option<&Value> {
 /// les autres gardées.
 pub fn parse_cards(body: &str) -> Result<Vec<RawCard>, TextError> {
     let value = whole_answer(body)?;
-    cards_from_text(&said(&value, answer_text(&value).unwrap_or_default())?)
+    cards_from_text(&answer_text(&value).unwrap_or_default())
 }
 
 /// Fiches d'une réponse `chat/completions` (service compatible OpenAI).
 pub fn parse_chat_cards(body: &str) -> Result<Vec<RawCard>, TextError> {
     let value = whole_answer(body)?;
-    let text = chat_content(&value["choices"][0]["message"]["content"]);
-    cards_from_text(&said(&value, text)?)
+    cards_from_text(&chat_content(&value["choices"][0]["message"]["content"]))
 }
 
 /// Fiches d'une réponse `messages` (service compatible Anthropic).
 pub fn parse_anthropic_cards(body: &str) -> Result<Vec<RawCard>, TextError> {
     let value = whole_answer(body)?;
-    if declined(&value) {
-        return Err(TextError::Declined);
-    }
     cards_from_text(&chat_content(&value["content"]))
 }
 
 /// Le modèle a refusé la demande pour ce qu'elle dit, ou le service l'a
-/// bloquée : une réponse ou un événement de son flux, sans texte.
+/// bloquée : une réponse, ou un événement de son flux.
 fn declined(v: &Value) -> bool {
     /// Fins de Gemini qui tiennent au contenu ; les autres (`OTHER`…) peuvent
     /// passer au nouvel essai.
@@ -429,31 +427,46 @@ fn content(line: &str) -> Option<&str> {
 /// Ce qui arrête une réponse avant sa fin.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Cut {
-    /// Plus de place (limite de jetons).
+    /// Limite de jetons demandée.
     Length,
-    /// Le service, pour ce qu'elle dit ou sans le dire.
-    Service,
+    /// Contexte du modèle plein (Mistral, Anthropic).
+    Full,
+    /// Le service, sans dire pourquoi.
+    Stopped,
+    /// Le modèle ou le service, pour ce qu'elle dit ([`declined`]).
+    Declined,
+}
+
+impl Cut {
+    /// Pour qui ne garde pas le début d'une réponse.
+    pub(crate) fn error(self) -> TextError {
+        match self {
+            Self::Declined => TextError::Declined,
+            _ => TextError::Protocol(tr!("overlay.incomplete_answer_cut_off").into()),
+        }
+    }
 }
 
 /// La réponse, ou l'événement de son flux, dit s'arrêter avant la fin ; du
 /// texte peut l'accompagner.
 pub(crate) fn cut_short(v: &Value) -> Option<Cut> {
-    /// Limite demandée, ou contexte du modèle plein (Mistral, Anthropic).
-    const FULL: [&str; 4] = [
-        "length",
-        "model_length",
-        "max_tokens",
-        "model_context_window_exceeded",
-    ];
-    let gemini = v["candidates"][0]["finishReason"].as_str();
-    let chat = v["choices"][0]["finish_reason"].as_str();
-    let full = |why: Option<&str>| why.is_some_and(|why| FULL.contains(&why));
-    if gemini == Some("MAX_TOKENS") || full(chat) || full(v["delta"]["stop_reason"].as_str()) {
-        Some(Cut::Length)
-    } else if gemini.is_some_and(|why| why != "STOP") || chat == Some("error") || declined(v) {
-        Some(Cut::Service)
-    } else {
-        None
+    if declined(v) {
+        return Some(Cut::Declined);
+    }
+    let gemini = &v["candidates"][0]["finishReason"];
+    let (chat, anthropic) = (
+        &v["choices"][0]["finish_reason"],
+        &v["delta"]["stop_reason"],
+    );
+    let why = [gemini, chat, anthropic]
+        .into_iter()
+        .find_map(Value::as_str)?;
+    match why {
+        "MAX_TOKENS" | "length" | "max_tokens" => Some(Cut::Length),
+        "model_length" | "model_context_window_exceeded" => Some(Cut::Full),
+        "error" => Some(Cut::Stopped),
+        why if gemini.is_string() && why != "STOP" => Some(Cut::Stopped),
+        _ => None,
     }
 }
 
@@ -785,19 +798,23 @@ impl Client {
     /// Réponse « à dire » pour `prompt`, passée à `on_text` morceau par
     /// morceau ; `cancel` arrête l'attente et la lecture du flux. Renvoie le
     /// texte entier, « … » à la fin d'une réponse coupée faute de place (à dire
-    /// telle quelle, elle passerait pour complète). Une réponse commencée n'est jamais complétée par le
-    /// modèle de secours (deux réponses se suivraient à l'écran).
+    /// telle quelle, elle passerait pour complète). Arrêtée par le service,
+    /// c'est un échec : l'écran marque ce qu'il en a reçu, et un nouvel appui
+    /// la redemande. Une réponse commencée n'est jamais complétée par le modèle
+    /// de secours (deux réponses se suivraient à l'écran).
     pub fn ask(
         &self,
         prompt: &str,
         cancel: &AtomicBool,
         on_text: &mut dyn FnMut(&str),
     ) -> Result<String, TextError> {
-        self.stream(&ask_system(), ASK_MAX_TOKENS, prompt, cancel, on_text)
-            .map(|(text, cut)| match cut {
-                Some(_) => text + "…",
-                None => text,
-            })
+        let system = ask_system();
+        let (text, cut) = self.stream(&system, ASK_MAX_TOKENS, prompt, cancel, on_text)?;
+        match cut {
+            None => Ok(text),
+            Some(Cut::Length | Cut::Full) => Ok(text + "…"),
+            Some(cut) => Err(cut.error()),
+        }
     }
 
     /// Résumé ou réponse sur une conversation (`voxbridge_core::recap`), en
@@ -887,8 +904,7 @@ impl Client {
         let mut cut = None;
         let (text, error) = self.read_stream(body, cancel, parse, &mut cut, on_text);
         match error {
-            // Refusée en route : la redemander donnerait le même refus.
-            Some(e @ (TextError::Cancelled | TextError::Declined)) => Err(e),
+            Some(TextError::Cancelled) => Err(TextError::Cancelled),
             Some(e) if !text.is_empty() => Err(TextError::Protocol(tr!(
                 "gemini_assist.stream_cut_after_the_answer_began"
             ))),
@@ -971,6 +987,8 @@ impl Client {
             *cut = stop.or(*cut);
             let piece = match parse(data) {
                 Ok(piece) => thoughts.skip(piece),
+                // Refusée en route : ce qui précède en est le début.
+                Err(TextError::Declined) if !text.is_empty() => break,
                 // Le message d'erreur relu sans les clés, qu'il peut recopier.
                 Err(e) => return (text, Some(parse(&self.redact(data)).err().unwrap_or(e))),
             };
@@ -2546,10 +2564,19 @@ pub(crate) mod tests {
         ] {
             assert_eq!(ended.as_deref(), Ok(""));
         }
-        assert_eq!(
+        // Des fiches commencées puis refusées ne sont pas « illisibles ».
+        let begun = json!({"candidates": [{
+            "content": {"parts": [{"text": "{\"fiches\": [{"}]}, "finishReason": "SAFETY",
+        }]});
+        for cards in [
             parse_cards(r#"{"candidates":[{"finishReason":"SAFETY"}]}"#),
-            Err(TextError::Declined)
-        );
+            parse_cards(&begun.to_string()),
+            parse_chat_cards(
+                r#"{"choices":[{"message":{"content":"{"},"finish_reason":"content_filter"}]}"#,
+            ),
+        ] {
+            assert_eq!(cards, Err(TextError::Declined));
+        }
     }
 
     #[test]
@@ -2588,29 +2615,39 @@ pub(crate) mod tests {
                 "content": {"parts": [{"text": " 330"}]}, "finishReason": why,
             }]})
         };
-        for why in ["RECITATION", "OTHER"] {
+        for (why, cut) in [("RECITATION", Cut::Declined), ("OTHER", Cut::Stopped)] {
             let stream = format!("{}data: {}\r\n\r\n", sse(&["Elle mesure"]), ends(why));
-            let fake = fake(vec![Reply::Http(200, "text/event-stream", stream)]);
+            let reply = || Reply::Http(200, "text/event-stream", stream.clone());
+            let fake = fake(vec![reply(), reply()]);
             let (c, _) = client(&fake, None);
+            let go = AtomicBool::new(false);
             let mut text = String::new();
-            let said = c.ask("p", &AtomicBool::new(false), &mut |more| {
-                text.push_str(more)
-            });
-            assert_eq!(said, Ok("Elle mesure 330…".into()), "{why}");
+            let said = c.ask("p", &go, &mut |more| text.push_str(more));
+            assert_eq!(said, Err(cut.error()), "{why}");
             assert_eq!(text, "Elle mesure 330");
+            // Un résumé garde son début, et le dit.
+            let recap = c.recap("s", "p", &go, &mut |_| {});
+            assert_eq!(recap, Ok((text, true)), "{why}");
             // Aucune réflexion n'a pris la place : rien à agrandir ensuite.
             assert!(!c.models[0].thinks.load(Ordering::Relaxed));
         }
         let chat = |why: Option<&str>| cut_short(&chat_piece("mot", why));
-        for why in ["content_filter", "error"] {
-            assert_eq!(chat(Some(why)), Some(Cut::Service), "{why}");
+        for (why, cut) in [
+            ("content_filter", Cut::Declined),
+            ("error", Cut::Stopped),
+            ("length", Cut::Length),
+            ("model_length", Cut::Full),
+        ] {
+            assert_eq!(chat(Some(why)), Some(cut), "{why}");
         }
-        for why in ["length", "model_length"] {
-            assert_eq!(chat(Some(why)), Some(Cut::Length), "{why}");
-        }
-        for why in ["max_tokens", "model_context_window_exceeded"] {
+        for (why, cut) in [
+            ("refusal", Some(Cut::Declined)),
+            ("max_tokens", Some(Cut::Length)),
+            ("model_context_window_exceeded", Some(Cut::Full)),
+            ("end_turn", None),
+        ] {
             let ended = json!({"type": "message_delta", "delta": {"stop_reason": why}});
-            assert_eq!(cut_short(&ended), Some(Cut::Length), "{why}");
+            assert_eq!(cut_short(&ended), cut, "{why}");
         }
         // Une fin que voxbridge ne connaît pas reste une fin.
         for whole in [None, Some("stop"), Some("eos_token")] {
