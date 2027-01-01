@@ -23,7 +23,7 @@ REC_PID=""
 cleanup() {
     local code=$?
     [[ -n $REC_PID ]] && kill -INT "$REC_PID" 2>/dev/null || true
-    [[ -n $VB_PID ]] && kill -INT "$VB_PID" 2>/dev/null && wait "$VB_PID" 2>/dev/null || true
+    [[ -z $VB_PID ]] || stop_voxbridge "$LOG" || code=1
     pkill -f '^pw-loopback -n voxtest-mic' 2>/dev/null || true
     sleep 0.5
     finish "$code" "$BEFORE"
@@ -55,11 +55,10 @@ sleep 20
 kill -INT "$REC_PID"
 wait "$REC_PID" 2>/dev/null || true
 REC_PID=""
-kill -INT "$VB_PID" && wait "$VB_PID" 2>/dev/null || true
-VB_PID=""
+stop_voxbridge "$LOG"
 
-grep -E "info :|latence de fin" "$LOG" || true
-grep -q '\] \[traduit' "$LOG" || { echo "ÉCHEC : rien n'a été traduit"; exit 1; }
+grep "info :" "$LOG" || true
+check_spoken "$LOG"
 echo "journal : $LOG | enregistrement : $REC"
 python3 -I - "$REC" <<'EOF'
 import array, math, sys, wave

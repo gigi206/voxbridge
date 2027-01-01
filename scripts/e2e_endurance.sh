@@ -33,7 +33,7 @@ cleanup() {
     local code=$?
     stop_player
     [[ -n $REC_PID ]] && kill -INT "$REC_PID" 2>/dev/null || true
-    [[ -n $VB_PID ]] && kill -INT "$VB_PID" 2>/dev/null && wait "$VB_PID" 2>/dev/null || true
+    [[ -z $VB_PID ]] || stop_voxbridge "$LOG" || code=1
     pkill -f '^pw-loopback -n voxtest-mic' 2>/dev/null || true
     sleep 0.5
     finish "$code" "$BEFORE"

@@ -34,7 +34,7 @@ APP_PID=""
 cleanup() {
     local code=$?
     [[ -n $REC_PID ]] && kill -INT "$REC_PID" 2>/dev/null || true
-    [[ -n $VB_PID ]] && kill -INT "$VB_PID" 2>/dev/null && wait "$VB_PID" 2>/dev/null || true
+    [[ -z $VB_PID ]] || stop_voxbridge "$LOG" || code=1
     sleep 0.5
     echo "appli après arrêt de voxbridge : $(app_sink)"
     [[ -n $APP_PID ]] && kill "$APP_PID" 2>/dev/null || true

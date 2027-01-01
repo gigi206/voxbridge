@@ -46,7 +46,7 @@ cleanup() {
     # L'appli d'abord : sans son null sink, elle partirait sur la sortie par défaut.
     [[ -n $APP ]] && kill "$APP" 2>/dev/null || true
     [[ -n $REC_PID ]] && kill -INT "$REC_PID" 2>/dev/null || true
-    [[ -n $VB_PID ]] && kill -INT "$VB_PID" 2>/dev/null && wait "$VB_PID" 2>/dev/null || true
+    [[ -z $VB_PID ]] || stop_voxbridge "$LOG" || code=1
     for m in "${MODULES[@]}"; do pactl unload-module "$m" 2>/dev/null || true; done
     rm -rf "$TMP"
     sleep 0.5

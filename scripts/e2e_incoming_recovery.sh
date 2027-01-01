@@ -31,10 +31,10 @@ TMP=$(mktemp -d)
 export XDG_STATE_HOME=$TMP/state
 MODULES=()
 APP_PID=""
-VB=""
+VB_PID=""
 cleanup() {
     local code=$?
-    [[ -n $VB ]] && kill -INT "$VB" 2>/dev/null || true
+    [[ -n $VB_PID ]] && kill -INT "$VB_PID" 2>/dev/null || true
     sleep 1
     [[ -n $APP_PID ]] && kill "$APP_PID" 2>/dev/null || true
     for m in "${MODULES[@]}"; do pactl unload-module "$m" 2>/dev/null || true; done
@@ -76,28 +76,31 @@ echo "appli au départ : $(app_sink)"
 echo "=== 1. arrêt normal pendant que l'appli joue"
 LOG1=$OUT_DIR/recovery_1.log
 "${VB_BIN:-./target/release/voxbridge}" incoming --app voxtest-en --mode ducked --output voxtest_listen >"$LOG1" 2>&1 &
-VB=$!
+VB_PID=$!
 wait_ready "$LOG1"
 sleep 3
 check_taken
-kill -INT "$VB"; wait "$VB" || true
-VB=""
+stop_voxbridge "$LOG1" || CODE=1
 sleep 1
 check_back "après arrêt normal"
 
 echo "=== 2. kill -9 puis relance"
 LOG2=$OUT_DIR/recovery_2.log
 "${VB_BIN:-./target/release/voxbridge}" incoming --app voxtest-en --mode ducked --output voxtest_listen >"$LOG2" 2>&1 &
-VB=$!
+VB_PID=$!
 wait_ready "$LOG2"
 sleep 3
 check_taken
-kill -9 "$VB"; wait "$VB" 2>/dev/null || true
-VB=""
+kill -9 "$VB_PID"; wait "$VB_PID" 2>/dev/null || true
+VB_PID=""
 sleep 1
 echo "après kill -9 : $(app_sink) | métadonnées target.* : $(targets) | fichier d'état : $(state_file)"
 LOG3=$OUT_DIR/recovery_3.log
-"${VB_BIN:-./target/release/voxbridge}" incoming --app voxtest-en --mode unchanged --output voxtest_listen --duration 6 >"$LOG3" 2>&1 || true
+"${VB_BIN:-./target/release/voxbridge}" incoming --app voxtest-en --mode unchanged --output voxtest_listen --duration 6 >"$LOG3" 2>&1 || {
+    echo "ÉCHEC : voxbridge a fini en erreur"
+    tail -n 20 "$LOG3"
+    CODE=1
+}
 grep -E "redirection" "$LOG3" || echo "(aucun message de nettoyage)"
 check_back "après relance"
 exit "$CODE"
