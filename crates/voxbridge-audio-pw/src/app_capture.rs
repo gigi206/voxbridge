@@ -36,6 +36,16 @@ pub(crate) fn capture_node(base: &str) -> String {
 /// Fois où un même lien est demandé au plus, une par passage.
 const ATTEMPTS: u32 = 5;
 
+/// La combientième demande d'un lien c'est, s'il faut le demander ; `asked` :
+/// refusé, et fois demandé.
+fn next_attempt(asked: Option<(bool, u32)>) -> Option<u32> {
+    match asked {
+        None => Some(1),
+        Some((true, attempt)) if attempt < ATTEMPTS => Some(attempt + 1),
+        Some(_) => None,
+    }
+}
+
 /// Lien demandé au serveur, qui peut le refuser.
 struct Asked {
     /// Avant le lien : il se retire en écrivant dedans.
@@ -115,12 +125,9 @@ impl DirectLinks {
             .map(|(id, p)| (*id, p.channel.as_str()))
             .collect();
         for (out_id, input) in pairs(&inputs, &outputs) {
-            let attempts = match self.links.get(&(out_id, input)) {
-                Some(link) if !link.refused.get() || link.attempt == ATTEMPTS => continue,
-                Some(link) => link.attempt,
-                None => 0,
-            };
-            let Some(port) = ports.get(&out_id) else {
+            let asked = self.links.get(&(out_id, input));
+            let asked = asked.map(|link| (link.refused.get(), link.attempt));
+            let (Some(attempt), Some(port)) = (next_attempt(asked), ports.get(&out_id)) else {
                 continue;
             };
             if let Ok(link) = self.core.create_object::<Link>(
@@ -133,7 +140,7 @@ impl DirectLinks {
                     "object.linger" => "false",
                 },
             ) {
-                let link = Asked::new(link, attempts + 1);
+                let link = Asked::new(link, attempt);
                 self.links.insert((out_id, input), link);
             }
         }
@@ -152,10 +159,6 @@ impl DirectLinks {
         }
         self.links
             .retain(|(out, input), _| *out != id && *input != id);
-    }
-
-    pub(crate) fn clear(&mut self) {
-        self.links.clear();
     }
 }
 
@@ -286,6 +289,16 @@ impl SubtitleCapture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Un lien refusé est redemandé, quelques fois ; un lien pris, jamais.
+    #[test]
+    fn a_refused_link_is_asked_again_a_few_times() {
+        assert_eq!(next_attempt(None), Some(1));
+        assert_eq!(next_attempt(Some((false, 1))), None);
+        let refused = |n| next_attempt(Some((true, n)));
+        assert_eq!(refused(1), Some(2));
+        assert_eq!(refused(ATTEMPTS), None);
+    }
 
     /// Nos deux ports d'entrée arrivent un par un : avec un seul, le canal
     /// droit de l'application irait aussi à gauche, et y resterait.

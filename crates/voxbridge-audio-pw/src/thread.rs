@@ -1367,7 +1367,9 @@ mod tests {
                 translation_rate: 24_000,
                 playout: cfg,
             };
-            let incoming = pw.start_incoming(setup, Some(ring().0), ring().1).unwrap();
+            let incoming = pw
+                .start_incoming(setup.clone(), Some(ring().0), ring().1)
+                .unwrap();
             for _ in 0..5 {
                 pause();
             }
@@ -1382,6 +1384,11 @@ mod tests {
                 nodes.iter().any(|n| n.name == REDIRECT_SINK)
             };
             assert_eq!(redirected(), round % 2 == 0, "sortie virtuelle");
+            pw.stop_incoming().unwrap().wait().unwrap();
+            // Moteur qui écoute l'appli lui-même : ses flux se comptent aussi.
+            let incoming = pw.start_incoming(setup, None, ring().1).unwrap();
+            pause();
+            assert_eq!(incoming.app_streams.load(Ordering::Relaxed), 1);
             pw.stop_incoming().unwrap().wait().unwrap();
             pause();
             assert!(!redirected(), "sortie virtuelle restée");

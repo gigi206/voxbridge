@@ -98,8 +98,8 @@ pub(crate) struct IncomingSession {
     redirects: Redirects,
     others: Others,
     doubts: Doubts,
-    // M2
-    links: DirectLinks,
+    // M2 ; rien à relier quand le moteur écoute l'appli lui-même.
+    links: Option<DirectLinks>,
     keepalive: Vec<Keepalive>,
 }
 
@@ -140,6 +140,7 @@ impl IncomingSession {
             CaptureMethod::DirectLinks => None,
         };
 
+        let listens_here = engine_producer.is_some();
         if let Some(producer) = engine_producer {
             keepalive.push(start_engine_capture(
                 core,
@@ -173,7 +174,7 @@ impl IncomingSession {
                 },
                 others: Others::default(),
                 doubts: Doubts::default(),
-                links: DirectLinks::new(cores, capture_node(CAPTURE_NODE)),
+                links: listens_here.then(|| DirectLinks::new(cores, capture_node(CAPTURE_NODE))),
                 keepalive,
             },
             stats,
@@ -217,7 +218,10 @@ impl IncomingSession {
                     defaults.send(id, None);
                 }
             }
-            CaptureMethod::DirectLinks => count(self.links.sync(&apps, nodes, &graph.ports)),
+            CaptureMethod::DirectLinks => count(match &mut self.links {
+                Some(links) => links.sync(&apps, nodes, &graph.ports),
+                None => apps.len() as u64,
+            }),
         }
     }
 
@@ -244,7 +248,9 @@ impl IncomingSession {
     /// Un nœud ou un port a disparu.
     pub(crate) fn on_removed(&mut self, id: u32) {
         self.redirects.gone(id);
-        self.links.on_removed(id);
+        if let Some(links) = &mut self.links {
+            links.on_removed(id);
+        }
     }
 
     /// Remet chaque flux redirigé sur son routage d'origine, sauf ceux que
@@ -285,7 +291,7 @@ impl IncomingSession {
 
     /// Arrête les flux (après [`Self::restore`]).
     pub(crate) fn stop(mut self) {
-        self.links.clear();
+        self.links = None;
         self.keepalive.clear();
         self.sink = None;
     }
