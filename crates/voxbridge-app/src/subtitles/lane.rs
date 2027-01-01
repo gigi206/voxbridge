@@ -547,17 +547,12 @@ impl Lane {
     /// Arrêt, après la fin du moteur : dernière phrase traduite (attendue),
     /// arrivée à `at`.
     pub(super) fn write_last(mut self, mut last: Vec<SttEvent>, at: f64) {
-        // Une phrase arrivée après une coupure ou une reconnexion ne manque pas :
-        // rien à en dire.
-        let arrived = last
-            .iter()
-            .rposition(|e| matches!(e, SttEvent::Final { .. }));
-        for event in &last[arrived.unwrap_or(0)..] {
+        // Tous, même suivis d'une phrase : souvent celle qu'ils ont écourtée.
+        for event in last.extract_if(.., |e| matches!(e, SttEvent::Notice(_))) {
             if let SttEvent::Notice(message) = event {
-                self.late(message.clone());
+                self.late(message);
             }
         }
-        last.retain(|e| !matches!(e, SttEvent::Notice(_)));
         let last = match self.translator.take() {
             Some(translator) => {
                 translator.feed(last);

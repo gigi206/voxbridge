@@ -1260,6 +1260,8 @@ mod tests {
         assert_eq!((listen, why.as_deref()), (&cohere, Some("retiré")));
         settings.relays.clear();
         assert_eq!(settings.listener(true), Err("retiré".into()));
+        settings.listen = Some(gemini);
+        assert!(settings.listener(false).is_err());
         settings.listen = None;
         assert!(settings.listener(true).is_err());
     }

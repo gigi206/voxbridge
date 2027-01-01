@@ -1059,9 +1059,12 @@ mod tests {
         let (mut core, _heard, outside) = tapped();
         let (conversation, said) = outside.conversation();
         core.add(Who::Lane, conversation);
+        core.conversation = true;
         let (says, rx) = mpsc::channel();
         for event in [
             SttEvent::Notice("connexion perdue".into()),
+            // Son début, déjà reçu : la fin manque.
+            fin(1, "Il faudrait", 0.0),
             SttEvent::Failed("refusé".into()),
         ] {
             says.send(event).unwrap();
