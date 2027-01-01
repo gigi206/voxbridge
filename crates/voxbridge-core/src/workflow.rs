@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::catalog::{
     self, Availability, Context, EngineId, Langs, Need, Pick, Role, Slot, VoiceKey,
 };
-use crate::config::{HibikiWeights, Lang, SpeakerEngine};
+use crate::config::{HibikiWeights, Lang, ServiceConfig, SpeakerEngine};
 use crate::i18n::tr;
 use crate::usages::LocalPart;
 
@@ -301,6 +301,16 @@ impl Workflow {
     /// Une étape dit le texte.
     pub fn speaks(&self) -> bool {
         self.steps.iter().any(|s| s.kind == Kind::Speak)
+    }
+
+    /// La voix dont `pick` dirait le texte à l'étape `index` reste à choisir
+    /// (voir [`catalog::Step::needs_voice`]) ; jamais si aucune sortie ne
+    /// prend la voix.
+    pub fn needs_voice(&self, index: usize, pick: &Pick, services: &[ServiceConfig]) -> bool {
+        let step = &self.steps[index];
+        step.kind == Kind::Speak
+            && self.outputs.iter().any(|o| o.takes() == Data::Audio)
+            && step.voiced().needs_voice(pick, services)
     }
 
     /// Une sortie de ce genre a de quoi la nourrir.

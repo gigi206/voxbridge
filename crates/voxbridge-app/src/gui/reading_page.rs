@@ -11,7 +11,7 @@ use eframe::egui::{self, CornerRadius, Margin, RichText, Stroke, Ui};
 use voxbridge_core::catalog::{
     self, Activity, Availability, EngineId, GeminiFamily, Pick, Place, Slot, Step,
 };
-use voxbridge_core::config::{AppConfig, Lang, LocalVoice, POCKET_LANGUAGES};
+use voxbridge_core::config::{AppConfig, Lang, LocalVoice, POCKET_LANGUAGES, ServiceConfig};
 use voxbridge_pocket::Language;
 
 use super::VoxApp;
@@ -138,6 +138,10 @@ impl VoxApp {
         let mut cs = self.registry_state(ACTIVITY, false, running);
         if self.reading_output_absent() {
             cs.block(tr!("common.the_chosen_output_isnt_plugged_in").to_owned());
+        }
+        let ready = |pick: &Pick| cs.availability(Slot::Voice, pick).usable();
+        if voice_to_pick(&self.reading_step(), &self.cfg.services, ready) {
+            cs.block(tr!("reading_page.voice_to_pick_in_the_list").to_owned());
         }
         let blocked = cs.blocked;
         self.page_title(
@@ -958,11 +962,18 @@ fn voice_list<'a>(key: &'a str, hint: &'a str) -> SearchedList<'a> {
     }
 }
 
+/// Le modèle de service en tête attend sa voix, et aucun relais prêt (`ready`)
+/// ne lirait à sa place.
+fn voice_to_pick(step: &Step, services: &[ServiceConfig], ready: impl Fn(&Pick) -> bool) -> bool {
+    let reads = |pick: &Pick| !step.needs_voice(pick, services) && ready(pick);
+    step.needs_voice(&step.pick, services) && !step.backups.iter().any(reads)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use voxbridge_core::catalog::{Context, GeminiModel, Offer};
-    use voxbridge_core::config::{Capability, ServiceConfig, ServiceModel, TriageProtocol};
+    use voxbridge_core::config::{Capability, ServiceModel, TriageProtocol};
 
     use crate::reader::{ReadSettings, ReadVoice};
 
@@ -975,6 +986,33 @@ mod tests {
             ReadVoice::Local { speaker, .. } => speaker.label(),
             ReadVoice::Unavailable { why, .. } => why.clone(),
         }
+    }
+
+    /// « Lire » attend la voix d'un service qui ne liste pas les siennes, sauf
+    /// si un relais prêt lit à sa place.
+    #[test]
+    fn a_service_without_its_voice_cannot_read() {
+        let services = [ServiceConfig {
+            id: "s1".into(),
+            models: vec![ServiceModel {
+                id: "tts".into(),
+                capability: Capability::Speech,
+                ..ServiceModel::default()
+            }],
+            ..ServiceConfig::default()
+        }];
+        let tts = Pick::new(EngineId::Service("s1".into()), Some("tts".into()));
+        let mut step = Step::new(Slot::Voice, tts.clone());
+        assert!(voice_to_pick(&step, &services, |_| true));
+        step.backups.push(Pick::engine(EngineId::Pocket));
+        assert!(
+            voice_to_pick(&step, &services, |_| false),
+            "pas téléchargée"
+        );
+        assert!(!voice_to_pick(&step, &services, |_| true));
+        step.backups.clear();
+        step.set_voice(&tts, "nova");
+        assert!(!voice_to_pick(&step, &services, |_| false));
     }
 
     /// Tout ce que les listes de la Lecture laissent prendre se garde dans

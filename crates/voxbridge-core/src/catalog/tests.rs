@@ -1461,7 +1461,11 @@ fn a_service_voice_is_one_the_model_lists() {
         Some("alloy")
     );
     assert_eq!(voice(&step, &[listing(&[])]), None);
+    assert!(step.needs_voice(&tts, &[listing(&[])]));
+    assert!(!step.needs_voice(&tts, &[listing(&["alloy"])]));
+    assert!(!step.needs_voice(&Pick::engine(EngineId::Pocket), &[]));
     step.set_voice(&tts, "nova");
+    assert!(!step.needs_voice(&tts, &[listing(&[])]));
     assert_eq!(
         voice(&step, &[listing(&["alloy", "nova"])]).as_deref(),
         Some("nova")

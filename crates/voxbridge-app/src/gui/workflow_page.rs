@@ -1479,10 +1479,11 @@ impl VoxApp {
                 .picks()
                 .map(|pick| self.missing_voice(w, i, pick))
                 .collect();
-            let ready_pick = |(state, voice): (&Availability, &Option<LocalModel>)| {
-                state.usable() && voice.is_none()
-            };
-            if states.iter().zip(&voices).any(ready_pick) {
+            let services = &self.cfg.services;
+            let mut picks = step.picks().zip(&states).zip(&voices);
+            if picks.any(|((pick, state), voice)| {
+                state.usable() && voice.is_none() && !w.needs_voice(i, pick, services)
+            }) {
                 continue;
             }
             ready = false;
@@ -1503,7 +1504,12 @@ impl VoxApp {
                     });
                 }
                 // Sa voix exceptée, le choix est prêt.
-                Some(other) if other.usable() => {}
+                Some(other) if other.usable() => {
+                    if w.needs_voice(i, &step.pick, &self.cfg.services) {
+                        let why = tr!("reader.no_voice_chosen_for");
+                        kit::callout(ui, p.warn, &tr!("workflow_page.step"));
+                    }
+                }
                 Some(other) => {
                     let why = self
                         .availability_badge(other, slot_of(step.kind), &w.langs_at(i))

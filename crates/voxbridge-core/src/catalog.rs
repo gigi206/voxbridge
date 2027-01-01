@@ -458,6 +458,13 @@ impl Step {
         }
     }
 
+    /// Le modèle d'un service, dont la voix reste à choisir : il ne lirait
+    /// rien.
+    pub fn needs_voice(&self, pick: &Pick, services: &[ServiceConfig]) -> bool {
+        matches!(pick.engine, EngineId::Service(_))
+            && self.voice_or_default(pick, services).is_none()
+    }
+
     /// Le choix, puis ses relais.
     pub fn picks(&self) -> impl Iterator<Item = &Pick> {
         std::iter::once(&self.pick).chain(&self.backups)
