@@ -152,13 +152,46 @@ fn triage_state(all: &[Reply], i: usize) -> String {
     triage_text(&context, &all[i].name, &all[i].text)
 }
 
+/// Place des répliques jugées, en octets : d3-mini refuse une demande de plus
+/// de 512 jetons ([`crate::local_decision`]), dont 150 environ de consigne. En
+/// octets, un caractère chinois ou japonais, qui vaut souvent un jeton, compte
+/// pour trois. Les textes mesurés en font moins de 500.
+const TRIAGE_ROOM: usize = 1_000;
+
+/// La fin de `text` qui tient dans `room` octets, sans mot coupé là où
+/// l'écriture les sépare ; rien plutôt que quelques lettres.
+fn ending(text: &str, room: usize) -> &str {
+    const SCRAP: usize = 40;
+    if text.len() <= room {
+        return text;
+    }
+    if room < SCRAP {
+        return "";
+    }
+    let end = &text[text.ceil_char_boundary(text.len() - room)..];
+    match end.find(char::is_whitespace) {
+        Some(at) if at < SCRAP => end[at..].trim_start(),
+        _ => end,
+    }
+}
+
 /// Texte jugé par le tri (et par le réglage du seuil) : les répliques
-/// précédentes (voix, texte), puis la nouvelle, tel que mesuré.
+/// précédentes (voix, texte), puis la nouvelle, tel que mesuré ; trop longues,
+/// la fin de la nouvelle d'abord, puis celle des précédentes.
 pub fn triage_text(context: &[(&str, &str)], name: &str, text: &str) -> String {
-    let head = if context.is_empty() {
+    let text = ending(text, TRIAGE_ROOM);
+    let mut left = TRIAGE_ROOM - text.len();
+    let mut lines = Vec::new();
+    for (n, t) in context.iter().rev() {
+        let t = ending(t, left);
+        left -= t.len();
+        if !t.is_empty() {
+            lines.insert(0, format!("{n} : {t}"));
+        }
+    }
+    let head = if lines.is_empty() {
         String::new()
     } else {
-        let lines: Vec<String> = context.iter().map(|(n, t)| format!("{n} : {t}")).collect();
         format!(
             "Conversation en cours (transcription automatique) :\n{}\n\n",
             lines.join("\n")
@@ -567,6 +600,29 @@ mod tests {
         }
         let req = sent(auto.step(&t, 10.2));
         assert_eq!((req.from, req.upto), (1, 3));
+    }
+
+    /// Un exposé, sans silence : chaque réplique est pleine, et le serveur du
+    /// tri refuserait les trois ensemble.
+    #[test]
+    fn long_replies_leave_room_for_the_question() {
+        let long = |word: &str| {
+            format!(
+                "{}fin de {word}",
+                format!("{word} ").repeat(790 / (word.len() + 1))
+            )
+        };
+        let (first, second, new) = (long("un"), long("deux"), long("trois"));
+        let state = triage_text(&[("A", &first), ("B", &second)], "B", &new);
+        assert!(state.len() < TRIAGE_ROOM + 120, "{}", state.len());
+        assert!(state.ends_with("trois fin de trois »"), "{state}");
+        // Ce qui reste de place va à la réplique juste avant.
+        assert!(state.contains("B : deux deux") && state.contains("fin de deux\n\n"));
+        assert!(!state.contains("A : "), "{state}");
+        // Une écriture sans espaces se coupe entre deux caractères.
+        let han = "塔高三百三十米".repeat(100);
+        let state = triage_text(&[("A", &han)], "B", &han);
+        assert!(state.len() < TRIAGE_ROOM + 120 && state.ends_with("三十米 »"));
     }
 
     #[test]

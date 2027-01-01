@@ -745,9 +745,10 @@ impl VoxApp {
                         cards(ui, &view, &names);
                     }
                     self.recap_answers(ui);
-                    if let Some((model, today)) = &view.calls {
+                    if let Some(counted) = &view.counted {
                         ui.add_space(8.0);
-                        let text = if *today > 1 {
+                        let (today, model) = (counted.today(), &counted.name);
+                        let text = if today > 1 {
                             tr!("assistant_page.calls_today_to")
                         } else {
                             tr!("assistant_page.call_today_to")
@@ -925,7 +926,7 @@ impl VoxApp {
                                 && kit::button(ui, "", tr!("common.copy"), Button::Quiet, true)
                                     .clicked()
                             {
-                                ui.ctx().copy_text(e.readable(&t, &a.text));
+                                ui.ctx().copy_text(e.readable(&t, &a));
                             }
                             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                 ui.add(

@@ -1,8 +1,8 @@
 //! d3-mini servi sur cette machine par `llama-server` (llama.cpp) pour le tri
 //! de l'assistant : voxbridge le lance avec l'assistant quand rien ne répond
 //! à son adresse. Réglages mesurés, ceux du garde d'opencode : 32 couches sur
-//! la carte, micro-lot de 512 jetons (les répliques du tri en font au plus
-//! 247), 3 604 Mio de mémoire graphique, 0,15 s par réplique. Sur le
+//! la carte, micro-lot de 512 jetons (une demande plus longue est refusée :
+//! le tri borne les siennes), 3 604 Mio de mémoire graphique, 0,15 s par réplique. Sur le
 //! processeur seul : 2,1 à 2,4 s par réplique (médianes mesurées), au-delà
 //! des 2 s du tri et 8 cœurs pris à côté de la reconnaissance vocale ; jamais
 //! lancé ainsi.

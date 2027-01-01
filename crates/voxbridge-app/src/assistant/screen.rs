@@ -3,7 +3,8 @@
 //! pure, horloge de la session (secondes).
 //!
 //! - Un appui qui ramène la réponse déjà à l'écran (rien de nouveau dit
-//!   depuis) la cache ; s'il en amène une autre, elle la remplace.
+//!   depuis) la cache ; s'il en amène une autre, elle la remplace. Une réponse
+//!   encore attendue le reste : l'appui croit le premier perdu.
 //! - Une mise à jour (texte devenu définitif) garde l'ancienne réponse
 //!   jusqu'à son premier morceau, pour ne jamais laisser l'écran vide.
 //! - Une réponse finie se cache [`ANSWER_HIDE_AFTER`] après sa fin ;
@@ -132,9 +133,12 @@ impl AnswerScreen {
                 self.hide = Some((*at, NOTICE_HIDE_AFTER));
             }
             AssistantEvent::Show { id, at } => {
-                if self.view.is_some() && self.shown.map(|(s, _)| s) == Some(*id) {
+                let same = self.shown.map(|(s, _)| s) == Some(*id);
+                if let Some(v) = self.view.as_ref().filter(|_| same) {
                     // Rien de nouveau depuis : l'appui cache la réponse.
-                    self.clear();
+                    if v.state != AnswerState::Waiting {
+                        self.clear();
+                    }
                 } else {
                     self.shown = Some((*id, false));
                     self.update = None;
@@ -183,7 +187,7 @@ impl AnswerScreen {
             AssistantEvent::Card { card, at } => self.show_card(card, *at),
             AssistantEvent::CardsDone { .. }
             | AssistantEvent::CardsFailed { .. }
-            | AssistantEvent::Calls { .. }
+            | AssistantEvent::Counted(_)
             | AssistantEvent::Triaged { .. }
             | AssistantEvent::TriageFailed { .. }
             | AssistantEvent::TriagePaused { .. }
@@ -688,8 +692,14 @@ mod tests {
         // Appui pendant le calcul d'avance : à l'écran, en attente de texte.
         s.on_event(&AssistantEvent::Show { id: 2, at: 1.2 });
         assert_eq!(state(&s), Some((AnswerState::Waiting, false, "")));
+        // Un second appui, le premier cru perdu : la réponse est encore
+        // attendue, et s'affichera.
+        s.on_event(&AssistantEvent::Show { id: 2, at: 1.4 });
+        assert_eq!(state(&s), Some((AnswerState::Waiting, false, "")));
         s.on_event(&piece(2, "Oui", 1.5));
         assert_eq!(state(&s), Some((AnswerState::Streaming, false, "Oui")));
+        s.on_event(&AssistantEvent::Show { id: 2, at: 1.6 });
+        assert_eq!(state(&s), None);
     }
 
     /// La fiche garde le nom neutre ; le nom donné à la voix apparaît à

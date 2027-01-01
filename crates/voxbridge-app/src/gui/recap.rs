@@ -3,13 +3,13 @@
 //! phrase citée. Ce qu'on en voit : [`super::assistant_page`].
 
 use eframe::egui;
-use voxbridge_core::recap::{self, Request};
+use voxbridge_core::recap::{self, Line, Request};
 use voxbridge_core::transcript::{Transcript, clock};
 use voxbridge_core::usages;
 
 use super::VoxApp;
 use crate::i18n::tr;
-use crate::recap::{Recap, targets};
+use crate::recap::{Answer, Recap, targets};
 use crate::seance::lock_transcript;
 use crate::secrets::KeyId;
 
@@ -28,13 +28,25 @@ pub(super) struct RecapUi {
 }
 
 impl Exchange {
-    /// La réponse telle qu'elle se lit, se copie et s'enregistre : noms
-    /// donnés aux voix, heures citées.
-    pub(super) fn readable(&self, t: &Transcript, text: &str) -> String {
-        let text = recap::with_names(t, text);
-        let pieces = recap::pieces(&text, &self.recap.lines, true);
-        recap::to_text(&pieces, clock)
+    /// La réponse `a` telle qu'elle se copie et s'enregistre.
+    pub(super) fn readable(&self, t: &Transcript, a: &Answer) -> String {
+        readable(t, &self.recap.lines, a)
     }
+}
+
+/// Noms donnés aux voix, heures citées ; coupée, elle le dit : qui la reçoit ne
+/// voit pas la page.
+fn readable(t: &Transcript, lines: &[Line], a: &Answer) -> String {
+    let text = recap::with_names(t, &a.text);
+    let mut text = recap::to_text(&recap::pieces(&text, lines, true), clock);
+    if a.done == Some(Ok(true)) {
+        text = format!(
+            "{}\n\n[{}]",
+            text.trim_end(),
+            tr!("assistant_page.answer_cut_too_long")
+        );
+    }
+    text
 }
 
 impl RecapUi {
@@ -91,5 +103,25 @@ impl VoxApp {
             usages::Reach::Sent => tr!("gui_recap.or_as_a_backup"),
         };
         Some(tr!("assistant_page.the_text_goes_to_without_the"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Copié ou enregistré, un résumé coupé ne passe pas pour entier.
+    #[test]
+    fn a_cut_summary_says_so_once_copied() {
+        let of = |cut| Answer {
+            text: "Décision : on garde".into(),
+            done: Some(Ok(cut)),
+        };
+        let t = Transcript::default();
+        assert_eq!(readable(&t, &[], &of(false)), "Décision : on garde");
+        assert_eq!(
+            readable(&t, &[], &of(true)),
+            "Décision : on garde\n\n[Réponse coupée\u{a0}: trop longue.]"
+        );
     }
 }

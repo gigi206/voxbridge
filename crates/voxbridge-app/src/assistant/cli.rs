@@ -20,7 +20,7 @@ use voxbridge_gemini::assist::Backend;
 
 use super::runner::{AssistantRunner, KeyReader, RunnerOptions, SharedView, lock_view};
 use super::screen::kind_label;
-use super::{AssistantEvent, AssistantSettings, TextAccess};
+use super::{AssistantEvent, AssistantSettings, Counted, TextAccess};
 use crate::seance::lock_transcript;
 use crate::subtitles::Subtitles;
 use crate::subtitles::cli::{Companion, SubtitlesArgs, run_with};
@@ -294,7 +294,7 @@ pub fn run(args: AssistantArgs) -> Result<()> {
         journal,
         answers: BTreeMap::new(),
         waiting: None,
-        calls: None,
+        counted: None,
     };
     run_with(args.subtitles, Some(&mut companion))
 }
@@ -354,7 +354,7 @@ struct AssistantCli {
     answers: BTreeMap<u64, Answer>,
     /// Appui en attente de la réponse d'avance : son instant.
     waiting: Option<f64>,
-    calls: Option<(String, u32)>,
+    counted: Option<Counted>,
 }
 
 impl AssistantCli {
@@ -488,9 +488,7 @@ impl AssistantCli {
                 );
                 self.log(json!({"t": at, "evt": "attente_texte"}));
             }
-            AssistantEvent::Calls { model, today } => {
-                self.calls = Some((model.clone(), *today));
-            }
+            AssistantEvent::Counted(model) => self.counted = Some(model.clone()),
             AssistantEvent::Triaged {
                 keep,
                 p,
@@ -588,10 +586,11 @@ impl Companion for AssistantCli {
         for event in events {
             self.handle(event);
         }
-        if let Some((model, today)) = &self.calls {
+        if let Some(counted) = &self.counted {
+            let (today, model) = (counted.today(), &counted.name);
             tell!(
                 "Assistant : {today} appel{} à {model} aujourd'hui{}",
-                if *today > 1 { "s" } else { "" },
+                if today > 1 { "s" } else { "" },
                 if self.google_day {
                     " (jour de quota de Google)"
                 } else {

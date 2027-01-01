@@ -16,7 +16,9 @@ use voxbridge_core::sync::LockExt as _;
 
 use super::local_server::{self, Start};
 use super::screen::{AnswerScreen, Given, MAX_GIVEN, named};
-use super::{Assistant, AssistantEvent, AssistantSettings, TextAccess, TriageAccess, triage};
+use super::{
+    Assistant, AssistantEvent, AssistantSettings, Counted, TextAccess, TriageAccess, triage,
+};
 use crate::guarded::guarded;
 use crate::i18n::{stopped_unexpectedly, tr};
 use crate::overlay::{Answer, AnswerState, Order, OverlayError};
@@ -43,8 +45,8 @@ pub struct AssistantView {
     pub given_on_screen: Option<usize>,
     /// Fiches du mode auto, la plus récente en dernier.
     pub cards: Vec<Card>,
-    /// Appels du jour au modèle principal.
-    pub calls: Option<(String, u32)>,
+    /// Modèle principal, dont la page dit les appels du jour.
+    pub counted: Option<Counted>,
     /// Échec du démarrage, ou de la réponse à l'écran.
     pub error: Option<String>,
     /// Dernière demande de fiches en échec (ses répliques sont redemandées).
@@ -67,13 +69,13 @@ pub struct TriageView {
 }
 
 impl AssistantView {
-    /// Nouvel assistant sur la même séance : réponses, fiches et appels du
-    /// jour restent, le reste repart de zéro.
+    /// Nouvel assistant sur la même séance : réponses, fiches et modèle
+    /// compté restent, le reste repart de zéro.
     fn resume(&mut self) {
         *self = Self {
             given: std::mem::take(&mut self.given),
             cards: std::mem::take(&mut self.cards),
-            calls: self.calls.take(),
+            counted: self.counted.take(),
             ..Self::default()
         };
     }
@@ -198,7 +200,7 @@ fn note(view: &mut AssistantView, event: &AssistantEvent) {
         }
         AssistantEvent::CardsDone { .. } => view.cards_error = None,
         AssistantEvent::CardsFailed { message, .. } => view.cards_error = Some(message.clone()),
-        AssistantEvent::Calls { model, today } => view.calls = Some((model.clone(), *today)),
+        AssistantEvent::Counted(model) => view.counted = Some(model.clone()),
         AssistantEvent::Triaged { keep, relayed, .. } => {
             let t = view.triage.get_or_insert_default();
             if *keep {

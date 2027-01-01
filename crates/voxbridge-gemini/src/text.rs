@@ -13,6 +13,7 @@ use serde_json::json;
 use voxbridge_core::i18n::{colon, tr};
 use voxbridge_core::sync::LockExt as _;
 
+use crate::assist::{Cut, cut_short};
 use crate::http::{answer_text, body_error, key_refused, limit_thinking, network_cause, reason};
 use crate::quota::{Quota, QuotaPeriod, quota_of};
 use crate::session::redact;
@@ -165,10 +166,19 @@ pub fn request_body(
     .to_string()
 }
 
-/// Texte de la réponse (parties de réflexion exclues).
+/// Texte de la réponse (parties de réflexion exclues) ; une réponse arrêtée
+/// avant sa fin n'en est pas une.
 pub fn parse_response(body: &str) -> Result<String, TextError> {
     let value: serde_json::Value =
         serde_json::from_str(body).map_err(|e| TextError::Protocol(e.to_string()))?;
+    match cut_short(&value) {
+        Some(Cut::Service) => return Err(TextError::Declined),
+        Some(Cut::Length) => {
+            let why = tr!("overlay.incomplete_answer_cut_off");
+            return Err(TextError::Protocol(why.into()));
+        }
+        None => {}
+    }
     let text = answer_text(&value)
         .ok_or_else(|| TextError::Protocol(tr!("gemini_text.no_text_in_the_answer").into()))?;
     Ok(text.trim().to_owned())
@@ -380,6 +390,13 @@ mod tests {
             {"text":" Il est midi. "}]}}],"usageMetadata":{"totalTokenCount":42}}"#;
         assert_eq!(parse_response(body).unwrap(), "Il est midi.");
         assert!(parse_response(r#"{"candidates":[{"finishReason":"SAFETY"}]}"#).is_err());
+        // Un texte sans sa fin : le texte brut vaut mieux.
+        for (why, whole) in [("STOP", true), ("RECITATION", false), ("MAX_TOKENS", false)] {
+            let body = json!({"candidates": [{
+                "content": {"parts": [{"text": "Il est"}]}, "finishReason": why,
+            }]});
+            assert_eq!(parse_response(&body.to_string()).is_ok(), whole, "{why}");
+        }
     }
 
     #[test]

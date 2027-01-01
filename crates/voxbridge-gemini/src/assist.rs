@@ -340,6 +340,8 @@ fn said(v: &Value, text: String) -> Result<String, TextError> {
 }
 
 fn cards_from_text(text: &str) -> Result<Vec<RawCard>, TextError> {
+    // Une accolade de la réflexion n'ouvre pas les fiches ([`Thoughts`]).
+    let text = text.rsplit_once(THOUGHT_END).map_or(text, |(_, said)| said);
     let cards = text
         .find('{')
         .zip(text.rfind('}'))
@@ -424,15 +426,85 @@ fn content(line: &str) -> Option<&str> {
     (!ping).then_some(data)
 }
 
-/// L'événement dit que la réponse s'arrête faute de place (limite de jetons).
-fn cut_short(data: &str) -> bool {
-    let Ok(v) = serde_json::from_str::<Value>(data) else {
-        return false;
-    };
-    v["candidates"][0]["finishReason"] == "MAX_TOKENS"
+/// Ce qui arrête une réponse avant sa fin.
+#[derive(Debug, PartialEq)]
+pub(crate) enum Cut {
+    /// Plus de place (limite de jetons).
+    Length,
+    /// Le service, pour ce qu'elle dit ou sans le dire.
+    Service,
+}
+
+/// La réponse, ou l'événement de son flux, dit s'arrêter avant la fin ; du
+/// texte peut l'accompagner.
+pub(crate) fn cut_short(v: &Value) -> Option<Cut> {
+    let gemini = v["candidates"][0]["finishReason"].as_str();
+    if gemini == Some("MAX_TOKENS")
         || v["choices"][0]["finish_reason"] == "length"
         || v["delta"]["stop_reason"] == "max_tokens"
+    {
+        Some(Cut::Length)
+    } else if gemini.is_some_and(|why| why != "STOP") || declined(v) {
+        Some(Cut::Service)
+    } else {
+        None
+    }
 }
+
+/// Réflexion écrite en tête du texte, entre `<think>` et `</think>` : des
+/// serveurs compatibles OpenAI l'y laissent (vLLM sans `--reasoning-parser`).
+/// Elle n'est pas la réponse ; les balises peuvent arriver en morceaux.
+#[derive(Default)]
+struct Thoughts {
+    /// Reçu et pas encore rendu : peut-être une balise.
+    held: String,
+    inside: bool,
+    /// La réponse a commencé.
+    over: bool,
+}
+
+impl Thoughts {
+    /// Ce qui, avec `piece`, est de la réponse.
+    fn skip(&mut self, piece: String) -> String {
+        const OPEN: &str = "<think>";
+        if self.over {
+            return piece;
+        }
+        self.held.push_str(&piece);
+        loop {
+            if self.inside {
+                let Some((_, after)) = self.held.split_once(THOUGHT_END) else {
+                    let tag = self.held.rfind('<').unwrap_or(self.held.len());
+                    self.held.drain(..tag);
+                    return String::new();
+                };
+                self.held = after.to_owned();
+                self.inside = false;
+            }
+            let start = self.held.trim_start();
+            if let Some(thought) = start.strip_prefix(OPEN) {
+                self.held = thought.to_owned();
+                self.inside = true;
+            } else if OPEN.starts_with(start) {
+                return String::new();
+            } else {
+                self.over = true;
+                return std::mem::take(&mut self.held);
+            }
+        }
+    }
+
+    /// Flux fini : ce qui était retenu sans être une balise.
+    fn rest(self) -> String {
+        if self.inside {
+            String::new()
+        } else {
+            self.held
+        }
+    }
+}
+
+const THOUGHT_END: &str = "</think>";
 
 /// Contenu d'un message : texte, ou parts `{type: "text", text}` (la
 /// réflexion d'un modèle qui raisonne est écartée).
@@ -857,6 +929,7 @@ impl Client {
         on_text: &mut dyn FnMut(&str),
     ) -> (String, Option<TextError>) {
         let mut text = String::new();
+        let mut thoughts = Thoughts::default();
         let lines = match lines::of(body) {
             Ok(lines) => lines,
             Err(e) => return (text, Some(TextError::Network(e.to_string()))),
@@ -884,16 +957,26 @@ impl Client {
             if data == "[DONE]" {
                 break;
             }
-            *cut |= cut_short(data);
-            match parse(data) {
-                Ok(piece) if !piece.is_empty() => {
-                    on_text(&piece);
-                    text.push_str(&piece);
-                }
-                Ok(_) => {}
+            let stop = serde_json::from_str(data).ok().and_then(|v| cut_short(&v));
+            *cut |= stop == Some(Cut::Length);
+            let piece = match parse(data) {
+                Ok(piece) => thoughts.skip(piece),
                 // Le message d'erreur relu sans les clés, qu'il peut recopier.
                 Err(e) => return (text, Some(parse(&self.redact(data)).err().unwrap_or(e))),
+            };
+            if !piece.is_empty() {
+                on_text(&piece);
+                text.push_str(&piece);
             }
+            // Avec du texte : son début n'est pas la réponse.
+            if stop == Some(Cut::Service) && !text.is_empty() {
+                return (text, Some(TextError::Declined));
+            }
+        }
+        let rest = thoughts.rest();
+        if !rest.is_empty() {
+            on_text(&rest);
+            text.push_str(&rest);
         }
         (text, None)
     }
@@ -2488,12 +2571,57 @@ pub(crate) mod tests {
             body["generationConfig"]["maxOutputTokens"],
             RECAP_MAX_TOKENS
         );
-        assert!(cut_short(
-            r#"{"choices":[{"finish_reason":"length","delta":{}}]}"#
-        ));
-        assert!(!cut_short(
-            r#"{"choices":[{"finish_reason":"stop","delta":{}}]}"#
-        ));
+    }
+
+    /// Le dernier morceau porte à la fois du texte et la raison de l'arrêt :
+    /// le début d'une réponse ne passe pas pour elle.
+    #[test]
+    fn an_answer_stopped_with_its_last_words_is_not_whole() {
+        let ends = |why: &str| {
+            json!({"candidates": [{
+                "content": {"parts": [{"text": " 330"}]}, "finishReason": why,
+            }]})
+        };
+        for why in ["RECITATION", "OTHER"] {
+            let stream = format!("{}data: {}\r\n\r\n", sse(&["Elle mesure"]), ends(why));
+            let fake = fake(vec![Reply::Http(200, "text/event-stream", stream)]);
+            let (c, _) = client(&fake, None);
+            let mut text = String::new();
+            let said = c.ask("p", &AtomicBool::new(false), &mut |more| {
+                text.push_str(more)
+            });
+            assert_eq!(cause(said), Err(TextError::Declined), "{why}");
+            assert_eq!(text, "Elle mesure 330");
+        }
+        let chat = |why: Option<&str>| cut_short(&chat_piece("mot", why));
+        assert_eq!(chat(Some("content_filter")), Some(Cut::Service));
+        assert_eq!(chat(Some("length")), Some(Cut::Length));
+        // Une fin que voxbridge ne connaît pas reste une fin.
+        for whole in [None, Some("stop"), Some("eos_token")] {
+            assert_eq!(chat(whole), None);
+        }
+        assert_eq!(cut_short(&ends("STOP")), None);
+    }
+
+    #[test]
+    fn thoughts_written_in_the_answer_are_left_out() {
+        let read = |pieces: &[&str]| {
+            let mut thoughts = Thoughts::default();
+            let mut said: String = pieces.iter().map(|p| thoughts.skip((*p).into())).collect();
+            said.push_str(&thoughts.rest());
+            said.trim().to_owned()
+        };
+        let split = ["\n<th", "ink>plan {a} < b</thi", "nk>\n", "\nBon", "jour"];
+        assert_eq!(read(&split), "Bonjour");
+        assert_eq!(read(&["<think></think>", "Oui."]), "Oui.");
+        // Arrêtée en pleine réflexion : rien n'est dit.
+        assert_eq!(read(&["<think>je cherche", " encore"]), "");
+        // Une réponse qui commence autrement reste entière.
+        for whole in [&["<t", "able>"][..], &["<"], &["Le mot ", "<think>"]] {
+            assert_eq!(read(whole), whole.concat());
+        }
+        let cards = r#"<think>{ une idée }</think>{"fiches": []}"#;
+        assert_eq!(cards_from_text(cards), Ok(Vec::new()));
     }
 
     /// Modèle Gemini qui n'a rendu que sa réflexion : une seconde demande avec

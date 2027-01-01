@@ -268,7 +268,7 @@ impl VoxApp {
                 }
                 Some(minutes::Exchange {
                     question: e.question.clone(),
-                    text: e.readable(t, &a.text),
+                    text: e.readable(t, &a),
                 })
             })
             .collect()

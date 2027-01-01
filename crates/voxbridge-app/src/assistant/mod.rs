@@ -15,7 +15,7 @@ pub mod trial;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::sync::{Arc, LazyLock, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -258,9 +258,8 @@ pub enum AssistantEvent {
     /// Appui : toujours pas de texte au bout de 3 s (sous-titres traduits) ;
     /// message à l'écran, remplacé par la réponse dès qu'elle arrive.
     TextPending { at: f64 },
-    /// Appels du jour au modèle principal (échecs compris) ; `model` : son
-    /// nom affiché, avec son service s'il n'est pas Gemini.
-    Calls { model: String, today: u32 },
+    /// Modèle principal, dont les appels du jour sont montrés.
+    Counted(Counted),
     /// Verdict du tri sur une réplique ; `relayed` : donné par le secours.
     Triaged {
         keep: bool,
@@ -397,7 +396,10 @@ impl Assistant {
         events: mpsc::Sender<AssistantEvent>,
     ) -> Result<Self, String> {
         let calls = shared_calls();
-        let counted = text.counted().cloned();
+        let counted = text.counted().map(|t| Counted {
+            model: t.model.clone(),
+            name: t.name.clone(),
+        });
         let client = Arc::new(Client::with_chains(text.cards, text.ask, calls.clone()));
         let judges: Vec<Judge> = settings
             .triage
@@ -487,7 +489,7 @@ struct Worker {
     client: Arc<Client>,
     calls: Arc<Mutex<DailyCalls>>,
     /// [`TextAccess::counted`].
-    counted: Option<Target>,
+    counted: Option<Counted>,
     events: mpsc::Sender<AssistantEvent>,
     in_flight: InFlight,
     /// Assistant arrêté : ce qui attend son tour ne part plus.
@@ -543,7 +545,9 @@ impl Worker {
 
     fn run(mut self, commands: &mpsc::Receiver<Command>) {
         let (done_tx, done_rx) = mpsc::channel();
-        self.emit_calls();
+        if let Some(counted) = self.counted.take() {
+            self.emit(AssistantEvent::Counted(counted));
+        }
         while !self.stop.load(Ordering::Relaxed) {
             match commands.recv_timeout(TICK) {
                 Ok(Command::Press) => self.press(&done_tx),
@@ -761,18 +765,6 @@ impl Worker {
             }
         }
         save_calls(&self.calls.locked());
-        self.emit_calls();
-    }
-
-    fn emit_calls(&self) {
-        let Some(counted) = &self.counted else {
-            return;
-        };
-        let today = self.calls.locked().count(&counted.model, unix_now());
-        self.emit(AssistantEvent::Calls {
-            model: counted.name.clone(),
-            today,
-        });
     }
 }
 
@@ -795,10 +787,26 @@ fn calls_path() -> Option<PathBuf> {
 /// correction de la dictée) :
 /// chacun l'enregistre sans effacer les appels des autres.
 pub(crate) fn shared_calls() -> Arc<Mutex<DailyCalls>> {
-    static CALLS: OnceLock<Arc<Mutex<DailyCalls>>> = OnceLock::new();
-    let calls = CALLS.get_or_init(Default::default).clone();
-    calls.locked().merge(&load_calls());
-    calls
+    CALLS.locked().merge(&load_calls());
+    CALLS.clone()
+}
+
+static CALLS: LazyLock<Arc<Mutex<DailyCalls>>> = LazyLock::new(Default::default);
+
+/// Modèle dont les appels du jour sont montrés.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Counted {
+    model: String,
+    /// Affiché, avec son service s'il n'est pas Gemini.
+    pub name: String,
+}
+
+impl Counted {
+    /// Ses appels du jour en ce moment (échecs compris), d'où qu'ils viennent
+    /// dans l'application : le compte repart de zéro avec le quota.
+    pub fn today(&self) -> u32 {
+        CALLS.locked().count(&self.model, unix_now())
+    }
 }
 
 fn load_calls() -> DailyCalls {
@@ -1087,6 +1095,19 @@ mod tests {
             received.try_recv(),
             Ok(AssistantEvent::CardsFailed { .. })
         ));
+    }
+
+    /// La dictée, un résumé ou « Tester » se servent du même modèle : le nombre
+    /// montré les compte, sans attendre l'assistant.
+    #[test]
+    fn calls_made_elsewhere_are_shown() {
+        let counted = Counted {
+            model: "modèle compté".into(),
+            name: "Modèle".into(),
+        };
+        assert_eq!(counted.today(), 0);
+        count_call("modèle compté");
+        assert_eq!(counted.today(), 1);
     }
 
     #[test]
