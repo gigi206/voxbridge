@@ -50,7 +50,7 @@ struct VoiceState {
     relay: Option<String>,
     notice: Option<String>,
     /// Dit par le moteur pendant l'arrêt.
-    late: Option<String>,
+    late: Vec<String>,
     failed: Option<String>,
     /// Dernière crête au-dessus de [`SOUND_PEAK`].
     heard: Option<Instant>,
@@ -306,7 +306,10 @@ impl SubtitlesUi {
                 self.states[slot(voice)].notice = Some(message);
             }
             SubtitleEvent::Late { voice, message } => {
-                self.states[slot(voice)].late = Some(message);
+                let late = &mut self.states[slot(voice)].late;
+                if !late.contains(&message) {
+                    late.push(message);
+                }
             }
             SubtitleEvent::Failed { voice, message } => {
                 self.states[slot(voice)].failed = Some(message);
@@ -422,7 +425,7 @@ pub(super) struct VoiceView {
     pub(super) relay: Option<String>,
     pub(super) notice: Option<String>,
     /// Dit par le moteur pendant l'arrêt : la dernière phrase peut manquer.
-    pub(super) late: Option<String>,
+    pub(super) late: Vec<String>,
     /// Rien entendu depuis un moment.
     pub(super) silent: bool,
     /// Voix reconnues (interlocuteurs distingués).
@@ -597,6 +600,10 @@ mod tests {
                 voice,
                 message: "connexion perdue".into(),
             },
+            SubtitleEvent::Late {
+                voice,
+                message: "phrase laissée telle quelle".into(),
+            },
         ] {
             s.on_event(event);
         }
@@ -604,7 +611,10 @@ mod tests {
         assert_eq!(state.engine, Some("Cohere"));
         assert_eq!(state.relay.as_deref(), Some("clé refusée"));
         assert_eq!(state.notice.as_deref(), Some("chargement"));
-        assert_eq!(state.late.as_deref(), Some("connexion perdue"));
+        assert_eq!(
+            state.late,
+            ["connexion perdue", "phrase laissée telle quelle"]
+        );
     }
 
     /// Une phrase rendue en deux traductions, la seconde citée : dans la vue

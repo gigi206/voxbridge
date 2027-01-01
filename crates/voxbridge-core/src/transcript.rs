@@ -118,8 +118,8 @@ pub struct Entry {
     /// Un texte plus juste suivra (Cohere local : Nano puis 2B).
     pub provisional: bool,
     /// Arrivée du premier texte (horloge de la session), ou du dernier qui
-    /// s'écrivait avant lui : la phrase garde sa place à l'écran en finissant,
-    /// et quand un texte plus juste arrive.
+    /// s'écrivait avant lui si rien d'autre n'a fini depuis : la phrase garde
+    /// sa place à l'écran en finissant, et quand un texte plus juste arrive.
     pub first: f64,
     /// Arrivée du dernier.
     pub arrived: f64,
@@ -452,12 +452,20 @@ impl Transcript {
                 let id = id(n);
                 let writing = lane.partial.take_if(|p| p.id == id);
                 let writing = writing.filter(|p| !p.text.trim().is_empty());
+                // Sauf si une autre voix a fini une phrase depuis : derrière
+                // elle, celle-ci ne se verrait jamais.
+                let passed = |at: f64| {
+                    self.entries
+                        .iter()
+                        .any(|e| e.track != track && e.first > at)
+                };
+                let place = writing.map(|p| p.arrived).filter(|at| !passed(*at));
                 let start = start.map(|s| s + lane.origin);
                 let end = end.map(|e| refine_end(start, e + lane.origin, &lane.ends));
                 let (translated, told) = (lane.translating, lane.telling);
                 // Texte réécrit : l'original déjà connu reste jusqu'au suivant.
                 let before = self.entries.iter().find(|e| e.track == track && e.id == id);
-                let first = before.map(|e| e.first).or(writing.map(|p| p.arrived));
+                let first = before.map(|e| e.first).or(place);
                 let original = before.and_then(|e| e.original.clone());
                 let entry = Entry {
                     track,

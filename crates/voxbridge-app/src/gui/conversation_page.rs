@@ -260,7 +260,7 @@ impl VoxApp {
                 kit::callout(ui, p.warn, &text);
                 ui.add_space(6.0);
             }
-            if let Some(why) = &v.late {
+            for why in &v.late {
                 let name = self.voice_name(v);
                 kit::callout(ui, p.warn, &tr!("conversation_page.said_while_stopping"));
                 ui.add_space(6.0);
@@ -481,6 +481,10 @@ impl VoxApp {
         }
         if let Some(notice) = &v.notice {
             hint(ui, notice, p.faint);
+        }
+        // Une voie tombée finit avant les autres.
+        for late in &v.late {
+            hint(ui, late, p.warn);
         }
     }
 

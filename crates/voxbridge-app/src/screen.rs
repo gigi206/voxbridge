@@ -588,6 +588,13 @@ mod tests {
         t.apply(ME, &going_on(2), 12.2);
         t.apply(THEM, &finished(5, true), 12.7);
         assert_eq!(shown(&t), ("phrase 5 / en cours".into(), ME));
+        // L'autre a fini une phrase entre-temps, et en commence une : celle-ci
+        // se lit quand même.
+        t.apply(THEM, &going_on(6), 14.0);
+        t.apply(ME, &finished(3, true), 14.3);
+        t.apply(ME, &going_on(4), 14.6);
+        t.apply(THEM, &finished(6, true), 14.7);
+        assert_eq!(shown(&t), ("en cours / phrase 6".into(), THEM));
     }
 
     #[test]
