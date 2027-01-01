@@ -540,6 +540,7 @@ what_is_said_during_a_call = "O que se diz numa chamada, escrito ao vivo; o assi
 resume_the_conversation = "Retomar a conversa"
 start_the_conversation = "Iniciar a conversa"
 choose_who_to_listen_to_click = "Escolha quem ouvir: clique em “Quem”."
+said_while_stopping = "{name}, durante a parada: {why}"
 the_chosen_microphone_isnt_plugged_in = "O microfone escolhido não está conectado: reconecte-o ou escolha outro em “Quem”."
 analyzing = "Analisando"
 text_of_the_file = "Texto do arquivo"

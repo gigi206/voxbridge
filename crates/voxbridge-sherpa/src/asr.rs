@@ -572,11 +572,13 @@ impl Cohere {
 }
 
 /// `text`, sans les reprises du bloc de mots qui se répète à sa fin : trois
-/// fois au moins, la dernière peut-être inachevée.
+/// fois au moins, la dernière peut-être inachevée, même au milieu d'un mot. Une
+/// langue écrite sans espaces n'y gagne rien.
 fn without_loop(text: &str) -> &str {
     let words: Vec<&str> = text.split_whitespace().collect();
     for block in 1..=words.len() / 3 {
-        let same = |&at: &usize| words[at] == words[at - block];
+        let cut = |at: usize| at + 1 == words.len() && words[at - block].starts_with(words[at]);
+        let same = |&at: &usize| words[at] == words[at - block] || cut(at);
         let repeated = (block..words.len()).rev().take_while(same).count();
         if repeated >= 2 * block {
             let last = words[words.len() - repeated - 1];
@@ -919,6 +921,12 @@ mod tests {
                 "On y va. Je ne sais pas.",
             ),
             ("oui oui oui", "oui"),
+            // Coupée au milieu d'un mot, ou avant sa ponctuation.
+            ("Et voilà merci, merci, merci, merci", "Et voilà merci,"),
+            (
+                "Je ne sais pas. Je ne sais pas. Je ne sais pas. Je ne sa",
+                "Je ne sais pas.",
+            ),
             // Deux fois, ou pas à la fin : ce qui a été dit.
             ("Non, non, on verra", "Non, non, on verra"),
             ("non non non on verra", "non non non on verra"),

@@ -583,6 +583,11 @@ mod tests {
         t.apply(ME, &going_on(1), 10.2);
         t.apply(THEM, &finished(4, false), 11.0);
         assert_eq!(shown(&t), ("phrase 4 / en cours".into(), ME));
+        // Finie pendant que l'autre a commencé.
+        t.apply(THEM, &going_on(5), 12.0);
+        t.apply(ME, &going_on(2), 12.2);
+        t.apply(THEM, &finished(5, true), 12.7);
+        assert_eq!(shown(&t), ("phrase 5 / en cours".into(), ME));
     }
 
     #[test]

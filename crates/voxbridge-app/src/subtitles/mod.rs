@@ -162,6 +162,9 @@ pub enum SubtitleEvent {
     Relay { voice: Voice, message: String },
     /// Information : reconnexion de Gemini, chargement…
     Notice { voice: Voice, message: String },
+    /// Dit par le moteur pendant l'arrêt : la dernière phrase peut manquer. À
+    /// garder à l'écran, la voie n'y est déjà plus.
+    Late { voice: Voice, message: String },
     /// La voie s'est arrêtée sur une erreur.
     Failed { voice: Voice, message: String },
     /// Superposition impossible ou arrêtée (les sous-titres continuent).

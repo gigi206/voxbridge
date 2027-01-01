@@ -49,6 +49,8 @@ struct VoiceState {
     /// Pourquoi un modèle de cet ordinateur a pris la suite.
     relay: Option<String>,
     notice: Option<String>,
+    /// Dit par le moteur pendant l'arrêt.
+    late: Option<String>,
     failed: Option<String>,
     /// Dernière crête au-dessus de [`SOUND_PEAK`].
     heard: Option<Instant>,
@@ -131,6 +133,7 @@ impl SubtitlesUi {
                     failed: state.failed.clone(),
                     relay: state.relay.clone(),
                     notice: state.notice.clone(),
+                    late: state.late.clone(),
                     silent: state.heard.is_none_or(|t| t.elapsed() >= SOUND_HOLD),
                     speakers,
                     db,
@@ -302,6 +305,9 @@ impl SubtitlesUi {
             SubtitleEvent::Notice { voice, message } => {
                 self.states[slot(voice)].notice = Some(message);
             }
+            SubtitleEvent::Late { voice, message } => {
+                self.states[slot(voice)].late = Some(message);
+            }
             SubtitleEvent::Failed { voice, message } => {
                 self.states[slot(voice)].failed = Some(message);
             }
@@ -415,6 +421,8 @@ pub(super) struct VoiceView {
     /// Pourquoi un modèle de cet ordinateur a pris la suite.
     pub(super) relay: Option<String>,
     pub(super) notice: Option<String>,
+    /// Dit par le moteur pendant l'arrêt : la dernière phrase peut manquer.
+    pub(super) late: Option<String>,
     /// Rien entendu depuis un moment.
     pub(super) silent: bool,
     /// Voix reconnues (interlocuteurs distingués).
@@ -584,6 +592,11 @@ mod tests {
                 voice,
                 message: "chargement".into(),
             },
+            // Pendant l'arrêt : montré une fois la voie partie de l'écran.
+            SubtitleEvent::Late {
+                voice,
+                message: "connexion perdue".into(),
+            },
         ] {
             s.on_event(event);
         }
@@ -591,6 +604,7 @@ mod tests {
         assert_eq!(state.engine, Some("Cohere"));
         assert_eq!(state.relay.as_deref(), Some("clé refusée"));
         assert_eq!(state.notice.as_deref(), Some("chargement"));
+        assert_eq!(state.late.as_deref(), Some("connexion perdue"));
     }
 
     /// Une phrase rendue en deux traductions, la seconde citée : dans la vue

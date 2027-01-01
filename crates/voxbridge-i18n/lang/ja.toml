@@ -542,6 +542,7 @@ what_is_said_during_a_call = "通話中の会話をその場で書き起こし�
 resume_the_conversation = "会話を再開"
 start_the_conversation = "会話を開始"
 choose_who_to_listen_to_click = "聞き取る対象を選んでください（「対象」をクリック）。"
+said_while_stopping = "{name}（停止中）：{why}"
 the_chosen_microphone_isnt_plugged_in = "選択したマイクが接続されていません。接続し直すか、「対象」で別のマイクを選んでください。"
 analyzing = "解析中"
 text_of_the_file = "ファイルのテキスト"

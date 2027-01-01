@@ -542,6 +542,7 @@ what_is_said_during_a_call = "实时写下通话中所说的话；助手帮您�
 resume_the_conversation = "继续对话"
 start_the_conversation = "开始对话"
 choose_who_to_listen_to_click = "请选择要听的声音：点击“谁”。"
+said_while_stopping = "{name}（停止时）：{why}"
 the_chosen_microphone_isnt_plugged_in = "所选麦克风未连接：请重新连接，或在“谁”中选择其他麦克风。"
 analyzing = "正在分析"
 text_of_the_file = "文件文字"

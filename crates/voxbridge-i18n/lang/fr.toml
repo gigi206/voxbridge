@@ -540,6 +540,7 @@ what_is_said_during_a_call = "Ce qui se dit pendant un appel, écrit en direct ;
 resume_the_conversation = "Reprendre la conversation"
 start_the_conversation = "Démarrer la conversation"
 choose_who_to_listen_to_click = "Choisissez qui écouter : cliquez sur « Qui »."
+said_while_stopping = "{name}, pendant l'arrêt : {why}"
 the_chosen_microphone_isnt_plugged_in = "Le micro choisi n'est pas branché : rebranchez-le, ou choisissez-en un autre dans « Qui »."
 analyzing = "Analyse en cours"
 text_of_the_file = "Texte du fichier"

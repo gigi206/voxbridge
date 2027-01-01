@@ -540,6 +540,7 @@ what_is_said_during_a_call = "Was während eines Anrufs gesagt wird, live mitges
 resume_the_conversation = "Gespräch fortsetzen"
 start_the_conversation = "Gespräch starten"
 choose_who_to_listen_to_click = "Wählen Sie, wem zugehört wird: Klicken Sie auf „Wer“."
+said_while_stopping = "{name}, beim Beenden: {why}"
 the_chosen_microphone_isnt_plugged_in = "Das gewählte Mikrofon ist nicht angeschlossen: Schließen Sie es wieder an oder wählen Sie bei „Wer“ ein anderes."
 analyzing = "Analyse läuft"
 text_of_the_file = "Text der Datei"

@@ -540,6 +540,7 @@ what_is_said_during_a_call = "What is said during a call, written live; the assi
 resume_the_conversation = "Resume the conversation"
 start_the_conversation = "Start the conversation"
 choose_who_to_listen_to_click = "Choose who to listen to: click “Who”."
+said_while_stopping = "{name}, while stopping: {why}"
 the_chosen_microphone_isnt_plugged_in = "The chosen microphone isn't plugged in: plug it back in, or pick another one in “Who”."
 analyzing = "Analyzing"
 text_of_the_file = "Text of the file"

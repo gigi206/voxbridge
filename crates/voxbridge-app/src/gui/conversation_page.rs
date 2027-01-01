@@ -260,6 +260,11 @@ impl VoxApp {
                 kit::callout(ui, p.warn, &text);
                 ui.add_space(6.0);
             }
+            if let Some(why) = &v.late {
+                let name = self.voice_name(v);
+                kit::callout(ui, p.warn, &tr!("conversation_page.said_while_stopping"));
+                ui.add_space(6.0);
+            }
         }
     }
 

@@ -412,7 +412,9 @@ fn tell_events(events: &mpsc::Receiver<SubtitleEvent>, at: f64) -> usize {
             SubtitleEvent::Ready { voice, engine } => {
                 tell!("[{at:7.2}] {} : {engine} prêt", voice.label());
             }
-            SubtitleEvent::Relay { voice, message } | SubtitleEvent::Notice { voice, message } => {
+            SubtitleEvent::Relay { voice, message }
+            | SubtitleEvent::Notice { voice, message }
+            | SubtitleEvent::Late { voice, message } => {
                 tell!("[{at:7.2}] {} : {message}", voice.label());
             }
             SubtitleEvent::Failed { voice, message } => {

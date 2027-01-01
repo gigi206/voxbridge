@@ -1071,7 +1071,7 @@ mod tests {
         let said: Vec<String> = said
             .try_iter()
             .filter_map(|event| match event {
-                SubtitleEvent::Notice { message, .. } => Some(message),
+                SubtitleEvent::Late { message, .. } => Some(message),
                 _ => None,
             })
             .collect();

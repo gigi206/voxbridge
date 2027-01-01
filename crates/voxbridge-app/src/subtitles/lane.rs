@@ -198,6 +198,12 @@ impl Lane {
         });
     }
 
+    /// Un avis pendant l'arrêt.
+    fn late(&self, message: String) {
+        let voice = self.voice;
+        self.send(SubtitleEvent::Late { voice, message });
+    }
+
     /// Le texte est coupé là où la voix change (suivi des voix en continu).
     pub(super) fn by_voice(&self) -> bool {
         matches!(self.split, Some(VoiceSplit::Tracked { .. }))
@@ -543,7 +549,7 @@ impl Lane {
     pub(super) fn write_last(mut self, mut last: Vec<SttEvent>, at: f64) {
         for event in last.extract_if(.., |e| matches!(e, SttEvent::Notice(_))) {
             if let SttEvent::Notice(message) = event {
-                self.notice(message);
+                self.late(message);
             }
         }
         let last = match self.translator.take() {
@@ -554,7 +560,7 @@ impl Lane {
                 let done = translator.finish(TRANSLATION_FINISH);
                 // Panne apparue à l'arrêt : des phrases restent dans leur langue.
                 if was_fine && let Some(why) = failed.get() {
-                    self.notice(tr!(
+                    self.late(tr!(
                         "subtitles_local_translation.local_translation_sentence_left_as_is"
                     ));
                 }
@@ -858,7 +864,7 @@ pub(super) mod tests {
         );
         let said: Vec<_> = said.try_iter().collect();
         assert!(
-            matches!(&said[..], [SubtitleEvent::Notice { .. }]),
+            matches!(&said[..], [SubtitleEvent::Late { .. }]),
             "{said:?}"
         );
     }
