@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use eframe::egui::text_edit::TextEditState;
 use eframe::egui::{self, RichText};
-use voxbridge_core::config::{ServiceConfig, TriageProtocol};
+use voxbridge_core::config::{ServiceConfig, ServiceModel, TriageProtocol};
 use voxbridge_core::usages::{Sink, sends_in_clear, sink_of};
 use voxbridge_gemini::models::{self as gemini_models, Family, ModelCache, ModelInfo};
 
@@ -287,6 +287,19 @@ impl ServiceDialog {
     /// autre adresse ne sont pas ceux de ce service.
     fn found(&self) -> Option<Discovery> {
         self.result()?.ok().filter(|_| self.fresh())
+    }
+
+    /// Les modèles du service une fois enregistré ; `now` : ceux qu'il a.
+    fn models_after(&self, now: &[ServiceModel]) -> Vec<ServiceModel> {
+        let new_key = matches!(self.key_change(), KeyChange::Save(_));
+        let Some(mut found) = self.found() else {
+            return kept_models(now, new_key);
+        };
+        if self.unchanged() {
+            // Essais finis sur la ligne du service depuis « Tester ».
+            found.keep_trials(now, !new_key);
+        }
+        found.models
     }
 
     /// Ce qu'il faut pour enregistrer. Google Gemini : une clé que Google
@@ -778,16 +791,8 @@ impl VoxApp {
             }
             KeyChange::Keep => {}
         }
-        let models = match d.found() {
-            Some(found) => found.models,
-            None => self
-                .cfg
-                .services
-                .iter()
-                .find(|s| s.id == id)
-                .map(|s| kept_models(&s.models, matches!(d.key_change(), KeyChange::Save(_))))
-                .unwrap_or_default(),
-        };
+        let now = self.cfg.services.iter().find(|s| s.id == id);
+        let models = d.models_after(now.map_or(&[], |s| &s.models));
         let service = ServiceConfig {
             id: id.clone(),
             name: d.name.trim().to_owned(),
@@ -800,11 +805,15 @@ impl VoxApp {
             Some(s) => *s = service,
             None => self.cfg.services.push(service),
         }
-        // Un essai encore en cours rendra sa réponse au service enregistré.
+        // Un essai encore en cours rendra sa réponse au service enregistré :
+        // ceux de la fenêtre, et ceux de sa ligne si rien n'a changé pour eux.
         if d.found().is_some() {
-            self.services_ui
-                .lists
-                .insert(id.clone(), d.list.still_trying());
+            let mut trials = d.list.still_trying();
+            let row = self.services_ui.lists.remove(&id);
+            if let Some(row) = row.filter(|_| d.unchanged() && d.key_change() == KeyChange::Keep) {
+                trials.also_trying(row);
+            }
+            self.services_ui.lists.insert(id.clone(), trials);
         } else if stale {
             self.services_ui.lists.remove(&id);
         }
@@ -832,7 +841,7 @@ impl VoxApp {
 #[cfg(test)]
 mod tests {
     use TriageProtocol::{Anthropic, Chat, SystemOne};
-    use voxbridge_core::config::ServiceModel;
+    use voxbridge_core::config::Capability;
 
     use super::super::tests::hosted;
     use super::*;
@@ -856,6 +865,35 @@ mod tests {
         assert_eq!(d.key, "");
         // Chaque ouverture a ses propres champs.
         assert_ne!(d.opening, ServiceDialog::add(false).opening);
+    }
+
+    /// Un modèle essayé sur la ligne du service pendant que la fenêtre relit
+    /// sa liste garde sa réponse à « Enregistrer », même avec une autre clé ;
+    /// pas à une autre adresse.
+    #[test]
+    fn a_trial_answered_meanwhile_is_saved() {
+        let model = |capability| ServiceModel {
+            id: "m".into(),
+            capability,
+            ..ServiceModel::default()
+        };
+        let now = [model(Capability::Text)];
+        let saved = |key: &str, url: &str| {
+            let mut d = ServiceDialog::edit(&hosted(), true);
+            d.key = key.into();
+            d.base_url = url.into();
+            d.asked = d.access();
+            d.discovery = Some(Job::done(Some(Ok(Discovery {
+                models: vec![model(Capability::Unknown)],
+                ..Discovery::default()
+            }))));
+            d.models_after(&now)[0].capability
+        };
+        let here = hosted().base_url;
+        assert_eq!(saved("", &here), Capability::Text);
+        assert_eq!(saved("autre", &here), Capability::Text);
+        let elsewhere = saved("autre", "https://autre.example/v1");
+        assert_eq!(elsewhere, Capability::Unknown);
     }
 
     /// Ctrl+Z dans le champ clé vidé ne fait rien revenir.

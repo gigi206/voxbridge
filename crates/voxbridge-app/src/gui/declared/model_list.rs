@@ -140,6 +140,14 @@ impl ModelList {
         }
     }
 
+    /// Attend aussi les essais en cours de `other`, sauf d'un modèle que
+    /// celle-ci essaie déjà.
+    pub(super) fn also_trying(&mut self, other: Self) {
+        for (model, trial) in other.trials {
+            self.trials.entry(model).or_insert(trial);
+        }
+    }
+
     /// Affiche `models` sur `height` au plus ; renvoie ce qui a été cliqué.
     /// `brief` : une longue liste ne montre que les modèles déjà essayés, tant
     /// qu'on ne cherche rien ; ceux-là peuvent en être retirés. `declarable` :
@@ -507,8 +515,13 @@ mod tests {
                 answer
             },
         );
-        let mut dialog = ModelList::default();
-        dialog.trials.insert("m".into(), trial);
+        // Demandé sur la ligne du service, puis « Enregistrer » dans la fenêtre.
+        let mut row = ModelList::default();
+        row.trials.insert("m".into(), trial);
+        let mut kept = ModelList::default();
+        kept.also_trying(row);
+        // Ou demandé dans la fenêtre.
+        let mut dialog = kept;
         let mut kept = dialog.still_trying();
         drop(dialog);
         let mut saved = [untried];
