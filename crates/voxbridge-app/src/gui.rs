@@ -822,13 +822,19 @@ impl VoxApp {
         self.keys.known(&KeyId::Gemini).map(|(key, _)| key.clone())
     }
 
+    /// PipeWire perdu, ce qui arrête tout : dit dans chaque fenêtre, l'autre
+    /// peut être fermée.
+    fn pipewire_notice(&self, ui: &mut egui::Ui) {
+        if self.pw_lost.load(Ordering::Relaxed) {
+            kit::callout(ui, theme::pal().live, &AudioError::Lost.to_string());
+        }
+    }
+
     /// Messages de la fenêtre, en tête de chaque page.
     fn notices(&mut self, ui: &mut egui::Ui) {
         let p = theme::pal();
         let before = ui.cursor().top();
-        if self.pw_lost.load(Ordering::Relaxed) {
-            kit::callout(ui, p.live, &AudioError::Lost.to_string());
-        }
+        self.pipewire_notice(ui);
         if let Some(e) = &self.save_error {
             kit::callout(ui, p.live, &tr!("window.settings_not_saved"));
         }

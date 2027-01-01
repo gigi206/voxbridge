@@ -19,6 +19,7 @@ use crate::flow_text::{self, Covered};
 use crate::flows::{self, FlowEvent, FlowHandle, FlowStats};
 use crate::i18n::tr;
 use crate::screen::ScreenSwitch;
+use crate::seance::{Access, Seance};
 use crate::subtitles::Source;
 
 /// Réglage modifié pendant la traduction : redémarrage après ce délai sans
@@ -383,7 +384,8 @@ impl VoxApp {
             self.tx.clone(),
             Arc::new(move || wake(&ctx)),
             Some(screen),
-            Some((self.seance.access(), covered.clone())),
+            access_for(&mut self.seance, started.cfg.flow(side).engine)
+                .map(|access| (access, covered.clone())),
         );
         *lock_slots(&self.slots).get(side) = Some(handle);
         let flow = self.flow_mut(side);
@@ -545,6 +547,12 @@ fn restart_key(cfg: &AppConfig, side: Side) -> String {
     }
 }
 
+/// La séance, pour un moteur qui y écrit : la demander en fixe l'heure de
+/// début.
+fn access_for(seance: &mut Seance, engine: EngineKind) -> Option<Access> {
+    engine.caps().text.then(|| seance.access())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -610,6 +618,17 @@ mod tests {
         flow.phase = Phase::Running;
         flow.finished();
         assert_eq!(flow.phase, Phase::Idle);
+    }
+
+    /// Hibiki n'écrit rien : la séance, qui n'a pas commencé, prendra l'heure de
+    /// son premier texte.
+    #[test]
+    fn only_an_engine_that_writes_starts_the_session() {
+        let mut seance = Seance::default();
+        assert!(access_for(&mut seance, EngineKind::Hibiki).is_none());
+        assert!(seance.started_at().is_none());
+        assert!(access_for(&mut seance, EngineKind::Gemini).is_some());
+        assert!(seance.started_at().is_some());
     }
 
     /// Un curseur glissé pendant deux secondes ne relance qu'une fois, sur sa

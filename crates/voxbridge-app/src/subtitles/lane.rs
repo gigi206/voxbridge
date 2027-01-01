@@ -540,7 +540,12 @@ impl Lane {
 
     /// Arrêt, après la fin du moteur : dernière phrase traduite (attendue),
     /// arrivée à `at`.
-    pub(super) fn write_last(mut self, last: Vec<SttEvent>, at: f64) {
+    pub(super) fn write_last(mut self, mut last: Vec<SttEvent>, at: f64) {
+        for event in last.extract_if(.., |e| matches!(e, SttEvent::Notice(_))) {
+            if let SttEvent::Notice(message) = event {
+                self.notice(message);
+            }
+        }
         let last = match self.translator.take() {
             Some(translator) => {
                 translator.feed(last);

@@ -662,7 +662,8 @@ impl Core {
             Some(lane) => lane.voices(self.engine_from, |v| engine.finish(v, position)),
             None => engine.finish(None, position),
         };
-        let (last, _) = self.shifted(last);
+        let (mut last, failed) = self.shifted(last);
+        last.extend(failed.map(SttEvent::Notice));
         let lane = self.lane.is_some();
         let (lane_text, heard) = self.route(last, lane);
         self.tell_heard(&heard);
@@ -1049,6 +1050,32 @@ mod tests {
         assert_eq!(entries[0].start, start);
         outside.leave(Who::Tap(0), true);
         running.join().unwrap();
+    }
+
+    /// Connexion perdue pendant que l'arrêt attend la dernière phrase : elle
+    /// manque, et la page dit pourquoi.
+    #[test]
+    fn what_goes_wrong_during_the_stop_is_said() {
+        let (mut core, _heard, outside) = tapped();
+        let (conversation, said) = outside.conversation();
+        core.add(Who::Lane, conversation);
+        let (says, rx) = mpsc::channel();
+        for event in [
+            SttEvent::Notice("connexion perdue".into()),
+            SttEvent::Failed("refusé".into()),
+        ] {
+            says.send(event).unwrap();
+        }
+        drop(says);
+        core.finish(engine(rx), 1.0);
+        let said: Vec<String> = said
+            .try_iter()
+            .filter_map(|event| match event {
+                SubtitleEvent::Notice { message, .. } => Some(message),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(said, ["connexion perdue", "refusé"]);
     }
 
     /// Le moteur s'arrête et personne ne le relaie : chacun le sait. Le son

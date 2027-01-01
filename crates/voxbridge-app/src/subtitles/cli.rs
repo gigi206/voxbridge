@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, bail};
 use clap::ValueEnum;
-use voxbridge_audio_pw::PwThread;
+use voxbridge_audio_pw::{AudioError, PwThread};
 use voxbridge_core::config::{Lang, SpeakerEngine, SubtitleEngine, TranslatedView};
 use voxbridge_core::transcript::{Track, Transcript, Voice};
 use voxbridge_sherpa::diarize::GPU_BUILD;
@@ -281,7 +281,9 @@ pub(crate) fn run_with(
     }
     let settings_voices = settings.voices.clone();
     let stop = monitor::stop_flag()?;
-    let pw = Arc::new(Mutex::new(PwThread::spawn()?));
+    let pw = PwThread::spawn()?;
+    let lost = pw.lost_flag();
+    let pw = Arc::new(Mutex::new(pw));
     let key = secrets::gemini_key_or_say(settings.engine == SubtitleEngine::Gemini);
     let (tx, rx) = mpsc::channel();
     // Séance de la commande, le temps de son exécution.
@@ -299,8 +301,10 @@ pub(crate) fn run_with(
     let mut sound_shown: BTreeMap<Voice, bool> = BTreeMap::new();
     // Au-delà de ce que l'horloge sait compter : pas de fin.
     let deadline = duration.and_then(|d| t0.checked_add(d));
-    // Toutes les voies arrêtées sur une erreur : plus rien ne viendra.
+    // Toutes les voies arrêtées sur une erreur, ou PipeWire perdu : plus rien
+    // ne viendra.
     while !stop.load(Ordering::Relaxed)
+        && !lost.load(Ordering::Relaxed)
         && deadline.is_none_or(|d| Instant::now() < d)
         && failed < settings_voices.len()
     {
@@ -391,6 +395,9 @@ pub(crate) fn run_with(
     }
     tell!("{} segments", t.entries().len());
     written?;
+    if lost.load(Ordering::Relaxed) {
+        return Err(AudioError::Lost.into());
+    }
     if failed > 0 && t.entries().is_empty() {
         bail!("aucun sous-titre (voie arrêtée sur une erreur)");
     }

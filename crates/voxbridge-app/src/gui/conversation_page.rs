@@ -324,7 +324,7 @@ impl VoxApp {
                     tr!("conversation_page.text_of_the_file")
                 }
                 // Une traduction peut écrire dans la séance sans elle.
-                Phase::Idle if self.outgoing.running() || self.incoming.running() => {
+                Phase::Idle if self.flow_writes(false) => {
                     tr!("conversation_page.session_in_progress")
                 }
                 Phase::Idle if self.seance.started_at().is_none() => {

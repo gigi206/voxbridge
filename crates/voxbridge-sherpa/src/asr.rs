@@ -560,13 +560,31 @@ impl Cohere {
         let _busy = gate::enter();
         match self.session.run(&audio, &options) {
             Ok(transcript) => Ok(transcript.text.trim().to_owned()),
-            // Arrêté trop tôt (longueur, répétition) : le début vaut mieux que rien.
+            // Arrêté à sa longueur maximale : le début vaut mieux que rien. C'est
+            // là que finit un modèle pris dans une répétition, que rien
+            // n'arrête avant.
             Err(e) => e
                 .partial()
-                .map(|t| t.text.trim().to_owned())
+                .map(|t| without_loop(t.text.trim()).to_owned())
                 .ok_or_else(|| e.to_string()),
         }
     }
+}
+
+/// `text`, sans les reprises du bloc de mots qui se répète à sa fin : trois
+/// fois au moins, la dernière peut-être inachevée.
+fn without_loop(text: &str) -> &str {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    for block in 1..=words.len() / 3 {
+        let same = |&at: &usize| words[at] == words[at - block];
+        let repeated = (block..words.len()).rev().take_while(same).count();
+        if repeated >= 2 * block {
+            let last = words[words.len() - repeated - 1];
+            let end = last.as_ptr().addr() - text.as_ptr().addr() + last.len();
+            return &text[..end];
+        }
+    }
+    text
 }
 
 /// ggml est compilé pour AVX2, FMA, F16C et BMI2 (`.cargo/config.toml`) : sans
@@ -891,6 +909,26 @@ impl Vad {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_transcription_stuck_in_a_loop_keeps_one_copy() {
+        let cases = [
+            ("Et voilà merci merci merci", "Et voilà merci"),
+            (
+                "On y va. Je ne sais pas. Je ne sais pas. Je ne sais pas. Je ne",
+                "On y va. Je ne sais pas.",
+            ),
+            ("oui oui oui", "oui"),
+            // Deux fois, ou pas à la fin : ce qui a été dit.
+            ("Non, non, on verra", "Non, non, on verra"),
+            ("non non non on verra", "non non non on verra"),
+            ("Bonjour", "Bonjour"),
+            ("", ""),
+        ];
+        for (said, kept) in cases {
+            assert_eq!(without_loop(said), kept);
+        }
+    }
 
     /// Sans son empreinte, une liste de symboles abîmée quitterait le programme.
     #[test]

@@ -25,6 +25,7 @@ voxbridge-audio-pw thread::tests::an_app_is_followed_even_when_changes_are_not_a
 voxbridge-audio-pw thread::tests::an_app_opened_after_the_start_is_heard
 voxbridge-audio-pw thread::tests::the_default_microphone_is_known_even_when_not_announced
 voxbridge-audio-pw thread::tests::a_translation_outlives_wireplumber
+voxbridge-audio-pw thread::tests::an_app_moved_during_the_translation_outlives_wireplumber
 voxbridge-audio-pw thread::tests::a_frozen_wireplumber_does_not_hold_the_microphone
 voxbridge-audio-pw thread::tests::an_app_opened_while_wireplumber_is_frozen_is_heard_after
 voxbridge-audio-pw thread::tests::a_translation_restarted_at_once_gets_the_app_again
@@ -36,6 +37,7 @@ voxbridge-app dictation::hands_free::tests::a_short_word_puts_the_stop_off
 voxbridge-app flows::tests::a_crashed_flow_gives_the_sound_back
 voxbridge-app subtitles::listening::tests::pages_that_hear_the_same_app_share_one_listening
 voxbridge-app subtitles::listening::run::tests::a_failure_does_not_lose_the_voices
+voxbridge-app gui::drawing::a_lost_sound_server_is_told_in_both_windows
 voxbridge-app gui::drawing::every_screen_is_drawn_in_every_language
 voxbridge-app llama::port::tests::a_confined_app_receives_nothing
 voxbridge-app gui::chain::tests::a_removed_service_does_not_block_a_ready_relay

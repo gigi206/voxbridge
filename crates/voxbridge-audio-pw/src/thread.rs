@@ -1166,6 +1166,41 @@ mod tests {
         pactl(&["unload-module", module.trim()]);
     }
 
+    /// Une appli que l'utilisateur a envoyée ailleurs pendant la traduction n'y
+    /// est pas ramenée quand WirePlumber redémarre, ni à l'arrêt : WirePlumber
+    /// repose lui-même ce choix par-dessus notre redirection.
+    #[test]
+    #[ignore = "serveur PipeWire et WirePlumber à part, VOXBRIDGE_WP_PID_FILE"]
+    fn an_app_moved_during_the_translation_outlives_wireplumber() {
+        let modules = ["autre_sortie", "troisieme_sortie"].map(|name| {
+            pactl(&[
+                "load-module",
+                "module-null-sink",
+                &format!("sink_name={name}"),
+            ])
+        });
+        let pw = PwThread::spawn().unwrap();
+        let _video = Video::placed();
+        translate(&pw, VIDEO, DUCKED);
+        wait_on(VIDEO, REDIRECT_SINK);
+        // Passé ce délai, c'est un choix de l'utilisateur.
+        std::thread::sleep(Duration::from_millis(1_500));
+        move_to(VIDEO, "troisieme_sortie");
+        // WirePlumber n'écrit ce choix qu'au bout d'une seconde.
+        std::thread::sleep(Duration::from_millis(1_500));
+        signal_wireplumber("-TERM");
+        std::thread::sleep(Duration::from_secs(4));
+        let restarted = stream_of(VIDEO).unwrap().1;
+        pw.stop_incoming().unwrap().wait().unwrap();
+        std::thread::sleep(Duration::from_secs(1));
+        let stopped = stream_of(VIDEO).unwrap().1;
+        for module in modules {
+            pactl(&["unload-module", module.trim()]);
+        }
+        let there = "troisieme_sortie".to_owned();
+        assert_eq!((restarted, stopped), (there.clone(), there));
+    }
+
     /// WirePlumber qui ne répond plus ne fige pas celui qui demande le micro.
     #[test]
     #[ignore = "serveur PipeWire et WirePlumber à part, VOXBRIDGE_WP_PID_FILE"]

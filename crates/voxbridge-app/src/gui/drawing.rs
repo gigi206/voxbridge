@@ -209,3 +209,24 @@ fn every_screen_is_drawn_in_every_language() {
     defects.dedup();
     assert!(defects.is_empty(), "{}", defects.join("\n"));
 }
+
+/// Le serveur de son s'arrête : chaque fenêtre le dit, la Séance détachée
+/// comprise (la principale peut être fermée).
+#[test]
+#[ignore = "réglages vides, hors de la session"]
+fn a_lost_sound_server_is_told_in_both_windows() {
+    let ctx = egui::Context::default();
+    let mut app = isolated_app(&ctx);
+    let lost = AudioError::Lost.to_string();
+    for (told, screen) in [
+        (false, Screen::Seance),
+        (true, Screen::Seance),
+        (true, Screen::Page(Page::Conversation)),
+    ] {
+        app.pw_lost.store(told, Ordering::Relaxed);
+        frame(&mut app, &ctx, screen, vec2(1180.0, 2000.0));
+        let seen = frame(&mut app, &ctx, screen, vec2(1180.0, 2000.0));
+        let said = seen.iter().any(|t| t.text == lost);
+        assert_eq!(said, told, "{screen:?}");
+    }
+}
