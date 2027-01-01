@@ -105,8 +105,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("voxbridge-paths-{}", std::process::id()));
         let path = dir.join("sous/redirect.state");
         write_atomic(&path, b"ancien, plus long").unwrap();
+        // Remplacé, pas réécrit sur place : ouvert avant, l'ancien reste entier.
+        let old = std::fs::File::open(&path).unwrap();
         write_atomic(&path, b"neuf").unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"neuf");
+        assert_eq!(std::io::read_to_string(old).unwrap(), "ancien, plus long");
         let names: Vec<_> = std::fs::read_dir(path.parent().unwrap())
             .unwrap()
             .map(|e| e.unwrap().file_name())

@@ -22,8 +22,9 @@ use crate::catalog::{Activity, Chain, Chains, Unrepresentable};
 use crate::config::AppConfig;
 
 /// Version du format ; un fichier d'une version plus récente se lit, mais
-/// ne se réécrit pas (ce qu'elle seule connaît serait perdu). Un champ
-/// ajouté l'augmente : `a_new_field_asks_for_a_new_version` le rappelle.
+/// ne se réécrit pas (ce qu'elle seule connaît serait perdu). Un champ ou une
+/// valeur ajoutés l'augmentent : `a_new_field_asks_for_a_new_version` et
+/// `a_new_value_asks_for_a_new_version` le rappellent.
 /// 2 : modèles d'écoute et de voix des services, et leurs voix.
 /// 3 : services déclarés sans clé (`keyless`).
 /// 4 : langues d'interface autres que le français, l'anglais et le chinois.
@@ -1317,6 +1318,67 @@ mod tests {
     fn a_new_field_asks_for_a_new_version() {
         assert_eq!((VERSION, written_fields().as_str()), (6, WRITTEN));
     }
+
+    /// Les valeurs possibles de `T`, telles que serde les cite devant une autre.
+    fn values<T: serde::de::DeserializeOwned>() -> String {
+        // Un choix peut s'écrire seul, ou dans une table à côté de ses réglages.
+        let alone = toml::Value::from("?");
+        let tagged = toml::Value::Table([("mode".to_owned(), alone.clone())].into_iter().collect());
+        let said = [alone, tagged].map(|v| match v.try_into::<T>() {
+            Ok(_) => panic!("valeur inconnue acceptée"),
+            Err(e) => e.to_string(),
+        });
+        let listed = said
+            .iter()
+            .find_map(|e| e.split_once("unknown variant `?`, expected "));
+        // La suite dit où.
+        let listed = listed.and_then(|(_, rest)| rest.lines().next());
+        let listed = listed.expect("liste des valeurs").split('`');
+        Vec::from_iter(listed.skip(1).step_by(2)).join(" ")
+    }
+
+    /// Une version d'avant refuse une valeur qu'elle ne connaît pas, et tout le
+    /// fichier avec. En ajouter une : augmenter [`VERSION`], puis mettre cette
+    /// liste à jour.
+    #[test]
+    fn a_new_value_asks_for_a_new_version() {
+        use crate::config::*;
+        let written = [
+            ("OriginalMix", values::<OriginalMix>()),
+            ("OnScreen", values::<OnScreen>()),
+            ("HibikiWeights", values::<HibikiWeights>()),
+            ("DictationTrigger", values::<DictationTrigger>()),
+            ("DictationOutput", values::<DictationOutput>()),
+            ("AnalysisEngine", values::<AnalysisEngine>()),
+            ("SpeakerEngine", values::<SpeakerEngine>()),
+            ("RecordFormat", values::<RecordFormat>()),
+            ("OverlaySize", values::<OverlaySize>()),
+            ("OverlayPosition", values::<OverlayPosition>()),
+            ("ThemeChoice", values::<ThemeChoice>()),
+            ("SidebarChoice", values::<SidebarChoice>()),
+            ("TranslatedView", values::<TranslatedView>()),
+            ("TriageProtocol", values::<TriageProtocol>()),
+        ]
+        .map(|(name, values)| format!("{name} : {values}"))
+        .join("\n");
+        assert_eq!((VERSION, written.as_str()), (6, VALUES));
+    }
+
+    const VALUES: &str = "\
+         OriginalMix : ducked unchanged muted\n\
+         OnScreen : off translation with_original\n\
+         HibikiWeights : q8 q6k\n\
+         DictationTrigger : hold hands_free\n\
+         DictationOutput : type copy\n\
+         AnalysisEngine : cohere nemotron service\n\
+         SpeakerEngine : light precise\n\
+         RecordFormat : opus mp3 flac\n\
+         OverlaySize : small medium large\n\
+         OverlayPosition : bottom top\n\
+         ThemeChoice : auto light dark\n\
+         SidebarChoice : auto full rail\n\
+         TranslatedView : original translated both\n\
+         TriageProtocol : systemone chat";
 
     #[test]
     fn versions_and_hand_written_fields() {

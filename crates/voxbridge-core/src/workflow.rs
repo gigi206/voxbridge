@@ -15,7 +15,9 @@ use crate::config::{HibikiWeights, Lang, ServiceConfig, SpeakerEngine};
 use crate::i18n::tr;
 use crate::usages::LocalPart;
 
-/// Version du fichier : une plus récente se lit sans jamais être réécrite.
+/// Version du fichier : une plus récente se lit sans jamais être réécrite. Un
+/// champ ajouté au choix d'un moteur l'augmente :
+/// `a_new_field_of_a_pick_asks_for_a_new_version` le rappelle.
 pub const VERSION: u32 = 1;
 
 /// Ce qui passe d'une étape à la suivante.
@@ -715,6 +717,25 @@ mod tests {
         step.backups = vec![pick("b"), pick("c")];
         step.choose(pick("b"));
         assert_eq!((step.pick, step.backups), (pick("b"), vec![pick("c")]));
+    }
+
+    /// Une étape au champ inconnu se garde telle quelle, mais un choix de moteur
+    /// ([`Pick`]) ignore les siens, perdus à la réécriture. En ajouter un :
+    /// augmenter [`VERSION`], puis mettre cette liste à jour.
+    #[test]
+    fn a_new_field_of_a_pick_asks_for_a_new_version() {
+        // En entier : un champ de plus ne se compile pas sans être rempli.
+        let pick = Pick {
+            engine: EngineId::Pocket,
+            model: Some("a".into()),
+            address: Some("a".into()),
+            protocol: Some(crate::config::TriageProtocol::Chat),
+            threshold: Some(1),
+        };
+        let fields = toml::Table::try_from(pick).unwrap();
+        let fields: Vec<&str> = fields.keys().map(String::as_str).collect();
+        let known = ["address", "engine", "model", "protocol", "threshold"];
+        assert_eq!((VERSION, &fields[..]), (1, &known[..]));
     }
 
     /// Une étape « Dire » s'entend d'office, sauf si sa voix sort déjà.
