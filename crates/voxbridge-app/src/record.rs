@@ -33,6 +33,9 @@ const PERIOD: Duration = Duration::from_millis(50);
 const SILENCE_AFTER: Duration = Duration::from_millis(500);
 /// Retard laissé après le silence ajouté : le son qui arrive encore.
 const SILENCE_MARGIN: Duration = Duration::from_millis(100);
+/// Entrée muette depuis tant : le son qui coule, même en retard (micro lent à
+/// s'ouvrir, carte son moins rapide que l'horloge), n'est jamais coupé.
+const QUIET: Duration = Duration::from_millis(300);
 
 /// Format du réglage, avec son débit.
 pub(crate) fn format(cfg: &RecordingConfig) -> Format {
@@ -266,6 +269,24 @@ fn take(input: &mut rtrb::Consumer<f32>, chunk: &mut Vec<f32>) {
     }
 }
 
+/// Échantillons à une durée.
+fn samples(d: Duration) -> u64 {
+    (d.as_secs_f64() * f64::from(RECORD_RATE)) as u64
+}
+
+/// Silence à ajouter quand il manque `late` échantillons sur l'horloge et que
+/// l'entrée est muette depuis `quiet` ; à la fin, tout ce qui manque.
+fn silence_due(late: u64, quiet: Duration, stopping: bool) -> u64 {
+    if stopping {
+        late
+    } else if quiet >= QUIET && late > samples(SILENCE_AFTER) {
+        // De la marge pour le son qui arrive encore.
+        late - samples(SILENCE_MARGIN)
+    } else {
+        0
+    }
+}
+
 /// Écrit ce qui arrive de la capture jusqu'à `stop`, puis la fin. `origin` :
 /// début de l'enregistrement de la séance.
 fn drain(
@@ -274,7 +295,6 @@ fn drain(
     stop: &OnceLock<Instant>,
     origin: Instant,
 ) -> std::io::Result<()> {
-    let samples = |d: Duration| (d.as_secs_f64() * f64::from(RECORD_RATE)) as u64;
     let start = Instant::now();
     let mut chunk = Vec::new();
     // Un son apparu en cours d'enregistrement : son fichier commence par du
@@ -289,23 +309,19 @@ fn drain(
         take(&mut input, &mut chunk);
     }
     let mut written = 0u64;
+    let mut heard_at = start;
     loop {
         let stopped = stop.get().copied();
         let stopping = stopped.is_some();
         take(&mut input, &mut chunk);
+        if !chunk.is_empty() {
+            heard_at = Instant::now();
+        }
         // Le temps où rien n'arrive (appli muette, micro débranché).
         let until = stopped.unwrap_or_else(Instant::now);
         let due = samples(until.saturating_duration_since(start));
-        let have = written + chunk.len() as u64;
-        // À la fin, jusqu'à l'instant de l'arrêt ; en route, avec de la marge
-        // pour le son qui arrive encore.
-        let silence = if stopping {
-            due.saturating_sub(have)
-        } else if due > have + samples(SILENCE_AFTER) {
-            due - have - samples(SILENCE_MARGIN)
-        } else {
-            0
-        };
+        let late = due.saturating_sub(written + chunk.len() as u64);
+        let silence = silence_due(late, heard_at.elapsed(), stopping);
         chunk.resize(chunk.len() + silence as usize, 0.0);
         if !chunk.is_empty() {
             writer.write(&chunk)?;
@@ -587,6 +603,16 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
 
     use super::*;
+
+    #[test]
+    fn silence_is_added_only_where_nothing_arrives() {
+        let (late, now) = (samples(Duration::from_millis(600)), Duration::ZERO);
+        assert_eq!(silence_due(late, now, false), 0);
+        let filled = late - samples(SILENCE_MARGIN);
+        assert_eq!(silence_due(late, QUIET, false), filled);
+        assert_eq!(silence_due(samples(SILENCE_AFTER), QUIET, false), 0);
+        assert_eq!(silence_due(late, now, true), late);
+    }
 
     #[test]
     fn a_take_keeps_what_was_heard_up_to_its_length() {

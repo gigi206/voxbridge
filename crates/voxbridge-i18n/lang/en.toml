@@ -763,6 +763,7 @@ choose_files = "Choose files"
 recordings_follow_each_other = "These recordings were made one after another: they are put end to end, in order."
 not_taken_while_running = "File not taken: the list is being processed. Add it again once it has finished."
 a_folder_is_not_added = "A folder can't be added: drop the files it contains."
+not_on_this_computer = "File not taken: it isn't on this computer (phone, network). Copy it here first."
 
 [keep]
 the_session_would_be_lost = "The session isn't saved and would be lost."
@@ -870,7 +871,6 @@ a_file_analysis_uses_it = "A file analysis uses it: cancel it or wait for it to 
 a_workflow_uses_it_stop_it = "A workflow uses it: stop it first."
 
 [models]
-read_but_the_cache_was_not = "read, but the cache was not saved ({e})"
 just_now = "just now"
 min_ago = "{n} min ago"
 h_ago = "{n} h ago"

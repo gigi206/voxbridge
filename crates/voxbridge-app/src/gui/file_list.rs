@@ -21,11 +21,23 @@ use crate::record::voice_of;
 use crate::theme::{self, pal, regular};
 
 enum Picked {
-    Files(Vec<PathBuf>),
+    /// `elsewhere` : d'autres ont été choisis hors de cet ordinateur.
+    Files {
+        files: Vec<PathBuf>,
+        elsewhere: bool,
+    },
     /// Fenêtre fermée sans rien choisir.
     Nothing,
     /// Pas de sélecteur de fichiers sur ce bureau.
     Unavailable(String),
+}
+
+/// Choisi, mais pas un fichier de cet ordinateur.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Odd {
+    Folder,
+    /// Sur un téléphone ou un partage : une adresse, et aucun chemin.
+    Elsewhere,
 }
 
 #[derive(Default)]
@@ -37,10 +49,10 @@ pub(super) struct FileList {
     path_error: Option<String>,
     /// Des fichiers sont arrivés pendant un traitement, donc pas pris.
     refused: bool,
-    /// Un dossier a été déposé, donc pas pris : pendant un traitement ou non.
-    /// Dit jusqu'à ce que la liste change, ou qu'un traitement commence ou
+    /// Ce qui ne peut pas être pris, et si c'était pendant un traitement. Dit
+    /// jusqu'à ce que la liste change, ou qu'un traitement commence ou
     /// finisse.
-    folder: Option<bool>,
+    odd: Option<(Odd, bool)>,
 }
 
 impl FileList {
@@ -59,7 +71,7 @@ impl FileList {
 
     pub(super) fn clear(&mut self) {
         self.files.clear();
-        self.folder = None;
+        self.odd = None;
     }
 
     /// Ajoute un fichier (une fois) ; le micro d'un enregistrement, c'est
@@ -70,7 +82,7 @@ impl FileList {
         }
         let voice = voice_of(&path);
         self.files.push((path, voice));
-        self.folder = None;
+        self.odd = None;
         true
     }
 
@@ -80,7 +92,7 @@ impl FileList {
     pub(super) fn take(&mut self, mut files: Vec<PathBuf>, busy: bool) -> bool {
         let given = files.len();
         files.retain(|f| !f.is_dir());
-        let folder = (files.len() < given).then_some(busy);
+        let odd = (files.len() < given).then_some((Odd::Folder, busy));
         let before = self.files.len();
         if busy {
             self.refused |= !files.is_empty();
@@ -89,22 +101,25 @@ impl FileList {
                 self.add(file);
             }
         }
-        self.folder = folder;
+        self.odd = odd;
         self.files.len() > before
     }
 
     /// À chaque image : la réponse du sélecteur, prise comme [`Self::take`].
     pub(super) fn poll(&mut self, busy: bool) -> bool {
         self.refused &= busy;
-        self.folder.take_if(|then| *then != busy);
+        self.odd.take_if(|(_, then)| *then != busy);
         let Some(rx) = &self.picker else {
             return false;
         };
         let mut added = false;
         match rx.try_recv() {
-            Ok(Picked::Files(files)) => {
+            Ok(Picked::Files { files, elsewhere }) => {
                 self.picker = None;
                 added = self.take(files, busy);
+                if elsewhere {
+                    self.odd = Some((Odd::Elsewhere, busy));
+                }
             }
             Ok(Picked::Nothing) | Err(TryRecvError::Disconnected) => self.picker = None,
             Ok(Picked::Unavailable(why)) => {
@@ -124,8 +139,12 @@ impl FileList {
             kit::callout(ui, pal().warn, tr!("file_list.not_taken_while_running"));
             ui.add_space(10.0);
         }
-        if self.folder.is_some() {
-            kit::callout(ui, pal().warn, tr!("file_list.a_folder_is_not_added"));
+        if let Some((odd, _)) = self.odd {
+            let why = match odd {
+                Odd::Folder => tr!("file_list.a_folder_is_not_added"),
+                Odd::Elsewhere => tr!("file_list.not_on_this_computer"),
+            };
+            kit::callout(ui, pal().warn, why);
             ui.add_space(10.0);
         }
         ui.add_enabled_ui(!busy, |ui| self.rows(ui, together)).inner
@@ -276,7 +295,7 @@ pub(super) fn file_path(uri: &str) -> Option<PathBuf> {
 }
 
 /// Le sélecteur de fichiers du bureau.
-async fn ask_files() -> Result<Vec<PathBuf>, ashpd::Error> {
+async fn ask_files() -> Result<Picked, ashpd::Error> {
     let filter = FileFilter::new(tr!("file_list.audio_and_video"))
         .mimetype("audio/*")
         .mimetype("video/*");
@@ -288,11 +307,15 @@ async fn ask_files() -> Result<Vec<PathBuf>, ashpd::Error> {
         .send()
         .await?;
     let files = request.response()?;
-    Ok(files
-        .uris()
-        .iter()
-        .filter_map(|u| file_path(u.as_str()))
-        .collect())
+    Ok(picked(files.uris().iter().map(|u| u.as_str())))
+}
+
+fn picked<'a>(addresses: impl Iterator<Item = &'a str>) -> Picked {
+    let paths: Vec<_> = addresses.map(file_path).collect();
+    Picked::Files {
+        elsewhere: paths.iter().any(Option::is_none),
+        files: paths.into_iter().flatten().collect(),
+    }
 }
 
 fn pick_files(ctx: egui::Context) -> Receiver<Picked> {
@@ -304,7 +327,7 @@ fn pick_files(ctx: egui::Context) -> Receiver<Picked> {
             .map_err(|e| e.to_string())
             .map(|runtime| runtime.block_on(ask_files()));
         let picked = match asked {
-            Ok(Ok(files)) => Picked::Files(files),
+            Ok(Ok(picked)) => picked,
             Ok(Err(ashpd::Error::Response(ResponseError::Cancelled))) => Picked::Nothing,
             Ok(Err(e)) => Picked::Unavailable(e.to_string()),
             Err(e) => Picked::Unavailable(e),
@@ -350,7 +373,7 @@ mod tests {
         assert!(list.take(vec!["/x/a.mp3".into()], false));
         let choose = |list: &mut FileList, busy| {
             let (tx, rx) = mpsc::channel();
-            tx.send(Picked::Files(vec!["/x/b.mp3".into()])).unwrap();
+            tx.send(picked(["file:///x/b.mp3"].into_iter())).unwrap();
             list.picker = Some(rx);
             list.poll(busy)
         };
@@ -363,6 +386,18 @@ mod tests {
         assert_eq!(list.files().len(), 2);
     }
 
+    #[test]
+    fn a_file_on_a_phone_is_told_not_taken() {
+        let mut list = FileList::default();
+        let (tx, rx) = mpsc::channel();
+        let chosen = ["mtp://telephone/a.m4a", "file:///x/b.mp3"];
+        tx.send(picked(chosen.into_iter())).unwrap();
+        list.picker = Some(rx);
+        assert!(list.poll(false));
+        assert_eq!(list.files().len(), 1);
+        assert_eq!(list.odd, Some((Odd::Elsewhere, false)));
+    }
+
     /// Un dossier n'est pas pris, et c'est dit ; les fichiers glissés avec lui
     /// le sont.
     #[test]
@@ -370,24 +405,24 @@ mod tests {
         let mut list = FileList::default();
         let folder = std::env::temp_dir();
         assert!(!list.take(vec![folder.clone()], false));
-        assert!(list.is_empty() && list.folder.is_some());
+        assert!(list.is_empty() && list.odd.is_some());
         assert!(list.take(vec![folder.clone(), "/x/a.mp3".into()], false));
-        assert!(list.files().len() == 1 && list.folder.is_some());
+        assert!(list.files().len() == 1 && list.odd.is_some());
         // Seul pendant un traitement, le dossier n'est pas un fichier refusé.
         assert!(!list.take(vec![folder], true));
-        assert!(list.folder.is_some() && !list.refused);
+        assert!(list.odd.is_some() && !list.refused);
         // L'avis part avec le traitement, ou avec le fichier suivant.
         list.poll(true);
-        assert!(list.folder.is_some());
+        assert!(list.odd.is_some());
         list.poll(false);
-        assert!(list.folder.is_none());
+        assert!(list.odd.is_none());
         for change in [
             |l: &mut FileList| _ = l.add("/x/b.mp3".into()),
             FileList::clear,
         ] {
             list.take(vec![std::env::temp_dir()], false);
             change(&mut list);
-            assert!(list.folder.is_none());
+            assert!(list.odd.is_none());
         }
     }
 }

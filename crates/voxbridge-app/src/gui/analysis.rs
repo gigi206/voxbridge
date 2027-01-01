@@ -92,6 +92,10 @@ impl Analysis {
 
     fn end(&mut self, result: Result<usize, String>) {
         self.treated = Some(!self.cancelled && result.is_ok());
+        // La cause de l'échec, déjà dite en avis, ne l'est pas deux fois.
+        if let Err(why) = &result {
+            self.notices.retain(|n| n != why);
+        }
         self.outcome = Some(result);
     }
 
@@ -755,11 +759,15 @@ mod tests {
     #[test]
     fn a_changed_list_forgets_what_was_said_of_the_former_one() {
         let mut a = Analysis {
-            notices: vec!["Phrases non transcrites : 3.".into()],
+            notices: vec![
+                "Phrases non transcrites : 3.".into(),
+                "modèle illisible".into(),
+            ],
             ..Analysis::default()
         };
         a.list.add("/x/a.mp3".into());
         a.end(Err("modèle illisible".into()));
+        assert_eq!(a.notices, ["Phrases non transcrites : 3."]);
         // Ratée : à refaire avec le fichier ajouté.
         assert!(!a.over());
         a.take(vec!["/x/b.mp3".into()]);

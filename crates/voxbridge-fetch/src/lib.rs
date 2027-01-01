@@ -6,7 +6,7 @@
 
 mod place;
 
-use std::fs::File;
+use std::fs::{File, TryLockError};
 use std::io::{self, Read, Write};
 use std::ops::Range;
 use std::path::{Component, Path, PathBuf};
@@ -93,6 +93,15 @@ fn busy_here() -> String {
 /// Un autre voxbridge télécharge déjà dans ce dossier.
 fn busy_elsewhere() -> String {
     tr!("fetch.download_already_running_in_another_voxbridge").to_owned()
+}
+
+/// Pourquoi un verrou n'est pas pris : tenu (`busy`), ou refusé par le disque
+/// (partage réseau qui ne les connaît pas).
+fn refused(e: TryLockError, busy: fn() -> String) -> String {
+    match e {
+        TryLockError::WouldBlock => busy(),
+        TryLockError::Error(e) => disk(e),
+    }
 }
 
 fn bad_destination() -> String {
@@ -205,7 +214,7 @@ pub fn remove_install(dir: &Path) -> Result<u64, String> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
         Err(e) => return Err(disk(e)),
     };
-    lock.try_lock().map_err(|_| busy_here())?;
+    lock.try_lock().map_err(|e| refused(e, busy_here))?;
     let partial = sibling(dir, "partial");
     let freed = removable_size(dir);
     for d in [dir, partial.as_path()] {
@@ -248,7 +257,7 @@ pub fn add_file(
         return Err(tr!("fetch.incomplete"));
     }
     let lock = File::create(sibling(dir, "lock")).map_err(disk)?;
-    lock.try_lock().map_err(|_| busy_elsewhere())?;
+    lock.try_lock().map_err(|e| refused(e, busy_elsewhere))?;
     if is_complete(dir, &[file]) {
         return Ok(());
     }
@@ -277,7 +286,7 @@ pub fn remove_file(dir: &Path, name: &str) -> Result<u64, String> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(0),
         Err(e) => return Err(disk(e)),
     };
-    lock.try_lock().map_err(|_| busy_here())?;
+    lock.try_lock().map_err(|e| refused(e, busy_here))?;
     let path = dir.join(name);
     let size = path.metadata().map(|m| m.len()).unwrap_or(0);
     match std::fs::remove_file(&path) {
@@ -331,7 +340,7 @@ pub fn install(
     // Un seul téléchargement à la fois (interface et `download-weights`) :
     // verrou libéré à la fin de cette fonction, même en cas d'erreur.
     let lock = File::create(sibling(dir, "lock")).map_err(disk)?;
-    lock.try_lock().map_err(|_| busy_elsewhere())?;
+    lock.try_lock().map_err(|e| refused(e, busy_elsewhere))?;
     if is_complete(dir, files) {
         return Ok(());
     }
@@ -507,7 +516,7 @@ fn assemble(
     let parent = dir.parent().ok_or_else(bad_destination)?;
     std::fs::create_dir_all(parent).map_err(disk)?;
     let lock = File::create(sibling(dir, "lock")).map_err(disk)?;
-    lock.try_lock().map_err(|_| busy_elsewhere())?;
+    lock.try_lock().map_err(|e| refused(e, busy_elsewhere))?;
     if is_complete(dir, check) {
         return Ok(());
     }
@@ -1557,6 +1566,9 @@ mod tests {
         let root = test_dir("verrou");
         let pin = test_pin(b"abc", b"de");
         let dir = root.join("rev");
+        // Un disque sans verrous (`ENOLCK`) n'est pas un autre voxbridge.
+        let no_locks = TryLockError::Error(io::Error::from_raw_os_error(37));
+        assert!(!refused(no_locks, busy_elsewhere).contains("en cours"));
         let held = File::create(sibling(&dir, "lock")).unwrap();
         held.try_lock().unwrap();
         let error = install(

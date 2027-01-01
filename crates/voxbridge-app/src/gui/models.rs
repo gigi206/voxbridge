@@ -59,10 +59,11 @@ impl ModelList {
 
     /// Garde une liste lue, dans le cache aussi.
     fn keep(&mut self, cache: ModelCache) {
-        // La liste sert quand même ; seul le démarrage hors ligne en pâtit.
-        self.error = models::save_cache(&cache)
-            .err()
-            .map(|e| crate::i18n::tr!("models.read_but_the_cache_was_not"));
+        self.error = None;
+        // Elle sert quand même ; seul le démarrage hors ligne en pâtit.
+        if let Err(e) = models::save_cache(&cache) {
+            eprintln!("liste des modèles Gemini non gardée : {e}");
+        }
         self.cache = Some(cache);
     }
 

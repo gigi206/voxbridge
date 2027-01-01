@@ -763,6 +763,7 @@ choose_files = "Elegir archivos"
 recordings_follow_each_other = "Estas grabaciones se hicieron una tras otra: se unen una a continuación de otra, en orden."
 not_taken_while_running = "Archivo no recogido: la lista se está procesando. Añádelo de nuevo cuando termine."
 a_folder_is_not_added = "Una carpeta no se puede añadir: arrastra los archivos que contiene."
+not_on_this_computer = "Archivo no añadido: no está en este ordenador (teléfono, red). Cópialo aquí primero."
 
 [keep]
 the_session_would_be_lost = "La sesión no está guardada y se perdería."
@@ -870,7 +871,6 @@ a_file_analysis_uses_it = "Un análisis de archivo lo usa: cancélalo o espera a
 a_workflow_uses_it_stop_it = "Un flujo de trabajo lo usa: detenlo primero."
 
 [models]
-read_but_the_cache_was_not = "leída, pero no se ha podido guardar la caché ({e})"
 just_now = "ahora mismo"
 min_ago = "hace {n} min"
 h_ago = "hace {n} h"

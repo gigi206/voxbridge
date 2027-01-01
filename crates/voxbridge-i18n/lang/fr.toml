@@ -763,6 +763,7 @@ choose_files = "Choisir des fichiers"
 recordings_follow_each_other = "Ces enregistrements ont été faits l'un après l'autre : ils sont mis bout à bout, dans l'ordre."
 not_taken_while_running = "Fichier non pris : la liste est en cours de traitement. Ajoutez-le de nouveau à la fin."
 a_folder_is_not_added = "Un dossier ne s'ajoute pas : glissez les fichiers qu'il contient."
+not_on_this_computer = "Fichier non pris : il n'est pas sur cet ordinateur (téléphone, réseau). Copiez-le d'abord ici."
 
 [keep]
 the_session_would_be_lost = "La séance n'est pas enregistrée : elle serait perdue."
@@ -870,7 +871,6 @@ a_file_analysis_uses_it = "Une analyse de fichier s'en sert : annulez-la ou atte
 a_workflow_uses_it_stop_it = "Un workflow s'en sert : arrêtez-le d'abord."
 
 [models]
-read_but_the_cache_was_not = "lue, mais cache non enregistré ({e})"
 just_now = "à l'instant"
 min_ago = "il y a {n} min"
 h_ago = "il y a {n} h"

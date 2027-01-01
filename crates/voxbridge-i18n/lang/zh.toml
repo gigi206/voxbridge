@@ -765,6 +765,7 @@ choose_files = "选择文件"
 recordings_follow_each_other = "这些录音是先后录制的：将按顺序首尾相接处理。"
 not_taken_while_running = "未添加文件：列表正在处理中。请在结束后重新添加。"
 a_folder_is_not_added = "无法添加文件夹：请拖入其中的文件。"
+not_on_this_computer = "未添加该文件：它不在这台电脑上（手机、网络）。请先将其复制到本机。"
 
 [keep]
 the_session_would_be_lost = "会话尚未保存，将会丢失。"
@@ -872,7 +873,6 @@ a_file_analysis_uses_it = "文件分析正在使用它：请取消或等待完�
 a_workflow_uses_it_stop_it = "工作流正在使用它：请先停止。"
 
 [models]
-read_but_the_cache_was_not = "已读取，但缓存未保存（{e}）"
 just_now = "刚刚"
 min_ago = "{n} 分钟前"
 h_ago = "{n} 小时前"

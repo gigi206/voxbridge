@@ -810,6 +810,9 @@ impl VoxApp {
             {
                 ctx.copy_text(text.clone());
             }
+            if let Err(why) = &end {
+                results.notices.retain(|n| n != why);
+            }
             results.end = Some(end);
             ui.run = None;
         }

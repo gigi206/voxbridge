@@ -35,7 +35,8 @@ pub(crate) fn file_error(path: &Path, e: &std::io::Error) -> String {
 
 /// Écrit `content` dans `dir` sous un nom libre (`stem`.`ext`, `stem`-2.…) :
 /// jamais par-dessus un fichier existant ; un fichier écrit à moitié est
-/// retiré.
+/// retiré. Attend le disque : un dossier du réseau plein ne refuse qu'à ce
+/// moment-là.
 pub(crate) fn save_new(
     dir: &Path,
     stem: &str,
@@ -43,7 +44,8 @@ pub(crate) fn save_new(
     content: &str,
 ) -> Result<PathBuf, String> {
     let (mut file, path) = create_free(dir, stem, ext)?;
-    match file.write_all(content.as_bytes()) {
+    let written = file.write_all(content.as_bytes());
+    match written.and_then(|()| file.sync_all()) {
         Ok(()) => Ok(path),
         Err(e) => {
             let _ = std::fs::remove_file(&path);

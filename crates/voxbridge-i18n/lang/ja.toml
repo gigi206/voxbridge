@@ -765,6 +765,7 @@ choose_files = "ファイルを選択"
 recordings_follow_each_other = "これらの録音は順番に行われたものです。時間順につなげて処理されます。"
 not_taken_while_running = "ファイルは追加されませんでした。一覧を処理中です。終了後にもう一度追加してください。"
 a_folder_is_not_added = "フォルダーは追加できません。中のファイルをドロップしてください。"
+not_on_this_computer = "追加されませんでした。このコンピューターにないファイルです（スマートフォン、ネットワーク）。先にここへコピーしてください。"
 
 [keep]
 the_session_would_be_lost = "セッションは保存されていないため、失われます。"
@@ -872,7 +873,6 @@ a_file_analysis_uses_it = "ファイルの解析で使用中です。キャン�
 a_workflow_uses_it_stop_it = "ワークフローで使用中です。先に停止してください。"
 
 [models]
-read_but_the_cache_was_not = "読み込みましたが、キャッシュは保存できませんでした（{e}）"
 just_now = "たった今"
 min_ago = "{n}分前"
 h_ago = "{n}時間前"
