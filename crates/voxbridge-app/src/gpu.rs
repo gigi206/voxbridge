@@ -23,6 +23,16 @@ const SMI_LIMIT: Duration = Duration::from_secs(20);
 /// `nvidia-smi` redemandé après ce délai quand il a échoué.
 pub const SMI_RETRY: Duration = Duration::from_secs(30);
 
+/// Fin de `nvidia-smi` quand le pilote a été mis à jour et que le noyau garde
+/// l'ancien (`NVML_ERROR_LIB_RM_VERSION_MISMATCH`) : la carte ne répond plus
+/// à personne.
+const DRIVER_REPLACED: i32 = 18;
+
+/// Ce qu'il faut alors faire.
+pub fn restart() -> &'static str {
+    tr!("nvidia.driver_just_updated")
+}
+
 /// Ce que `nvidia-smi` répond à `--query-gpu=<query>`.
 fn query_gpu(query: &str) -> Result<String, String> {
     nvidia_smi(&[
@@ -43,7 +53,14 @@ fn nvidia_smi(args: &[&str]) -> Result<String, String> {
         std::io::ErrorKind::NotFound => missing(),
         _ => format!("nvidia-smi{}{e}", crate::i18n::colon()),
     })?;
-    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+    answer(out.status.code(), &out.stdout)
+}
+
+fn answer(code: Option<i32>, said: &[u8]) -> Result<String, String> {
+    if code == Some(DRIVER_REPLACED) {
+        return Err(restart().to_owned());
+    }
+    Ok(String::from_utf8_lossy(said).into_owned())
 }
 
 /// Mémoire graphique (Mio) : `memory.free` ou `memory.total`.
@@ -79,13 +96,23 @@ pub fn card_here() -> Result<(), String> {
     total_memory().unwrap_or(Ok(0)).map(|_| ())
 }
 
+/// La carte ne répondra qu'après un redémarrage de l'ordinateur.
+pub fn restart_awaited() -> bool {
+    matches!(total_memory(), Some(Err(why)) if why == restart())
+}
+
 /// Une carte NVIDIA a au moins `needed` Mio de mémoire en tout. Tant qu'elle
 /// n'est pas lue, rien n'est refusé : le lancement vérifie la mémoire libre.
 pub fn card_fits_for(needed: u64) -> Result<(), String> {
+    memory_fits(needed, total_memory())
+}
+
+fn memory_fits(needed: u64, total: Option<Result<u64, String>>) -> Result<(), String> {
     // Taille annoncée des cartes : 3 670 Mio → 4 Go, 1 800 Mio → 2 Go.
     let gb = needed.div_ceil(1024);
     // Ce qui est dit : ce qu'il faut, sans les chiffres de cette machine.
-    match total_memory() {
+    match total {
+        Some(Err(why)) if why == restart() => Err(why),
         Some(Err(why)) => Err(tr!("assistant_local_server.needs_an_nvidia_card_with_at")),
         Some(Ok(total)) if total < needed => {
             Err(tr!("assistant_local_server.needs_an_nvidia_card_with_at_2"))
@@ -105,13 +132,14 @@ fn built_for() -> Option<&'static str> {
 static GENERATION: OnceLock<Mutex<Asked<(u32, u32)>>> = OnceLock::new();
 
 /// Refus d'une carte plus ancienne que celle pour laquelle ce programme est
-/// compilé. Tant que rien ne le dit (pas encore lu, illisible), rien n'est
-/// refusé.
+/// compilé, ou qui attend un redémarrage. Tant que rien ne le dit (pas encore
+/// lu, illisible), rien n'est refusé.
 fn code_fits(built: Option<&str>, card: Option<Result<(u32, u32), String>>) -> Result<(), String> {
     match (built, card) {
         (Some(built), Some(Ok(card))) if !code_runs_on(built, card) => {
             Err(tr!("assistant_local_server.this_nvidia_card_is_too_old").to_owned())
         }
+        (Some(_), Some(Err(why))) if why == restart() => Err(why),
         _ => Ok(()),
     }
 }
@@ -288,6 +316,21 @@ mod tests {
         assert!(code_fits(None, card(7, 5)).is_ok());
         assert!(code_fits(Some("86"), None).is_ok());
         assert!(code_fits(Some("86"), Some(Err("?".into()))).is_ok());
+    }
+
+    /// Le pilote vient d'être mis à jour : ce n'est pas une autre carte qu'il
+    /// faut.
+    #[test]
+    fn a_replaced_driver_asks_for_a_restart() {
+        let said = b"Failed to initialize NVML: Driver/library version mismatch";
+        let why = answer(Some(18), said).unwrap_err();
+        assert_eq!(why, restart());
+        assert_eq!(memory_fits(4_000, Some(Err(why.clone()))), Err(why.clone()));
+        assert_eq!(code_fits(Some("86"), Some(Err(why.clone()))), Err(why));
+        // Toute autre panne : ce qu'il faut, et ce qui a été lu.
+        assert_eq!(answer(Some(9), said).unwrap().as_bytes(), said);
+        let other = memory_fits(4_000, Some(Err("?".into()))).unwrap_err();
+        assert!(other.contains("4 ") && other.contains('?'), "{other}");
     }
 
     #[test]

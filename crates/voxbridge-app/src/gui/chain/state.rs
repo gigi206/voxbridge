@@ -16,6 +16,7 @@ use super::{
     stage_icon, stage_name, state_text,
 };
 use crate::dictation::Listener;
+use crate::gpu;
 use crate::gui::VoxApp;
 use crate::gui::local_models::{self, LocalModel};
 use crate::i18n::tr;
@@ -278,7 +279,7 @@ impl VoxApp {
                     Availability::Gpu => {
                         let (engine, hibiki) = (&step.pick.engine, self.cfg.hibiki.weights);
                         let why = card_trouble(engine, hibiki)?;
-                        if next_launch(engine, hibiki) {
+                        if next_launch(engine, hibiki) || why == gpu::restart() {
                             tr!("chain.next_launch")
                         } else {
                             tr!("chain.pick_another_one")

@@ -10,6 +10,7 @@ use voxbridge_core::usages::{self, LocalPart, Reach, Sink};
 use voxbridge_core::validate::{Issue, Severity};
 
 use super::{ChainState, Need, next_launch, state_text};
+use crate::gpu;
 use crate::gui::keys::Trouble;
 use crate::gui::local_models::{self, Fetch, LocalModel};
 use crate::gui::{Page, VoxApp};
@@ -274,6 +275,11 @@ impl VoxApp {
             Availability::Language => {
                 Badge::new(icons::WARNING, tr!("chain.language_not_supported"), p.warn)
             }
+            Availability::Gpu if gpu::restart_awaited() => Badge::new(
+                icons::ARROWS_CLOCKWISE,
+                tr!("chain.after_a_restart"),
+                p.warn,
+            ),
             // Hibiki est seul à y demander la carte.
             Availability::Gpu
                 if slot == Slot::Interpret
