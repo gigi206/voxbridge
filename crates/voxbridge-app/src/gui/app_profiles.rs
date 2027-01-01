@@ -7,11 +7,13 @@ use voxbridge_core::config::{DictationOutput, Lang};
 use voxbridge_core::usages::{self, LocalPart, Usage};
 
 use super::VoxApp;
+use super::keys::Trouble;
 use crate::dictation::{AppProfile, DictationSettings, Listener, focus};
 use crate::i18n::tr;
 use crate::icons;
 use crate::kit::{self, Button};
 use crate::listen_setup;
+use crate::secrets::KeyId;
 use crate::theme::pal;
 
 const ACTIVITY: Activity = Activity::Dictation;
@@ -140,12 +142,16 @@ impl VoxApp {
                 });
             }
         });
-        // Un profil garde sa langue, pas son moteur d'écoute.
-        let listen = self.dictation_settings().listen;
+        // Un profil garde sa langue, pas son moteur d'écoute. Une clé encore
+        // demandée au trousseau est attendue.
+        let reading = self.keys.trouble(&KeyId::Gemini) == Some(Trouble::Reading);
+        let key = reading || self.gemini_value().is_some();
+        let settings = self.dictation_settings();
+        let listen = settings.listener(key).ok().map(|(listen, _)| listen);
         let theirs = self.profiles.for_apps(ACTIVITY, &self.cfg, &self.stored);
         for found in theirs {
             let (profile, dictation) = (&found.name, &found.settings.cfg.dictation);
-            if let Some(why) = refuses(listen.as_ref(), &dictation.language) {
+            if let Some(why) = refuses(listen, &dictation.language) {
                 ui.add_space(8.0);
                 kit::callout(ui, pal().warn, &tr!("dictation.under_profile"));
             }
@@ -159,7 +165,7 @@ impl VoxApp {
     }
 }
 
-/// Pourquoi le moteur d'écoute de la page (`listen`) n'écrirait rien dans
+/// Pourquoi ce qui écoute pour la page (`listen`) n'écrirait rien dans
 /// cette langue, s'il y a lieu.
 fn refuses(listen: Option<&Listener>, lang: &Lang) -> Option<String> {
     listen_setup::language(listen?.local()?, lang).err()

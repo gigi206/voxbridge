@@ -108,6 +108,11 @@ impl LocalEngine {
         }
     }
 
+    /// Il connaît cette langue.
+    pub(crate) fn hears(&self, lang: &Lang) -> bool {
+        language(self.kind(), lang).is_ok()
+    }
+
     /// Nouvel énoncé.
     pub(crate) fn start(&self, lang: &Lang) -> Result<LocalUtterance, String> {
         let lang = &language(self.kind(), lang)?;

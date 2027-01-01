@@ -950,7 +950,12 @@ async fn ask_keyboard(
         let _ = session.close().await;
         return Err(tr!("dictation_portal.keyboard_not_allowed_for_typing").into());
     }
-    if let (Some(path), Some(new)) = (&token_file, started.restore_token())
+    let Some(new) = started.restore_token() else {
+        // Accordée pour cette fois ; l'ancien jeton a servi.
+        forget();
+        return Ok(session);
+    };
+    if let Some(path) = &token_file
         && let Err(e) = save_token(path, new)
     {
         forget();

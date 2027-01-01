@@ -155,6 +155,24 @@ impl DictationSettings {
         }
     }
 
+    /// Qui écoute, et en second pourquoi ce n'est pas le moteur choisi : sans
+    /// clé Gemini (`key`), ou son service retiré, le premier relais qui
+    /// transcrit un énoncé entier. Sinon, pourquoi personne.
+    pub fn listener(&self, key: bool) -> Result<(&Listener, Option<String>), String> {
+        let Some(listen) = &self.listen else {
+            return Err(tr!("dictation.no_listening_engine_chosen").into());
+        };
+        let why = match listen {
+            Listener::Gemini(_) if !key => i18n::no_gemini_key().to_owned(),
+            Listener::Unavailable { why, .. } => why.clone(),
+            _ => return Ok((listen, None)),
+        };
+        match self.relays.iter().find(|r| r.takes_whole()) {
+            Some(stand_in) => Ok((stand_in, Some(why))),
+            None => Err(why),
+        }
+    }
+
     /// Le profil de l'application `app`, s'il y en a un.
     pub fn profile_for(&self, app: &str) -> Option<AppProfile> {
         let takes = |p: &&AppProfile| p.apps.iter().any(|a| a == app);
@@ -558,29 +576,17 @@ impl Worker {
     fn load(&mut self) {
         self.send(DictationEvent::Loading);
         self.relays = Relays::new(self.settings.relays.clone());
-        let Some(listen) = self.settings.listen.clone() else {
-            return self.unavailable(tr!("dictation.no_listening_engine_chosen").into());
+        let (listen, why) = match self.settings.listener(self.key.is_some()) {
+            Ok((listen, why)) => (listen.clone(), why),
+            Err(why) => return self.unavailable(why),
         };
-        let missing = match (&listen, &self.key) {
-            (Listener::Gemini(_), None) => Some(i18n::no_gemini_key().to_owned()),
-            (Listener::Unavailable { why, .. }, _) => Some(why.clone()),
-            _ => None,
-        };
-        // Sans clé, ou son service retiré, le premier relais qui transcrit un
-        // énoncé entier écoute à sa place ; les suivants restent ses relais.
-        let listen = if let Some(why) = missing {
-            let stand_in = self.settings.relays.iter().find(|r| r.takes_whole());
-            let Some(stand_in) = stand_in.cloned() else {
-                return self.unavailable(why);
-            };
-            let name = stand_in.name();
-            let others = self.settings.relays.iter().filter(|r| **r != stand_in);
+        if let Some(why) = why {
+            // Un relais écoute ; les autres restent les siens.
+            let name = listen.name();
+            let others = self.settings.relays.iter().filter(|r| **r != listen);
             self.relays = Relays::new(others.cloned().collect());
             self.send(DictationEvent::Notice(tr!("dictation.dictating_with")));
-            stand_in
-        } else {
-            listen
-        };
+        }
         match listen {
             Listener::Gemini(model) => self.load_gemini(model),
             Listener::Local(kind) => match LocalEngine::load(kind) {
@@ -886,8 +892,10 @@ impl Worker {
                 Err(why) => {
                     drop(mic);
                     self.send(DictationEvent::Failed(match profile {
-                        Some(profile) => tr!("dictation.under_profile"),
-                        None => why,
+                        Some(profile) if !engine.hears(&lang) => {
+                            tr!("dictation.under_profile")
+                        }
+                        _ => why,
                     }));
                     return None;
                 }
@@ -1214,6 +1222,7 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
 
     use voxbridge_audio_pw::{AudioError, PwThread};
+    use voxbridge_core::config::LocalAsr;
 
     use super::listeners::ServiceListener;
     use super::*;
@@ -1228,6 +1237,24 @@ mod tests {
             model: model.into(),
             name: format!("{model} · Essai"),
         })
+    }
+
+    /// Sans clé, c'est un relais qui écoute, et ses langues qui comptent.
+    #[test]
+    fn a_relay_listens_without_the_key() {
+        let cfg = AppConfig::default();
+        let mut settings = DictationSettings::new(&cfg, &Chain::default());
+        let gemini = Listener::Gemini("g".into());
+        let cohere = Listener::Local(LocalAsr::Cohere);
+        settings.listen = Some(gemini.clone());
+        settings.relays = vec![gemini.clone(), cohere.clone()];
+        assert_eq!(settings.listener(true), Ok((&gemini, None)));
+        let (listen, why) = settings.listener(false).unwrap();
+        assert!(*listen == cohere && why.is_some());
+        settings.relays.clear();
+        assert!(settings.listener(false).is_err());
+        settings.listen = None;
+        assert!(settings.listener(true).is_err());
     }
 
     /// Ce qu'un service entend.
