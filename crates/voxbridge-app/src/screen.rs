@@ -378,7 +378,9 @@ struct View<'a> {
 }
 
 /// Les deux dernières phrases arrivées (texte provisoire compris), la plus
-/// récente en dernier ; la précédente seulement si elle l'est de peu, et rien
+/// récente en dernier, et celles d'une même voie dans l'ordre où elles ont été
+/// dites : un texte plus juste, arrivé pendant la suivante, n'y change rien. La
+/// précédente seulement si elle l'est de peu, et rien
 /// si toutes sont vieilles : un nom donné à leur voix, ou un flux qui
 /// s'arrête, les ferait revenir longtemps après. Le nom
 /// de la voix est donné quand les deux voix sont montrées ou que plusieurs
@@ -396,14 +398,31 @@ fn select(views: &[View<'_>]) -> (Vec<Line>, Option<Phrase>) {
         || views
             .iter()
             .any(|v| v.tracks.iter().any(|&t| v.t.distinguished(t)));
-    // Chaque ligne, son âge et sa phrase.
-    let mut items: Vec<(f64, Phrase, Line)> = Vec::new();
+    // Chaque ligne, l'âge de son premier texte, celui du dernier, et sa phrase.
+    let mut items: Vec<(f64, f64, Phrase, Line)> = Vec::new();
     for v in views {
         let original = v.mode == OnScreen::WithOriginal;
         for &track in &v.tracks {
             let partial =
                 v.t.partial(track)
                     .filter(|p| !p.text.is_empty() && p.arrived >= v.since);
+            if let Some(p) = partial {
+                items.push((
+                    v.now - p.arrived,
+                    v.now - p.arrived,
+                    (v.id, track, p.id),
+                    Line {
+                        label: named.then(|| display_label(&v.t.partial_label(track), true)),
+                        color: speaker_color(v.t, track, v.t.partial_speaker(track), dark),
+                        text: p.text.clone(),
+                        heard: original
+                            .then(|| waiting(v.t, track, p.id, &p.text))
+                            .flatten(),
+                    },
+                ));
+            }
+            // Jamais après celle qui la suit.
+            let mut next = partial.map_or(f64::INFINITY, |p| p.arrived);
             let entries = v.t.entries().iter().rev().filter(|e| e.track == track);
             for (n, e) in entries.take(SCAN).enumerate() {
                 if e.text.is_empty() || e.arrived < v.since {
@@ -417,7 +436,9 @@ fn select(views: &[View<'_>]) -> (Vec<Line>, Option<Phrase>) {
                     None if n == 0 && partial.is_none() => waiting(v.t, track, e.id, &e.text),
                     None => None,
                 };
+                next = next.min(e.first);
                 items.push((
+                    v.now - next,
                     v.now - e.arrived,
                     (v.id, track, e.id),
                     Line {
@@ -428,33 +449,23 @@ fn select(views: &[View<'_>]) -> (Vec<Line>, Option<Phrase>) {
                     },
                 ));
             }
-            if let Some(p) = partial {
-                items.push((
-                    v.now - p.arrived,
-                    (v.id, track, p.id),
-                    Line {
-                        label: named.then(|| display_label(&v.t.partial_label(track), true)),
-                        color: speaker_color(v.t, track, v.t.partial_speaker(track), dark),
-                        text: p.text.clone(),
-                        heard: original
-                            .then(|| waiting(v.t, track, p.id, &p.text))
-                            .flatten(),
-                    },
-                ));
-            }
         }
     }
-    items.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let Some(&(newest, phrase, _)) = items.last().filter(|(age, ..)| *age <= RECENT) else {
+    let newest = items
+        .iter()
+        .map(|(_, age, ..)| *age)
+        .fold(f64::INFINITY, f64::min);
+    if newest > RECENT {
         return (Vec::new(), None);
-    };
-    let from = items.len().saturating_sub(2);
-    let last = items.drain(from..);
-    let lines = last
-        .filter(|(age, ..)| age - newest <= RECENT)
-        .map(|(_, _, l)| l)
-        .collect();
-    (lines, Some(phrase))
+    }
+    items.retain(|(_, age, ..)| age - newest <= RECENT);
+    // De la plus récente à la plus ancienne, comme celles d'une voie viennent
+    // d'être rangées : à âge égal, leur ordre reste.
+    items.sort_by(|a, b| a.0.total_cmp(&b.0));
+    items.truncate(2);
+    let phrase = items.first().map(|(_, _, phrase, _)| *phrase);
+    let lines = items.into_iter().rev().map(|(.., line)| line).collect();
+    (lines, phrase)
 }
 
 /// Ce qui a été entendu de la phrase `id` de `track`, pas encore rattaché,
@@ -535,6 +546,60 @@ mod tests {
             shown_lines(&[view(&t, &them, OnScreen::Translation)])[0].label,
             None
         );
+    }
+
+    /// Le texte définitif d'une phrase arrive souvent pendant la suivante.
+    #[test]
+    fn a_better_text_does_not_move_its_sentence() {
+        let mut t = Transcript::default();
+        let finished = |id, provisional| SttEvent::Final {
+            id,
+            text: format!("phrase {id}"),
+            start: Some(id as f64),
+            end: Some(id as f64 + 1.0),
+            provisional,
+        };
+        let going_on = |id| SttEvent::Partial {
+            id,
+            text: "en cours".into(),
+        };
+        let both = [THEM, ME];
+        let shown = |t: &Transcript| {
+            let (lines, last) = select(&[view(t, &both, OnScreen::Translation)]);
+            let texts: Vec<_> = lines.into_iter().map(|l| l.text).collect();
+            (texts.join(" / "), last.unwrap().1)
+        };
+        t.apply(THEM, &finished(1, true), 7.0);
+        t.apply(THEM, &going_on(2), 8.0);
+        t.apply(THEM, &finished(1, false), 8.2);
+        assert_eq!(shown(&t), ("phrase 1 / en cours".into(), THEM));
+        // Un premier texte venu après le début de la suivante.
+        t.apply(THEM, &finished(2, true), 9.0);
+        t.apply(THEM, &going_on(4), 9.5);
+        t.apply(THEM, &finished(3, false), 9.8);
+        assert_eq!(shown(&t), ("phrase 3 / en cours".into(), THEM));
+        // Réécrite pendant que l'autre parle.
+        t.apply(THEM, &finished(4, true), 10.0);
+        t.apply(ME, &going_on(1), 10.2);
+        t.apply(THEM, &finished(4, false), 11.0);
+        assert_eq!(shown(&t), ("phrase 4 / en cours".into(), ME));
+    }
+
+    #[test]
+    fn sentences_written_together_stay_in_order() {
+        let mut t = Transcript::default();
+        for (id, text) in [(1, "Ça va ?"), (2, "Oui.")] {
+            let event = SttEvent::Final {
+                id,
+                text: text.into(),
+                start: Some(id as f64),
+                end: Some(id as f64 + 1.0),
+                provisional: false,
+            };
+            t.apply(THEM, &event, 4.0);
+        }
+        let lines = shown_lines(&[view(&t, &[THEM], OnScreen::Translation)]);
+        assert_eq!(texts(&lines), ["Ça va ?", "Oui."]);
     }
 
     #[test]

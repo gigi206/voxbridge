@@ -117,7 +117,10 @@ pub struct Entry {
     pub text: String,
     /// Un texte plus juste suivra (Cohere local : Nano puis 2B).
     pub provisional: bool,
-    /// Arrivée du dernier texte (horloge de la session).
+    /// Arrivée du premier texte (horloge de la session) ; un texte plus juste
+    /// ne la change pas.
+    pub first: f64,
+    /// Arrivée du dernier.
     pub arrived: f64,
     /// Sous-titres traduits : texte d'origine (`text` est la traduction) ;
     /// vide : couvert par celui de la phrase précédente.
@@ -453,11 +456,9 @@ impl Transcript {
                 let end = end.map(|e| refine_end(start, e + lane.origin, &lane.ends));
                 let (translated, told) = (lane.translating, lane.telling);
                 // Texte réécrit : l'original déjà connu reste jusqu'au suivant.
-                let original = self
-                    .entries
-                    .iter()
-                    .find(|e| e.track == track && e.id == id)
-                    .and_then(|e| e.original.clone());
+                let before = self.entries.iter().find(|e| e.track == track && e.id == id);
+                let first = before.map_or(now, |e| e.first);
+                let original = before.and_then(|e| e.original.clone());
                 let entry = Entry {
                     track,
                     id,
@@ -465,6 +466,7 @@ impl Transcript {
                     end,
                     text: text.clone(),
                     provisional: *provisional,
+                    first,
                     arrived: now,
                     original,
                     translated,
@@ -1166,6 +1168,7 @@ mod tests {
             end: Some(2.0),
             text: text.into(),
             provisional: false,
+            first: 3.0,
             arrived: 3.0,
             original: original.map(str::to_owned),
             translated: true,
