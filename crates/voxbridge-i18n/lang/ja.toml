@@ -10,6 +10,7 @@ fontconfig = "ja"
 
 [common]
 the_translation_model_does_not_announce = "翻訳モデルの対応言語に含まれていません：{language}。訳が誤る可能性があるので、確認してください。"
+answer_incomplete = "返答が不完全です。モデルが途中で停止しました。"
 impossible_sample_rate = "あり得ないサンプリング周波数です（{rate} Hz）"
 part_of_it_could_not_be = "一部は翻訳できませんでした。その部分は元の言語のままです。"
 text_model_set_aside = "テキストモデルを除外：{e}"
@@ -385,7 +386,6 @@ summarise = "要約"
 send = "送信"
 your_question = "質問"
 answer_coming = "返答を作成中…"
-answer_cut_too_long = "長すぎるため、返答が途中で切れました。"
 the_model_can_be_wrong_a = "モデルは間違えることがあります。時刻を選ぶと、引用元の箇所に移動します。"
 see_this_passage_in_the_conversation = "会話内のこの箇所を表示"
 on = "オン"
@@ -1603,7 +1603,6 @@ voxbridge_was_built_without_hibiki = "このvoxbridgeはHibikiなしでビルド
 [workflow]
 translation_incomplete = "翻訳が完了していません：{why}"
 nothing_to_process_no_speech_heard = "処理するものがありません：発話がないか、テキストが空です"
-answer_cut_off_it_was_too = "長すぎるため、返答が途中で切れました。"
 no_folder_to_write_to = "書き込み先のフォルダーがありません"
 add_a_step = "ステップを追加してください"
 step_it_doesnt_follow_from_the = "ステップ{}：直前のステップとつながりません"

@@ -995,7 +995,7 @@ impl VoxApp {
                             });
                         }
                         Some(Err(e)) => kit::callout(ui, p.warn, e),
-                        Some(Ok(true)) => kit::hint(ui, tr!("assistant_page.answer_cut_too_long")),
+                        Some(Ok(true)) => kit::hint(ui, tr!("common.answer_incomplete")),
                         Some(Ok(false)) => {}
                     }
                 });

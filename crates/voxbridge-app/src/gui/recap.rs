@@ -43,7 +43,7 @@ fn readable(t: &Transcript, lines: &[Line], a: &Answer) -> String {
         text = format!(
             "{}\n\n[{}]",
             text.trim_end(),
-            tr!("assistant_page.answer_cut_too_long")
+            tr!("common.answer_incomplete")
         );
     }
     text
@@ -121,7 +121,7 @@ mod tests {
         assert_eq!(readable(&t, &[], &of(false)), "Décision : on garde");
         assert_eq!(
             readable(&t, &[], &of(true)),
-            "Décision : on garde\n\n[Réponse coupée\u{a0}: trop longue.]"
+            "Décision : on garde\n\n[Réponse incomplète\u{a0}: le modèle s'est arrêté avant la fin.]"
         );
     }
 }

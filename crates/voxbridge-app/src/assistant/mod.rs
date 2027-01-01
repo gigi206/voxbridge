@@ -764,7 +764,7 @@ impl Worker {
                 }
             }
         }
-        save_calls(&self.calls.locked());
+        save_calls(&self.calls);
     }
 }
 
@@ -819,13 +819,20 @@ fn load_calls() -> DailyCalls {
 /// Compte et garde un appel fait hors du client de l'assistant.
 pub(crate) fn count_call(model: &str) {
     let calls = shared_calls();
-    let mut calls = calls.locked();
-    calls.record(model, unix_now());
+    calls.locked().record(model, unix_now());
     save_calls(&calls);
 }
 
-pub(crate) fn save_calls(calls: &DailyCalls) {
-    let (Some(path), Ok(text)) = (calls_path(), serde_json::to_string(calls)) else {
+/// Garde les comptes du jour, sans les tenir pendant que le disque écrit : la
+/// page les relit à chaque image.
+pub(crate) fn save_calls(calls: &Mutex<DailyCalls>) {
+    /// Une écriture à la fois, la dernière avec les derniers comptes.
+    static WRITING: Mutex<()> = Mutex::new(());
+    let Some(path) = calls_path() else {
+        return;
+    };
+    let _one = WRITING.locked();
+    let Ok(text) = serde_json::to_string(&*calls.locked()) else {
         return;
     };
     // Un compte non gardé ne fait que repartir de plus bas.

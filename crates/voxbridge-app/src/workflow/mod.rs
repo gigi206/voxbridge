@@ -490,7 +490,7 @@ fn instruct(
     if cancel.load(Ordering::Relaxed) {
         return Ok((phrases.to_vec(), None));
     }
-    let why = cut?.then(|| tr!("workflow.answer_cut_off_it_was_too").to_owned());
+    let why = cut?.then(|| tr!("common.answer_incomplete").to_owned());
     let answered = Phrase {
         text: answer.trim().to_owned(),
         ..Phrase::default()
@@ -1037,7 +1037,7 @@ mod tests {
         let stream = http("200 OK", "content-type: text/event-stream\r\n", body);
         let (url, _requests) = serve(vec![stream]);
         let (done, spoke) = instruct_then_speak(url, "cut");
-        let cut = tr!("workflow.answer_cut_off_it_was_too");
+        let cut = tr!("common.answer_incomplete");
         assert_eq!(done.failure.as_deref(), Some(cut));
         assert!(!spoke);
         assert_eq!(done.copy.as_deref(), Some("Un début"));

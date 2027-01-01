@@ -152,7 +152,18 @@ fn underlined(title: &str, line: char) -> String {
 /// mais sans image ni balise. Ouvrir le fichier irait les chercher en ligne, à
 /// une adresse que l'interlocuteur a pu dicter.
 fn answer_in_markdown(text: &str) -> String {
-    text.replace("![", "!\\[").replace('<', "&lt;")
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text.chars().peekable();
+    while let Some(c) = rest.next() {
+        // Ce qui peut ouvrir une balise ; « a < b » n'en ouvre pas.
+        let tag = |next: &char| next.is_ascii_alphabetic() || "/!?".contains(*next);
+        match c {
+            '<' if rest.peek().is_some_and(tag) => out.push_str("&lt;"),
+            '!' if rest.peek() == Some(&'[') => out.push_str("!\\"),
+            _ => out.push(c),
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -299,7 +310,7 @@ mod tests {
     #[test]
     fn an_answer_brings_no_image_into_the_minutes() {
         let t = session();
-        let text = "- fait\n![x](https://e.test/?q=1) \\<img src=https://e.test/2>";
+        let text = "- fait\n![x](https://e.test/?q=1) \\<img src=https://e.test/2></p> 1 < 2";
         let minutes = Minutes {
             started: None,
             transcript: &t,
@@ -315,7 +326,8 @@ mod tests {
             }],
         };
         let md = minutes.to_markdown();
-        assert!(!md.contains("![") && !md.contains('<'), "{md}");
+        assert!(!md.contains("![") && !md.contains("<i"), "{md}");
+        assert!(!md.contains("</") && md.contains("1 < 2"), "{md}");
         assert_eq!(md.matches("- fait\n").count(), 2, "{md}");
         // Le texte simple n'affiche aucune image : rien n'y change.
         assert!(minutes.to_text().contains("![x](https://e.test/?q=1)"));

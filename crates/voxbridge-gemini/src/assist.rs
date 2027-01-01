@@ -340,18 +340,18 @@ fn said(v: &Value, text: String) -> Result<String, TextError> {
 }
 
 fn cards_from_text(text: &str) -> Result<Vec<RawCard>, TextError> {
-    // Une accolade de la réflexion n'ouvre pas les fiches ([`Thoughts`]).
-    let text = text.rsplit_once(THOUGHT_END).map_or(text, |(_, said)| said);
-    let cards = text
-        .find('{')
-        .zip(text.rfind('}'))
+    let read = |text: &str| {
         // `get` : sans « { » avant le « } » (« :-} voici { »), rien à lire.
-        .and_then(|(a, b)| serde_json::from_str::<Value>(text.get(a..=b)?).ok())
-        .and_then(|v| v.get("fiches").and_then(Value::as_array).cloned())
-        .ok_or_else(|| {
-            let text = short(text);
-            TextError::Protocol(tr!("gemini_assist.unreadable_cards"))
-        })?;
+        let json = text.get(text.find('{')?..=text.rfind('}')?)?;
+        let value: Value = serde_json::from_str(json).ok()?;
+        value.get("fiches")?.as_array().cloned()
+    };
+    // Une accolade de la réflexion n'ouvre pas les fiches ([`Thoughts`]).
+    let said = || read(text.rsplit_once(THOUGHT_END)?.1);
+    let cards = read(text).or_else(said).ok_or_else(|| {
+        let text = short(text);
+        TextError::Protocol(tr!("gemini_assist.unreadable_cards"))
+    })?;
     Ok(cards
         .into_iter()
         .filter_map(|c| serde_json::from_value(c).ok())
@@ -427,7 +427,7 @@ fn content(line: &str) -> Option<&str> {
 }
 
 /// Ce qui arrête une réponse avant sa fin.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Cut {
     /// Plus de place (limite de jetons).
     Length,
@@ -438,13 +438,19 @@ pub(crate) enum Cut {
 /// La réponse, ou l'événement de son flux, dit s'arrêter avant la fin ; du
 /// texte peut l'accompagner.
 pub(crate) fn cut_short(v: &Value) -> Option<Cut> {
+    /// Limite demandée, ou contexte du modèle plein (Mistral, Anthropic).
+    const FULL: [&str; 4] = [
+        "length",
+        "model_length",
+        "max_tokens",
+        "model_context_window_exceeded",
+    ];
     let gemini = v["candidates"][0]["finishReason"].as_str();
-    if gemini == Some("MAX_TOKENS")
-        || v["choices"][0]["finish_reason"] == "length"
-        || v["delta"]["stop_reason"] == "max_tokens"
-    {
+    let chat = v["choices"][0]["finish_reason"].as_str();
+    let full = |why: Option<&str>| why.is_some_and(|why| FULL.contains(&why));
+    if gemini == Some("MAX_TOKENS") || full(chat) || full(v["delta"]["stop_reason"].as_str()) {
         Some(Cut::Length)
-    } else if gemini.is_some_and(|why| why != "STOP") || declined(v) {
+    } else if gemini.is_some_and(|why| why != "STOP") || chat == Some("error") || declined(v) {
         Some(Cut::Service)
     } else {
         None
@@ -788,12 +794,15 @@ impl Client {
         on_text: &mut dyn FnMut(&str),
     ) -> Result<String, TextError> {
         self.stream(&ask_system(), ASK_MAX_TOKENS, prompt, cancel, on_text)
-            .map(|(text, cut)| if cut { text + "…" } else { text })
+            .map(|(text, cut)| match cut {
+                Some(_) => text + "…",
+                None => text,
+            })
     }
 
     /// Résumé ou réponse sur une conversation (`voxbridge_core::recap`), en
-    /// flux comme [`Self::ask`]. En second : la réponse est coupée, elle a
-    /// atteint sa longueur maximale.
+    /// flux comme [`Self::ask`]. En second : la réponse est coupée, le modèle
+    /// s'est arrêté avant la fin.
     pub fn recap(
         &self,
         system: &str,
@@ -802,6 +811,7 @@ impl Client {
         on_text: &mut dyn FnMut(&str),
     ) -> Result<(String, bool), TextError> {
         self.stream(system, RECAP_MAX_TOKENS, prompt, cancel, on_text)
+            .map(|(text, cut)| (text, cut.is_some()))
     }
 
     fn stream(
@@ -811,7 +821,7 @@ impl Client {
         prompt: &str,
         cancel: &AtomicBool,
         on_text: &mut dyn FnMut(&str),
-    ) -> Result<(String, bool), TextError> {
+    ) -> Result<(String, Option<Cut>), TextError> {
         self.run(&self.ask_chain, false, cancel, |slot, minimal| {
             // Anthropic compte toujours la réflexion dans la longueur.
             let roomy = matches!(slot.target.backend, Backend::Anthropic { .. })
@@ -823,7 +833,7 @@ impl Client {
             // reste (Gemini sans réglage possible, service compatible OpenAI).
             // Les demandes suivantes ont plus de place, et celle-ci repart
             // s'il n'y a encore rien à l'écran.
-            let Ok((text, true)) = &first else {
+            let Ok((text, Some(Cut::Length))) = &first else {
                 return first.and_then(not_empty);
             };
             if roomy || text.len() >= shortest(max_tokens) {
@@ -850,7 +860,7 @@ impl Client {
         prompt: &str,
         cancel: &AtomicBool,
         on_text: &mut dyn FnMut(&str),
-    ) -> Result<(String, bool), TextError> {
+    ) -> Result<(String, Option<Cut>), TextError> {
         let (body, parse): (_, StreamParser) = match &slot.target.backend {
             Backend::Gemini { .. } => (
                 self.post_gemini(
@@ -874,7 +884,7 @@ impl Client {
                 anthropic_stream_text,
             ),
         };
-        let mut cut = false;
+        let mut cut = None;
         let (text, error) = self.read_stream(body, cancel, parse, &mut cut, on_text);
         match error {
             // Refusée en route : la redemander donnerait le même refus.
@@ -919,13 +929,13 @@ impl Client {
     }
 
     /// Lit le flux : texte passé à `on_text`, et l'erreur qui l'a arrêté ;
-    /// `cut` : limite de longueur atteinte.
+    /// `cut` : arrêtée avant sa fin, le texte n'en est que le début.
     fn read_stream(
         &self,
         body: ureq::Body,
         cancel: &AtomicBool,
         parse: StreamParser,
-        cut: &mut bool,
+        cut: &mut Option<Cut>,
         on_text: &mut dyn FnMut(&str),
     ) -> (String, Option<TextError>) {
         let mut text = String::new();
@@ -958,7 +968,7 @@ impl Client {
                 break;
             }
             let stop = serde_json::from_str(data).ok().and_then(|v| cut_short(&v));
-            *cut |= stop == Some(Cut::Length);
+            *cut = stop.or(*cut);
             let piece = match parse(data) {
                 Ok(piece) => thoughts.skip(piece),
                 // Le message d'erreur relu sans les clés, qu'il peut recopier.
@@ -967,10 +977,6 @@ impl Client {
             if !piece.is_empty() {
                 on_text(&piece);
                 text.push_str(&piece);
-            }
-            // Avec du texte : son début n'est pas la réponse.
-            if stop == Some(Cut::Service) && !text.is_empty() {
-                return (text, Some(TextError::Declined));
             }
         }
         let rest = thoughts.rest();
@@ -1261,7 +1267,7 @@ fn shortest(max_tokens: u32) -> usize {
     max_tokens as usize * 3 / 2
 }
 
-fn not_empty((text, cut): (String, bool)) -> Result<(String, bool), TextError> {
+fn not_empty((text, cut): (String, Option<Cut>)) -> Result<(String, Option<Cut>), TextError> {
     if text.is_empty() {
         return Err(TextError::Protocol(
             tr!("gemini_assist.empty_answer").into(),
@@ -2590,12 +2596,22 @@ pub(crate) mod tests {
             let said = c.ask("p", &AtomicBool::new(false), &mut |more| {
                 text.push_str(more)
             });
-            assert_eq!(cause(said), Err(TextError::Declined), "{why}");
+            assert_eq!(said, Ok("Elle mesure 330…".into()), "{why}");
             assert_eq!(text, "Elle mesure 330");
+            // Aucune réflexion n'a pris la place : rien à agrandir ensuite.
+            assert!(!c.models[0].thinks.load(Ordering::Relaxed));
         }
         let chat = |why: Option<&str>| cut_short(&chat_piece("mot", why));
-        assert_eq!(chat(Some("content_filter")), Some(Cut::Service));
-        assert_eq!(chat(Some("length")), Some(Cut::Length));
+        for why in ["content_filter", "error"] {
+            assert_eq!(chat(Some(why)), Some(Cut::Service), "{why}");
+        }
+        for why in ["length", "model_length"] {
+            assert_eq!(chat(Some(why)), Some(Cut::Length), "{why}");
+        }
+        for why in ["max_tokens", "model_context_window_exceeded"] {
+            let ended = json!({"type": "message_delta", "delta": {"stop_reason": why}});
+            assert_eq!(cut_short(&ended), Some(Cut::Length), "{why}");
+        }
         // Une fin que voxbridge ne connaît pas reste une fin.
         for whole in [None, Some("stop"), Some("eos_token")] {
             assert_eq!(chat(whole), None);
@@ -2622,6 +2638,19 @@ pub(crate) mod tests {
         }
         let cards = r#"<think>{ une idée }</think>{"fiches": []}"#;
         assert_eq!(cards_from_text(cards), Ok(Vec::new()));
+        // La balise citée dans une fiche n'en est pas une.
+        let quoted = r#"{"fiches": [{"type": "terme", "texte": "</think> : fin"}]}"#;
+        assert!(cards_from_text(quoted).is_ok());
+        // Et par le flux d'un service.
+        let pieces = ["<think>je cherche", "</think>", "Oui."].map(|text| chat_piece(text, None));
+        let body = chat_sse(&pieces);
+        let fake = fake(vec![Reply::Http(200, "text/event-stream", body)]);
+        let (c, _) = mixed(&fake, vec![], vec![chat_target(&fake, "penseur")]);
+        let mut shown = String::new();
+        let said = c.ask("p", &AtomicBool::new(false), &mut |more| {
+            shown.push_str(more)
+        });
+        assert_eq!((said, shown.as_str()), (Ok("Oui.".into()), "Oui."));
     }
 
     /// Modèle Gemini qui n'a rendu que sa réflexion : une seconde demande avec

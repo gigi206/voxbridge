@@ -97,7 +97,7 @@ pub fn targets(
 }
 
 /// Une demande au modèle de texte (choix puis secours) : `true` si la
-/// réponse a été coupée (trop longue).
+/// réponse a été coupée.
 pub(crate) fn run(
     system: &str,
     prompt: &str,
@@ -108,7 +108,7 @@ pub(crate) fn run(
     let targets = targets(chain, &secrets::reader())?;
     let calls = shared_calls();
     let result = Client::for_recap(targets, calls.clone()).recap(system, prompt, cancel, on_text);
-    save_calls(&calls.locked());
+    save_calls(&calls);
     result.map(|(_, cut)| cut).map_err(|e| e.to_string())
 }
 
