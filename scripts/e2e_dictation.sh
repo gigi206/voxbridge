@@ -74,8 +74,7 @@ for clip in $CLIPS; do
     sleep 1
 done
 echo q >&3
-wait "$VB_PID" 2>/dev/null || true
-VB_PID=""
+wait_voxbridge "$LOG"
 
 # Journal → format de `voxbridge transcribe` (un extrait = un appui).
 python3 -I - "$LOG" "$OUT" $CLIPS <<'EOF'

@@ -20,10 +20,15 @@ for i in json.load(sys.stdin):
 targets() { pw-metadata -n default 2>/dev/null | grep -cE "target\.(object|node)" || true; }
 
 # stop_voxbridge <journal> : demande à voxbridge (VB_PID) de finir, et l'attend.
-# Un échec à l'arrêt (fichier pas écrit, plantage) est celui de l'essai : rend 1.
 stop_voxbridge() {
-    local code=0
     kill -INT "$VB_PID" 2>/dev/null || true
+    wait_voxbridge "$1"
+}
+
+# wait_voxbridge <journal> : attend la fin de voxbridge (VB_PID). Un échec à
+# l'arrêt (fichier pas écrit, plantage) est celui de l'essai : rend 1.
+wait_voxbridge() {
+    local code=0
     wait "$VB_PID" || code=$?
     VB_PID=""
     ((code)) || return 0
