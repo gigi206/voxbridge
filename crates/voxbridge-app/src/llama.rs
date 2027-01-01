@@ -386,27 +386,37 @@ fn nvidia_device(server: &Path) -> Option<Option<String>> {
     )
 }
 
-/// Serveurs en chargement, qui n'ont pas fini de prendre leur mémoire sur la
+/// Modèles en chargement, qui n'ont pas fini de prendre leur mémoire sur la
 /// carte : ce qu'elle aura de libre ensuite (Mio), par numéro.
 static LOADING: Mutex<Vec<(u64, u64)>> = Mutex::new(Vec::new());
 
-/// Mémoire promise à un serveur en chargement ; lâché quand il répond, ou
+/// Mémoire promise à un modèle en chargement ; lâché quand il est prêt, ou
 /// s'arrête.
 pub struct Loading(u64);
 
 impl Loading {
-    /// Réserve `needed` Mio, s'ils sont libres une fois les autres serveurs
+    /// Réserve `needed` Mio, s'ils sont libres une fois les autres modèles
     /// chargés. `nvidia-smi` est lu sous le verrou : deux lancements ne
     /// comptent pas la même mémoire.
     fn reserve(needed: u64) -> Result<Self, String> {
         let mut loading = LOADING.locked();
         let free = left_for_another(free_vram()?, &loading);
         if free < needed {
-            // Ce qu'il faut, sans les chiffres de cette machine.
-            let needed = crate::i18n::size(needed * 1024 * 1024);
-            return Err(tr!("assistant_local_server.not_enough_free_memory_on_the"));
+            return Err(no_room(needed));
         }
         Ok(Self::hold(&mut loading, free - needed))
+    }
+
+    /// Note que `needed` Mio vont être pris par un modèle chargé dans
+    /// voxbridge même (Hibiki), pour les serveurs lancés entre-temps. Jamais
+    /// refusé, `needed` compte large ; en second, ce qui expliquerait son
+    /// échec. Rien si la carte ne se lit pas.
+    pub fn note(needed: u64) -> Option<(Self, Option<String>)> {
+        let mut loading = LOADING.locked();
+        let free = left_for_another(free_vram().ok()?, &loading);
+        let short = (free < needed).then(|| no_room(needed));
+        let left = free.saturating_sub(needed);
+        Some((Self::hold(&mut loading, left), short))
     }
 
     /// Note qu'il restera `left` Mio.
@@ -436,6 +446,12 @@ impl Loading {
         let id = self.0;
         move || LOADING.locked().iter().any(|(held, _)| *held == id)
     }
+}
+
+/// Ce qu'il faut, sans les chiffres de cette machine.
+fn no_room(needed: u64) -> String {
+    let needed = crate::i18n::size(needed * 1024 * 1024);
+    tr!("assistant_local_server.not_enough_free_memory_on_the")
 }
 
 /// Mémoire libre pour un serveur de plus : celle de la carte maintenant, ou

@@ -24,6 +24,7 @@ use voxbridge_gemini::reconnect::ReconnectConfig;
 
 use crate::flow_text::{Arrival, Covered, FlowText};
 use crate::i18n::stopped_unexpectedly;
+use crate::llama::Loading;
 use crate::nvidia::{self, Libraries};
 use crate::screen::{ScreenHold, ScreenSwitch, Shown};
 use crate::seance::Access;
@@ -351,6 +352,10 @@ fn run(
     };
 
     let engine = build_engine(side, cfg, api_key, pw, seance)?;
+    let mut room = CardRoom::default();
+    if flow.engine == EngineKind::Hibiki {
+        room.0 = Loading::note(cfg.hibiki.weights.vram_needed_mib());
+    }
     let (events_tx, events) = mpsc::channel();
     let session = engine.start(
         EngineIo {
@@ -362,7 +367,17 @@ fn run(
     )?;
 
     let lost = lock(pw).lost_flag();
-    let result = pump(side, pw, &lost, stop, send, tick, &events, &mut pending);
+    let result = pump(
+        side,
+        pw,
+        &lost,
+        stop,
+        send,
+        tick,
+        &events,
+        &mut pending,
+        &mut room,
+    );
     session.stop();
     while let Ok(event) = events.try_recv() {
         send(FlowEvent::Engine(event));
@@ -382,6 +397,7 @@ fn pump(
     tick: &dyn Fn(),
     events: &mpsc::Receiver<EngineEvent>,
     pending: &mut Option<PendingAudio>,
+    room: &mut CardRoom,
 ) -> Result<()> {
     let deadline = Instant::now() + READY_TIMEOUT;
     // Cause de l'arrêt annoncée par le moteur, reprise dans l'échec du flux ;
@@ -400,7 +416,7 @@ fn pump(
             bail!(AudioError::Lost);
         }
         let event = match events.recv_timeout(POLL) {
-            Ok(event) => event,
+            Ok(event) => room.explain(event),
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(mpsc::RecvTimeoutError::Disconnected) => bail!(stopped(fatal)),
         };
@@ -433,6 +449,35 @@ fn pump(
         }
     }
     Ok(())
+}
+
+/// Place d'Hibiki sur la carte pendant qu'il se charge, et pourquoi il pourrait
+/// échouer.
+#[derive(Default)]
+struct CardRoom(Option<(Loading, Option<String>)>);
+
+impl CardRoom {
+    /// `event`, un échec faute de place dit en clair (celui de CUDA ne l'est
+    /// pas) ; prêt ou en échec, il ne se charge plus.
+    fn explain(&mut self, mut event: EngineEvent) -> EngineEvent {
+        match &mut event {
+            EngineEvent::Status {
+                status: EngineStatus::Ready,
+                ..
+            } => self.0 = None,
+            EngineEvent::Error {
+                message,
+                fatal: true,
+                ..
+            } => {
+                if let Some((_, Some(why))) = self.0.take() {
+                    *message = why;
+                }
+            }
+            _ => {}
+        }
+        event
+    }
 }
 
 /// Le moteur n'a pas été prêt à temps, et pourquoi s'il l'a dit.
@@ -654,6 +699,42 @@ mod tests {
         let why = "adresse introuvable";
         let said = not_ready(Some(why));
         assert!(!late.is_empty() && said.starts_with(&late) && said.ends_with(why));
+    }
+
+    /// Hibiki qui échoue en se chargeant, la carte déjà prise : la page dit quoi
+    /// arrêter. Assez de place, ou prêt : l'erreur reste celle du moteur.
+    #[test]
+    fn a_full_card_explains_the_failure() {
+        let side = Side::Outgoing;
+        let failed = || EngineEvent::Error {
+            side,
+            message: "candle : out of memory".into(),
+            fatal: true,
+        };
+        let ready = EngineEvent::Status {
+            side,
+            status: EngineStatus::Ready,
+        };
+        let said = |room: &mut CardRoom| match room.explain(failed()) {
+            EngineEvent::Error { message, .. } => message,
+            other => panic!("{other:?}"),
+        };
+        let room = |short: Option<&str>| {
+            let loading = Loading::for_test();
+            let held = loading.held();
+            let short = short.map(str::to_owned);
+            (CardRoom(Some((loading, short))), held)
+        };
+        let (mut full, held) = room(Some("pas de place"));
+        assert!(held());
+        assert_eq!(said(&mut full), "pas de place");
+        assert!(!held(), "la place est rendue");
+        let (mut free, _) = room(None);
+        assert_eq!(said(&mut free), "candle : out of memory");
+        let (mut loaded, held) = room(Some("pas de place"));
+        loaded.explain(ready);
+        assert!(!held());
+        assert_eq!(said(&mut loaded), "candle : out of memory");
     }
 
     /// Un fil qui panique le dit, puis dit sa fin.
