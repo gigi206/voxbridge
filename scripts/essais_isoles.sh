@@ -22,9 +22,11 @@ voxbridge-audio-pw thread::tests::an_app_moved_during_the_translation_stays_ther
 voxbridge-audio-pw thread::tests::an_app_finds_its_own_output_again_whenever_its_streams_come_and_go
 voxbridge-audio-pw thread::tests::an_app_finds_its_own_output_again_next_to_another_translation
 voxbridge-audio-pw thread::tests::an_app_is_followed_even_when_changes_are_not_announced
+voxbridge-audio-pw thread::tests::an_app_opened_after_the_start_is_heard
 voxbridge-audio-pw thread::tests::the_default_microphone_is_known_even_when_not_announced
 voxbridge-audio-pw thread::tests::a_translation_outlives_wireplumber
 voxbridge-audio-pw thread::tests::a_frozen_wireplumber_does_not_hold_the_microphone
+voxbridge-audio-pw thread::tests::an_app_opened_while_wireplumber_is_frozen_is_heard_after
 voxbridge-audio-pw thread::tests::a_translation_restarted_at_once_gets_the_app_again
 voxbridge-audio-pw thread::tests::every_stream_opens_and_closes_again_and_again
 voxbridge-audio-pw thread::tests::a_frozen_server_does_not_hold_the_exit

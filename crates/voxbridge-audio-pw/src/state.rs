@@ -8,7 +8,6 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use pipewire as pw;
-use pw::core::CoreRc;
 use pw::registry::GlobalObject;
 use pw::spa::utils::dict::DictRef;
 use pw::spa::utils::result::AsyncSeq;
@@ -24,7 +23,7 @@ use crate::graph::{Graph, LinkInfo, NodeInfo, PortInfo};
 use crate::incoming::{self, IncomingSession, IncomingSetup, IncomingStats, Owed, REDIRECT_SINK};
 use crate::mic::{self, CaptureStats, MicCapture};
 use crate::speech::{self, SpeechStats};
-use crate::thread::{AppCapture, AudioError, Command, Keepalive, RecordMic};
+use crate::thread::{AppCapture, AudioError, Command, Connections, Keepalive, RecordMic};
 use crate::virtual_mic::{PlayoutCounters, VirtualMic};
 
 /// Attente maximale du retour des applis redirigées avant de retirer la sortie
@@ -60,8 +59,7 @@ pub(crate) struct Loop {
     speech: Option<Keepalive>,
     /// Le micro virtuel est dans le graphe.
     virtual_mic_there: Arc<AtomicBool>,
-    /// La connexion de nos flux, pas celle de `defaults`.
-    core: CoreRc,
+    cores: Connections,
 }
 
 /// Arrêt en cours d'une session M1 : la redirection est effacée, mais la
@@ -165,7 +163,7 @@ impl Mics {
 
 impl Loop {
     pub(crate) fn new(
-        core: CoreRc,
+        cores: Connections,
         defaults: Defaults,
         virtual_mic_there: Arc<AtomicBool>,
     ) -> Self {
@@ -181,7 +179,7 @@ impl Loop {
             virtual_mic: None,
             speech: None,
             virtual_mic_there,
-            core,
+            cores,
         }
     }
 
@@ -275,7 +273,7 @@ impl Loop {
     /// À intervalle régulier : délai maximal de l'arrêt différé et de la
     /// relecture, sortie d'une appli reposée par WirePlumber ou à rendre (les
     /// métadonnées changent sans passer par le registre, et parfois sans être
-    /// annoncées), reconnexion d'un micro revenu.
+    /// annoncées), lien refusé à redemander, reconnexion d'un micro revenu.
     pub(crate) fn on_tick(&mut self) {
         self.finish_closing(false);
         let doubts = self.session.as_mut().is_some_and(|session| {
@@ -288,7 +286,7 @@ impl Loop {
         if !self.defaults.reading() {
             self.tell_source();
         }
-        self.sync_session();
+        self.sync();
         self.pay_owed();
         for capture in self.mics.each() {
             capture.retry_reconnect(Instant::now());
@@ -477,7 +475,7 @@ impl Loop {
     fn sync(&mut self) {
         self.sync_session();
         for capture in self.captures.running.values_mut() {
-            capture.sync(&self.core, &self.graph.nodes, &self.graph.ports);
+            capture.sync(&self.graph.nodes, &self.graph.ports);
         }
     }
 
@@ -487,7 +485,7 @@ impl Loop {
             return;
         }
         if let Some(session) = &mut self.session {
-            session.sync(&self.core, &self.graph, &self.defaults);
+            session.sync(&self.graph, &self.defaults);
         }
     }
 
@@ -504,8 +502,14 @@ impl Loop {
                 tr!("audio-pw_thread.a_microphone_is_already_captured").into(),
             ));
         }
-        let (capture, stats) =
-            mic::start(&self.core, slot.node_name(), target, id, rate, producer)?;
+        let (capture, stats) = mic::start(
+            &self.cores.streams,
+            slot.node_name(),
+            target,
+            id,
+            rate,
+            producer,
+        )?;
         *self.mics.slot(slot) = Some(capture);
         Ok(stats)
     }
@@ -519,7 +523,8 @@ impl Loop {
         let node = self.graph.mic_target(target)?;
         let id = self.mics.next_recording;
         let name = format!("voxbridge_record_mic_{id}");
-        let (capture, stats) = mic::start(&self.core, &name, target, node, rate, producer)?;
+        let (capture, stats) =
+            mic::start(&self.cores.streams, &name, target, node, rate, producer)?;
         self.mics.next_recording += 1;
         self.mics.recording.insert(id, capture);
         Ok(RecordMic { id, stats })
@@ -540,7 +545,7 @@ impl Loop {
         // Une autre fréquence demande un autre flux.
         let mic = match self.virtual_mic.take().filter(|m| m.rate() == rate) {
             Some(mic) => mic,
-            None => VirtualMic::new(&self.core, rate)?,
+            None => VirtualMic::new(&self.cores.streams, rate)?,
         };
         let counters = mic.feed(consumer, playout);
         self.virtual_mic = Some(mic);
@@ -568,7 +573,7 @@ impl Loop {
         let owed = self.owed.iter().find(|o| takes_over && o.app == app);
         let owed = owed.map(|o| o.target.clone());
         let (session, stats) = IncomingSession::start(
-            &self.core,
+            &self.cores,
             setup,
             owed,
             engine_producer,
@@ -593,7 +598,8 @@ impl Loop {
     ) -> Result<Arc<SpeechStats>, AudioError> {
         // L'ancienne lecture s'arrête avant que la nouvelle ne prenne son nom.
         self.speech = None;
-        let (keepalive, stats) = speech::start(&self.core, consumer, rate, output, input_done)?;
+        let (keepalive, stats) =
+            speech::start(&self.cores.streams, consumer, rate, output, input_done)?;
         self.speech = Some(keepalive);
         Ok(stats)
     }
@@ -611,7 +617,7 @@ impl Loop {
         }
         let id = self.captures.next;
         self.captures.next += 1;
-        let (capture, stats) = SubtitleCapture::start(&self.core, id, app, rate, producer)?;
+        let (capture, stats) = SubtitleCapture::start(&self.cores, id, app, rate, producer)?;
         self.captures.running.insert(id, capture);
         self.sync();
         Ok(AppCapture { id, stats })

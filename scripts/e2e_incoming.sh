@@ -3,7 +3,7 @@
 # haut-parleurs : une appli de test (paplay, application.name=voxtest-en) joue
 # un extrait dans un null sink inaudible ; voxbridge la capture et joue la
 # traduction (et l'original selon le mode) dans un autre null sink, enregistré.
-# Contrôles : routage de l'appli pendant/après, métadonnées, défauts audio.
+# Contrôles : appli entendue et traduite, routage pendant, métadonnées, défauts audio.
 #
 # Usage : mise exec -- scripts/e2e_incoming.sh ducked|unchanged|muted [extrait.wav] [options de voxbridge incoming…]
 #   (ex. : … muted samples/en.wav --engine local --source en --asr cohere)
@@ -70,7 +70,8 @@ REC_PID=$!
 paplay --device=voxtest_app_out --client-name=voxtest-en --property=application.name=voxtest-en "$INPUT" &
 APP_PID=$!
 sleep 4
-echo "appli pendant : $(app_sink)"
+DURING=$(app_sink)
+echo "appli pendant : $DURING"
 pw-top -b -n 2 >"$TOP" 2>/dev/null || true
 wait "$APP_PID" || true
 APP_PID=""
@@ -79,3 +80,11 @@ kill -INT "$REC_PID"
 wait "$REC_PID" 2>/dev/null || true
 REC_PID=""
 echo "enregistrement : $REC | journal : $LOG | pw-top : $TOP"
+CODE=0
+fail() { echo "ÉCHEC : $1"; CODE=1; }
+case $MODE in
+    unchanged) [[ $DURING == voxtest_app_out ]] || fail "l'appli a changé de sortie" ;;
+    *) [[ -n $DURING && $DURING != voxtest_app_out ]] || fail "l'appli n'est pas redirigée" ;;
+esac
+grep -q '\] \[traduit' "$LOG" || fail "l'appli n'est ni entendue ni traduite"
+exit "$CODE"

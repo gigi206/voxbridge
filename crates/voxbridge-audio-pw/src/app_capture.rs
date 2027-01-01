@@ -4,19 +4,24 @@
 //! écoutes ; chaque capture a son nœud, et plusieurs peuvent tourner ensemble,
 //! sur la même application ou non (un port de sortie accepte plusieurs liens).
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use pipewire as pw;
+use pw::core::CoreRc;
+use pw::link::Link;
 use pw::properties::properties;
+use pw::proxy::{ProxyListener, ProxyT as _};
 use pw::spa;
 use voxbridge_core::config::OWN_APP_NAME;
 
 use crate::graph::{NodeInfo, PortInfo};
 use crate::mic::CaptureStats;
 use crate::streams::{self, Flow};
-use crate::thread::{AudioError, Keepalive};
+use crate::thread::{AudioError, Connections, Keepalive};
 
 /// Début du nom des nœuds de capture des écoutes (suivi de leur numéro).
 const SUBTITLE_CAPTURE_NODE: &str = "voxbridge_subtitle_capture";
@@ -28,33 +33,68 @@ pub(crate) fn capture_node(base: &str) -> String {
     format!("{base}_{}", std::process::id())
 }
 
+/// Fois où un même lien est demandé au plus, une par passage.
+const ATTEMPTS: u32 = 5;
+
+/// Lien demandé au serveur, qui peut le refuser.
+struct Asked {
+    /// Avant le lien : il se retire en écrivant dedans.
+    _refusal: ProxyListener,
+    _link: Link,
+    refused: Rc<Cell<bool>>,
+    attempt: u32,
+}
+
+impl Asked {
+    fn new(link: Link, attempt: u32) -> Self {
+        let refused = Rc::new(Cell::new(false));
+        let listener = link.upcast_ref().add_listener_local().error({
+            let refused = refused.clone();
+            move |_seq, _res, message| {
+                refused.set(true);
+                if attempt == ATTEMPTS {
+                    eprintln!("PipeWire : lien vers l'application refusé ({message})");
+                }
+            }
+        });
+        Self {
+            _refusal: listener.register(),
+            _link: link,
+            refused,
+            attempt,
+        }
+    }
+}
+
 /// Liens de chaque port de sortie de l'application vers les entrées du nœud
 /// de capture `node_name` (canal par canal ; mono ou canal inconnu : vers tous).
 pub(crate) struct DirectLinks {
+    core: CoreRc,
     node_name: String,
     capture_node: Option<u32>,
-    /// Liens créés, par (port de l'appli, port de capture) ; retirés quand
+    /// Liens demandés, par (port de l'appli, port de capture) ; retirés quand
     /// un des ports disparaît (sinon un proxy mort s'ajoute à chaque retour).
-    links: BTreeMap<(u32, u32), pw::link::Link>,
+    links: BTreeMap<(u32, u32), Asked>,
 }
 
 impl DirectLinks {
-    pub(crate) fn new(node_name: impl Into<String>) -> Self {
+    pub(crate) fn new(cores: &Connections, node_name: String) -> Self {
         Self {
-            node_name: node_name.into(),
+            core: cores.watch.clone(),
+            node_name,
             capture_node: None,
             links: BTreeMap::new(),
         }
     }
 
-    /// Relie les ports des flux `apps` qui ne le sont pas encore.
+    /// Relie les ports des flux `apps` qui ne le sont pas encore ; rend le
+    /// nombre de flux reliés.
     pub(crate) fn sync(
         &mut self,
-        core: &pw::core::CoreRc,
         apps: &BTreeSet<u32>,
         nodes: &BTreeMap<u32, NodeInfo>,
         ports: &BTreeMap<u32, PortInfo>,
-    ) {
+    ) -> u64 {
         if self.capture_node.is_none() {
             self.capture_node = nodes
                 .values()
@@ -62,7 +102,7 @@ impl DirectLinks {
                 .map(|n| n.id);
         }
         let Some(our) = self.capture_node else {
-            return;
+            return 0;
         };
         let inputs: Vec<(u32, &str)> = ports
             .iter()
@@ -75,13 +115,15 @@ impl DirectLinks {
             .map(|(id, p)| (*id, p.channel.as_str()))
             .collect();
         for (out_id, input) in pairs(&inputs, &outputs) {
-            if self.links.contains_key(&(out_id, input)) {
-                continue;
-            }
+            let attempts = match self.links.get(&(out_id, input)) {
+                Some(link) if !link.refused.get() || link.attempt == ATTEMPTS => continue,
+                Some(link) => link.attempt,
+                None => 0,
+            };
             let Some(port) = ports.get(&out_id) else {
                 continue;
             };
-            if let Ok(link) = core.create_object::<pw::link::Link>(
+            if let Ok(link) = self.core.create_object::<Link>(
                 "link-factory",
                 &properties! {
                     "link.output.node" => port.node.to_string(),
@@ -91,9 +133,16 @@ impl DirectLinks {
                     "object.linger" => "false",
                 },
             ) {
+                let link = Asked::new(link, attempts + 1);
                 self.links.insert((out_id, input), link);
             }
         }
+        let linked = self.links.iter().filter(|(_, link)| !link.refused.get());
+        let streams: BTreeSet<u32> = linked
+            .filter_map(|((out, _), _)| ports.get(out))
+            .map(|port| port.node)
+            .collect();
+        streams.len() as u64
     }
 
     /// Un nœud ou un port a disparu.
@@ -172,7 +221,7 @@ const CHANNELS: usize = 2;
 impl SubtitleCapture {
     /// Capture numéro `number` (son nœud porte ce numéro).
     pub(crate) fn start(
-        core: &pw::core::CoreRc,
+        cores: &Connections,
         number: u32,
         app: String,
         rate: u32,
@@ -187,7 +236,8 @@ impl SubtitleCapture {
             *pw::keys::NODE_NAME => node.as_str(),
             *pw::keys::APP_NAME => OWN_APP_NAME,
         };
-        let stream = pw::stream::StreamRc::new(core.clone(), "voxbridge-sous-titres-appli", props)?;
+        let stream =
+            pw::stream::StreamRc::new(cores.streams.clone(), "voxbridge-sous-titres-appli", props)?;
         let listener = stream
             .add_local_listener_with_user_data(CaptureData {
                 producer,
@@ -209,7 +259,7 @@ impl SubtitleCapture {
         Ok((
             Self {
                 app,
-                links: DirectLinks::new(node),
+                links: DirectLinks::new(cores, node),
                 stats: stats.clone(),
                 _stream: Box::new(Flow::new(stream, listener)),
             },
@@ -220,26 +270,16 @@ impl SubtitleCapture {
     /// Applique la capture à l'état courant du graphe ; appelée à chaque changement.
     pub(crate) fn sync(
         &mut self,
-        core: &pw::core::CoreRc,
         nodes: &BTreeMap<u32, NodeInfo>,
         ports: &BTreeMap<u32, PortInfo>,
     ) {
         let apps = app_streams(&self.app, nodes);
-        self.stats
-            .app_streams
-            .store(apps.len() as u64, Ordering::Relaxed);
-        self.links.sync(core, &apps, nodes, ports);
+        let linked = self.links.sync(&apps, nodes, ports);
+        self.stats.app_streams.store(linked, Ordering::Relaxed);
     }
 
     pub(crate) fn on_removed(&mut self, id: u32) {
         self.links.on_removed(id);
-    }
-}
-
-impl Drop for SubtitleCapture {
-    fn drop(&mut self) {
-        // Liens retirés avant le flux.
-        self.links.clear();
     }
 }
 

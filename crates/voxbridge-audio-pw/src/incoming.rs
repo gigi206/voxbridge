@@ -29,7 +29,7 @@ use crate::defaults::{Defaults, Targets};
 use crate::graph::{Graph, NodeInfo};
 use crate::mic::CaptureStats;
 use crate::streams::{self, Flow};
-use crate::thread::{AudioError, Keepalive};
+use crate::thread::{AudioError, Connections, Keepalive};
 use crate::virtual_mic::PlayoutCounters;
 
 /// Null sink privé de la méthode M1 (nom ASCII : `pactl -f json` refuse le reste).
@@ -108,12 +108,13 @@ impl IncomingSession {
     /// l'écoute lui-même. `owed` : la sortie de l'appli, pas encore rendue
     /// depuis la session d'avant.
     pub(crate) fn start(
-        core: &pw::core::CoreRc,
+        cores: &Connections,
         setup: IncomingSetup,
         owed: Option<Target>,
         engine_producer: Option<rtrb::Producer<f32>>,
         translation_consumer: rtrb::Consumer<f32>,
     ) -> Result<(Self, Arc<IncomingStats>), AudioError> {
+        let core = &cores.streams;
         let method = setup.mode.capture_method();
         let stats = Arc::new(IncomingStats::default());
         stats.duck_gain.store(1.0f32.to_bits(), Ordering::Relaxed);
@@ -172,7 +173,7 @@ impl IncomingSession {
                 },
                 others: Others::default(),
                 doubts: Doubts::default(),
-                links: DirectLinks::new(capture_node(CAPTURE_NODE)),
+                links: DirectLinks::new(cores, capture_node(CAPTURE_NODE)),
                 keepalive,
             },
             stats,
@@ -180,14 +181,13 @@ impl IncomingSession {
     }
 
     /// Applique la capture à l'état courant du graphe ; appelée à chaque changement.
-    pub(crate) fn sync(&mut self, core: &pw::core::CoreRc, graph: &Graph, defaults: &Defaults) {
+    pub(crate) fn sync(&mut self, graph: &Graph, defaults: &Defaults) {
         let nodes = &graph.nodes;
         let apps = app_streams(&self.setup.app, nodes);
-        self.stats
-            .app_streams
-            .store(apps.len() as u64, Ordering::Relaxed);
+        let count = |streams| self.stats.app_streams.store(streams, Ordering::Relaxed);
         match self.method {
             CaptureMethod::NullSinkRedirect => {
+                count(apps.len() as u64);
                 if self.sink_serial.is_none() {
                     self.sink_serial = nodes
                         .values()
@@ -217,7 +217,7 @@ impl IncomingSession {
                     defaults.send(id, None);
                 }
             }
-            CaptureMethod::DirectLinks => self.links.sync(core, &apps, nodes, &graph.ports),
+            CaptureMethod::DirectLinks => count(self.links.sync(&apps, nodes, &graph.ports)),
         }
     }
 

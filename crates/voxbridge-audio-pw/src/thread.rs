@@ -455,11 +455,12 @@ fn run(
             return;
         }
     };
-    let (mainloop, watch, registry) = (&pipewire.mainloop, &pipewire.watch, &pipewire.registry);
+    let (mainloop, cores, registry) = (&pipewire.mainloop, &pipewire.cores, &pipewire.registry);
+    let watch = &cores.watch;
     let _lost_listeners =
-        [watch, &pipewire.streams].map(|core| watch_connection(core, mainloop, &lost));
+        [watch, &cores.streams].map(|core| watch_connection(core, mainloop, &lost));
     let defaults = Defaults::new(watch.clone(), registry.clone());
-    let state = Loop::new(pipewire.streams.clone(), defaults, virtual_mic_there);
+    let state = Loop::new(cores.clone(), defaults, virtual_mic_there);
     let state = Rc::new(RefCell::new(state));
     let _registry_listener = registry
         .add_listener_local()
@@ -516,18 +517,28 @@ fn run(
 }
 
 /// Nos deux connexions au serveur, sur la même boucle.
-struct PipeWire {
-    mainloop: MainLoopRc,
-    /// Porte nos flux et nos liens.
-    streams: CoreRc,
-    /// Regarde le registre et la métadonnée `default`, sans aucun nœud à nous.
+#[derive(Clone)]
+pub(crate) struct Connections {
+    /// Porte nos flux.
+    pub streams: CoreRc,
+    /// Regarde le registre et la métadonnée `default`, et demande les liens
+    /// vers les applis ; aucun de nos nœuds.
+    ///
+    /// Un lien cite deux ports par leur numéro, et le serveur refuse ceux que
+    /// la connexion n'a pas vus naître (« unknown output port ») : il faut celle
+    /// du registre.
     ///
     /// Se brancher sur la métadonnée suspend toute la connexion jusqu'à la
     /// réponse de WirePlumber (`global_bind` de `module-metadata/metadata.c`),
     /// lui-même suspendu quand il règle un nœud jusqu'à la réponse de celui-ci
     /// (`node_set_param` d'`impl-node.c`). Sur la connexion d'un de nos flux,
     /// chacun attendrait l'autre, et tout le son de l'ordinateur avec eux.
-    watch: CoreRc,
+    pub watch: CoreRc,
+}
+
+struct PipeWire {
+    mainloop: MainLoopRc,
+    cores: Connections,
     registry: RegistryRc,
     /// À garder tant qu'elles servent.
     _context: ContextRc,
@@ -539,11 +550,12 @@ impl PipeWire {
         let properties = properties! { *pw::keys::APP_NAME => OWN_APP_NAME };
         let context = ContextRc::new(&mainloop, Some(properties))?;
         let watch = context.connect_rc(None)?;
+        let registry = watch.get_registry_rc()?;
+        let streams = context.connect_rc(None)?;
         Ok(Self {
             mainloop,
-            streams: context.connect_rc(None)?,
-            registry: watch.get_registry_rc()?,
-            watch,
+            cores: Connections { streams, watch },
+            registry,
             _context: context,
         })
     }
@@ -689,17 +701,30 @@ mod tests {
     const VIDEO: &str = "essai-video";
 
     impl Video {
-        /// Ouvert, et vu du serveur.
+        /// Ouvert, et vu du serveur ; muet.
         fn play() -> Self {
+            Self::of("/dev/zero")
+        }
+
+        /// Du bruit, pour savoir s'il est entendu.
+        fn noise() -> Self {
+            Self::of("/dev/urandom")
+        }
+
+        fn of(samples: &str) -> Self {
             let before = streams_of(VIDEO).len();
-            let props = format!("{{ application.name={VIDEO} }}");
-            let child = std::process::Command::new("pw-play")
-                .args(["-P", &props, "--raw", "/dev/zero"])
-                .spawn();
+            let video = Self::spawn(samples);
             while streams_of(VIDEO).len() == before {
                 std::thread::sleep(Duration::from_millis(100));
             }
-            Self(child.unwrap())
+            video
+        }
+
+        /// Sans attendre que le serveur le voie.
+        fn spawn(samples: &str) -> Self {
+            let props = format!("{{ application.name={VIDEO} }}");
+            let mut play = std::process::Command::new("pw-play");
+            Self(play.args(["-P", &props, "--raw", samples]).spawn().unwrap())
         }
 
         /// Ouvert, puis envoyé par l'utilisateur sur `autre_sortie`.
@@ -758,6 +783,11 @@ mod tests {
     /// Traduit l'appli `app`.
     fn translate(pw: &PwThread, app: &str, mode: OriginalMix) {
         let ring = || rtrb::RingBuffer::<f32>::new(48_000);
+        translate_for(pw, app, mode, ring().0);
+    }
+
+    /// Le son de l'appli part vers `engine`.
+    fn translate_for(pw: &PwThread, app: &str, mode: OriginalMix, engine: rtrb::Producer<f32>) {
         let setup = IncomingSetup {
             app: app.into(),
             output: None,
@@ -766,7 +796,56 @@ mod tests {
             translation_rate: 24_000,
             playout: PlayoutConfig::from_ms(24_000, 100, 100, 300),
         };
-        pw.start_incoming(setup, Some(ring().0), ring().1).unwrap();
+        let translation = rtrb::RingBuffer::new(48_000).1;
+        pw.start_incoming(setup, Some(engine), translation).unwrap();
+    }
+
+    /// Du son arrive, dans les trois secondes.
+    fn hears(sound: &mut rtrb::Consumer<f32>) -> bool {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(3) {
+            while let Ok(sample) = sound.pop() {
+                if sample != 0.0 {
+                    return true;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+
+    /// Une appli ouverte après le départ est entendue, et chaque vidéo suivante
+    /// aussi : par une écoute, et par la traduction dans chaque mode.
+    #[test]
+    #[ignore = "serveur PipeWire et WirePlumber à part"]
+    fn an_app_opened_after_the_start_is_heard() {
+        let ring = || rtrb::RingBuffer::<f32>::new(16_000 * 10);
+        let pw = PwThread::spawn().unwrap();
+        let (producer, mut listening) = ring();
+        let capture = pw.start_app_capture(VIDEO, 16_000, producer).unwrap();
+        let modes = [DUCKED, OriginalMix::Muted, OriginalMix::Unchanged];
+        let mut deaf = Vec::new();
+        for mode in modes {
+            let (producer, mut engine) = ring();
+            translate_for(&pw, VIDEO, mode, producer);
+            for video in 0..3 {
+                let open = Video::noise();
+                for (who, sound) in [("écoute", &mut listening), ("moteur", &mut engine)] {
+                    if !hears(sound) {
+                        deaf.push(format!("{who}, {mode:?}, vidéo {video}"));
+                    }
+                }
+                assert_eq!(capture.stats.app_streams.load(Ordering::Relaxed), 1);
+                drop(open);
+                // Ce qui était en route arrive, puis plus rien.
+                std::thread::sleep(Duration::from_millis(500));
+                for sound in [&mut listening, &mut engine] {
+                    while sound.pop().is_ok() {}
+                }
+            }
+            pw.stop_incoming().unwrap().wait().unwrap();
+        }
+        assert_eq!(deaf, Vec::<String>::new());
     }
 
     /// Contre un serveur PipeWire (de préférence privé, `PIPEWIRE_RUNTIME_DIR`,
@@ -1111,6 +1190,29 @@ mod tests {
         assert_eq!(known.as_deref(), Some("mic_essai"));
     }
 
+    /// WirePlumber qui ne répond plus retarde le lien vers une appli qui
+    /// s'ouvre, sans le perdre.
+    #[test]
+    #[ignore = "serveur PipeWire et WirePlumber à part, VOXBRIDGE_WP_PID_FILE"]
+    fn an_app_opened_while_wireplumber_is_frozen_is_heard_after() {
+        let pw = PwThread::spawn().unwrap();
+        let (producer, mut sound) = rtrb::RingBuffer::new(16_000 * 10);
+        pw.start_app_capture(VIDEO, 16_000, producer).unwrap();
+        signal_wireplumber("-STOP");
+        let asked = Instant::now();
+        let known = pw.default_source_now();
+        let _app = Video::spawn("/dev/urandom");
+        std::thread::sleep(Duration::from_secs(1));
+        let still_answers = pw.default_source();
+        let took = asked.elapsed();
+        signal_wireplumber("-CONT");
+        for known in [known, still_answers] {
+            assert_eq!(known.unwrap().as_deref(), Some("faux_micro"));
+        }
+        assert!(took < Duration::from_secs(2), "{took:?}");
+        assert!(hears(&mut sound));
+    }
+
     /// Relancée avant que l'ancienne sortie virtuelle ne soit partie, la
     /// traduction envoie l'appli dans la nouvelle.
     #[test]
@@ -1193,9 +1295,8 @@ mod tests {
         wait_on("essai-appli", REDIRECT_SINK);
     }
 
-    /// Chaque flux ouvert puis fermé, plusieurs fois : rien n'écrit dans la
-    /// mémoire d'un flux parti (`MALLOC_PERTURB_` le ferait planter). Demande
-    /// une source `faux_micro` et une appli `essai-appli` qui joue.
+    /// Chaque flux s'ouvre, entend, puis se ferme, plusieurs fois. Demande une
+    /// source `faux_micro` et une appli `essai-appli` qui joue.
     #[test]
     #[ignore = "serveur PipeWire"]
     fn every_stream_opens_and_closes_again_and_again() {
