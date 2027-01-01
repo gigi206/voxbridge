@@ -404,6 +404,8 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
             format!("{}{}{end}", &c[1], plus.repeat(times))
         }),
         rule(r"(\d~| )=~", |t, c| format!("{} {} ", &c[1], t.equals)),
+        // « UTC-5 », « UTC−05:00 » ; pas « from 10:00 UTC–12:00 ».
+        rule(rules::OFFSET, |t, c| rules::offset(c, t.minus)),
         // Négatifs : avant que la monnaie ne passe derrière.
         rule(r"(^|[\s(])[-−–]([€$£¥]?\d)", |t, c| {
             format!("{}{} {}", &c[1], t.minus, &c[2])

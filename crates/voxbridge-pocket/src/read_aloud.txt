@@ -661,3 +661,12 @@ fr|1 à 2 heures. De 1 à 3 heures, cuire 1 à 2 min, 3 x 1 à 2 minutes, option
 fr|Ouvert 7j/7 jours fériés compris, dépannage 7j/7 jour et nuit, 6j/7 jours fériés exclus. Dosage à 5 jours/7 jours. → Ouvert sept jours sur sept jours fériés compris, dépannage sept jours sur sept jour et nuit, six jours sur sept jours fériés exclus. Dosage à cinq jours sept jours.
 fr|Un budget de 5 millions d'€, 3 millions de $, le cours de l'€, des milliers d'€. → Un budget de cinq millions d'euros, trois millions de dollars, le cours de l'euro, des milliers d'euros.
 fr|Une densité de 105 hab./km², un menu à 25 €/pers, 1 200 €/hab. La ville a 3 000 hab. Elle grandit. → Une densité de cent cinq habitants par kilomètre carré, un menu à vingt-cinq euros par personne, mille deux cents euros par habitant. La ville a trois mille habitants. Elle grandit.
+fr|Il y a 1 à 2 semaines. Prévoyez 1 à 2 heures, toutes les 1 à 2 heures, une pause d'1 à 2 minutes. → Il y a une à deux semaines. Prévoyez une à deux heures, toutes les une à deux heures, une pause d'une à deux minutes.
+fr|New York est à UTC-5, Paris à UTC+2, Bogota à GMT−05:00. → New York est à UTC moins cinq, Paris à UTC plus deux, Bogota à gé-emme-té moins cinq heures.
+en|Bosch, born c. 1450, painted it (c. 1500), perhaps ca. 1505. → Bosch, born circa fourteen fifty, painted it, circa fifteen hundred, perhaps circa fifteen oh five.
+en|Pick a, b or c. 2000 people did. → Pick a, b or c. two thousand people did.
+en|New York is UTC-5, Paris UTC+02:00, Bogota UTC−05:00, from 10:00 UTC–12:00. → New York is UTC minus five, Paris UTC plus two, Bogota UTC minus five, from ten o'clock UTC, twelve o'clock.
+en|It took me 3h to fix, then 2h 30m. A 24h race, every 5h, in 5.5h. → It took me three hours to fix, then two hours thirty minutes. A twenty-four hour race, every five hours, in five point five hours.
+en|Figure 3h, the 11h processors, all 10h, release 1.0.1h, Foo, Inc. 2022. → Figure three h, the eleven h processors, all ten h, release one dot zero dot oneh, Foo, Inc. twenty twenty-two.
+en|I give it 4/5 stars, not 8/10. → I give it four out of five stars, not eight ten.
+en|Worth $1.2 bn, or €5 bn. → Worth one point two billion dollars, or five billion euros.

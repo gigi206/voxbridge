@@ -69,6 +69,21 @@ pub(crate) fn series(c: &Captures) -> String {
     c[0].replace(['-', '–'], ", ")
 }
 
+/// « UTC-5 », « GMT−05:00 » : un décalage (« GMT » déjà épelé en français).
+pub(crate) const OFFSET: &str =
+    r"(\d~)?\b(UTC|GMT|gé-emme-té)([-−–])(\d{1,2}(?::[0-5]\d)?)\b(~(?:UTC|GMT|gé-emme-té))?";
+
+/// Le décalage que [`OFFSET`] a trouvé, son signe en mot ; pas un intervalle
+/// (« 10:00 UTC–12:00 », « 10:00 UTC-12:00 UTC »).
+pub(crate) fn offset(c: &Captures, minus: &str) -> String {
+    let after_an_hour = c.get(1).map(|m| m.as_str());
+    if c.get(5).is_some() || after_an_hour.is_some() && &c[3] == "–" {
+        return c[0].to_owned();
+    }
+    let before = after_an_hour.unwrap_or_default();
+    format!("{before}{} {minus} {}", &c[2], &c[4])
+}
+
 /// « 1/2 », « 2/3 »… : la fraction en un seul signe.
 pub(crate) fn fraction(part: &str, whole: &str) -> Option<char> {
     Some(match (part, whole) {

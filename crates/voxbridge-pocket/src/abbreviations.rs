@@ -115,6 +115,12 @@ fn table(language: Language) -> Table {
                 (r"\b[eE]\.~g\.", "for example"),
                 (r"\b[iI]\.~e\.", "that is"),
                 (r"\bvs\b\.?", "versus"),
+                // « (c. 1450) », « born c. 1450 » ; pas « a, b or c. 2000 people ».
+                (
+                    r"(\(|\b(?:[bB]orn|[bB]uilt|[dD]ated|[dD]ied|[fF]rom|[iI]n|[sS]ince|[uU]ntil) )c\.~(\d{3,4})\b",
+                    "${1}circa ${2}",
+                ),
+                (r"\bca\.~(\d)", "circa ${1}"),
             ],
             anywhere: &[
                 (r"(\d~)min\.", "${1}min"),

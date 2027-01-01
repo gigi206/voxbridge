@@ -671,8 +671,44 @@ fn part(c: &Captures, after: &str) -> String {
 static AND_A_PART: LazyLock<Regex> =
     LazyLock::new(|| rules::pattern(&format!(r"(\d)~({})", rules::RARE_FRACTION), ""));
 
-/// « 4.5/5 », une note ; « 8/10 » est aussi une date.
-static SCORE: LazyLock<Regex> = LazyLock::new(|| rules::pattern(r"\b(\d\.\d)/(5|10)\b", ""));
+/// « 4.5/5 », « 4/5 stars », une note ; « 8/10 » est aussi une date.
+static SCORE: LazyLock<Regex> =
+    LazyLock::new(|| rules::pattern(r"\b(?:(\d\.\d)/(5|10)\b|(\d)/(5|10)(~stars?\b))", ""));
+
+/// « UTC−05:00 », puis « UTC+02:00 » : un décalage, pas une heure (« two
+/// o'clock »).
+static OFFSET: LazyLock<Regex> = LazyLock::new(|| rules::pattern(rules::OFFSET, ""));
+static WHOLE_OFFSET: LazyLock<Regex> =
+    LazyLock::new(|| rules::pattern(r"\b((?:UTC|GMT)(?:\+| minus ))0?(\d{1,2}):00\b", ""));
+
+/// « 3h », « 1h 45m » : collés, [`LETTERS`] ne les voit pas.
+static HOURS: LazyLock<Regex> = LazyLock::new(|| {
+    rules::pattern(
+        r#"(^|[\s(`"“])(\d+(?:\.\d+)?)h(?:~(\d{1,2})m(?:in)?)?\b"#,
+        "",
+    )
+});
+
+/// « Nh », entre `before` et `after`, compte des heures ; pas « the AMD 11h
+/// processors », « feature 21h », « Figure 3h ».
+fn lasts_hours(before: &str, after: &str) -> bool {
+    let (last, previous) = last_words(before);
+    let (lower, next) = (last.to_lowercase(), first_word(after));
+    let timed = |word: &str| {
+        let word = word.trim_end_matches(',');
+        let number = word.trim_end_matches(['d', 'h', 'm', 's']);
+        number.len() < word.len() && number.parse::<f32>().is_ok()
+    };
+    let announced = BEFORE_A_DURATION.contains(&&*lower)
+        || lower == "open"
+        || timed(last)
+        || ["and", "or", "then"].contains(&&*lower) && timed(previous)
+        // « It took me 3h to fix. »
+        || ["took", "takes"].contains(&previous);
+    ["a", "an", "this"].contains(&&*lower)
+        || AFTER_A_DURATION.contains(&next)
+        || announced && counts_nothing(after)
+}
 
 /// « 9.58 s », « 5 l » : l'espace distingue l'unité de « the 90s ». L'article
 /// d'abord, s'il y en a un : lui aussi change les unités qu'[`UNITS`] lit.
@@ -752,7 +788,7 @@ const SCALE: &str = "[kKmMbBT]|[mbt]n";
 
 /// Montant : le nombre, puis son échelle, écrite (« million ») ou abrégée.
 static AMOUNT: LazyLock<String> = LazyLock::new(|| {
-    format!(r"(\d[\d,.]*\d|\d)(?:(?:~|-)(thousand|million|billion|trillion)\b|({SCALE})\b)?")
+    format!(r"(\d[\d,.]*\d|\d)(?:(?:~|-)(thousand|million|billion|trillion|[bt]n)\b|({SCALE})\b)?")
 });
 
 /// Signe devant le montant, puis signe derrière.
@@ -976,6 +1012,17 @@ pub(super) fn prepared(text: &str) -> String {
         // L'espace que [`LETTERS`] attend devant l'unité.
         format!("{}{}{}s", &c[1], &c[2], if duration { " " } else { "" })
     });
+    s = replace(&HOURS, &s, |c, after| {
+        let before = &s[..c.get(0).map_or(0, |m| m.start())];
+        // L'espace que [`LETTERS`] attend, comme plus haut.
+        match c.get(3) {
+            Some(minutes) => format!("{}{} h {} min", &c[1], &c[2], minutes.as_str()),
+            None if c[2].contains('.') || lasts_hours(before, after) => {
+                format!("{}{} h", &c[1], &c[2])
+            }
+            None => c[0].to_owned(),
+        }
+    });
     s = replace(&LETTERS, &s, letter_unit);
     s = UNITS.in_full(&s, "per", " of a");
     // « 6 l/100 km » : l'unité seule depuis que l'autre est lue.
@@ -991,10 +1038,14 @@ pub(super) fn prepared(text: &str) -> String {
         None => format!("{} {}", &c[2], &c[3]),
     });
     s = AND_A_PART.replace_all(&s, "${1} and ${2}").into_owned();
-    s = SCORE.replace_all(&s, "${1} out of ${2}").into_owned();
+    s = SCORE
+        .replace_all(&s, "${1}${3} out of ${2}${4}${5}")
+        .into_owned();
     s = replace(&PARTS, &s, part);
     s = replace(&ON_A_DAY, &s, on_a_day);
     s = replace(&DAYS, &s, day_of_a_month);
+    s = replace(&OFFSET, &s, |c, _| rules::offset(c, ENGLISH.minus));
+    s = WHOLE_OFFSET.replace_all(&s, "${1}${2}").into_owned();
     s = replace(&CLOCK, &s, clock);
     s = replace(&HALF_DAY, &s, half_day);
     s = replace(&BETWEEN, &s, between);

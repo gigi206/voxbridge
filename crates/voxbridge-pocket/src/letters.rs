@@ -652,6 +652,8 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         rule(r"(^|[\s(])[-−–]([€$£¥]?\d)", |c| {
             format!("{}moins {}", &c[1], &c[2])
         }),
+        // « UTC-5 », « UTC−05:00 » ; pas « de 10:00 UTC–12:00 ».
+        rule(rules::OFFSET, |c| rules::offset(c, "moins")),
         // « J-7 », « par rapport à N-1 ».
         rule(r"\b([JHN])-(\d)", |c| format!("{} moins {}", &c[1], &c[2])),
         // « Page 1/3 », « épisode 1/2 » : un rang et un total ; pas « un épisode
@@ -820,7 +822,7 @@ static RULES: LazyLock<Vec<Rule>> = LazyLock::new(|| {
         // 6 minutes » une décimale.
         rule(
             &format!(
-                r"(^|[,;:!?…]\s|[(«]~|\b(?i:de|dans|en|sous|après|avant|pendant|durant|environ|puis|encore|fois|faut|dure|prend|compte[rz]|attendre|attendez|cuire|bouillir|mariner|mijoter|patienter|reposer) )1 à (\d+~(?:{DAYS}|{HOURS})\b)"
+                r"(^|[,;:!?…]\s|[(«]~|\b(?i:de|dans|en|sous|après|avant|pendant|durant|environ|puis|encore|fois|faut|dure|prend|compte[rz]|attendre|attendez|cuire|bouillir|mariner|mijoter|patienter|reposer|il y a|au moins|toutes les|reste|prévoir|prévoyez) |\b[dD]['’])1 à (\d+~(?:{DAYS}|{HOURS})\b)"
             ),
             |c| format!("{}une à {}", &c[1], &c[2]),
         ),
