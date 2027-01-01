@@ -95,10 +95,17 @@ impl VoxApp {
         }
     }
 
-    /// Le bouton « Essayer », puis le niveau du micro `mic` ; `None` : pas de
-    /// micro à essayer.
-    pub(super) fn mic_test_row(&mut self, ui: &mut Ui, mic: Option<String>) {
-        let mic = mic.filter(|m| self.mics().iter().any(|(name, _)| name == m));
+    /// Le bouton « Essayer », puis le niveau du micro qu'écoute une activité,
+    /// `own` s'il est le sien ([`Self::mic_heard`]).
+    pub(super) fn mic_test_row(&mut self, ui: &mut Ui, own: Option<&String>) {
+        let there = |app: &Self| {
+            let mic = app.mic_heard(own)?;
+            app.mics()
+                .iter()
+                .any(|(name, _)| *name == mic)
+                .then_some(mic)
+        };
+        let mut mic = there(self);
         let running = self
             .mic_test
             .as_ref()
@@ -112,6 +119,10 @@ impl VoxApp {
             let label = tr!("devices.try_the_microphone");
             let can = mic.is_some();
             start = kit::button(ui, icons::MICROPHONE, label, Button::Quiet, can).clicked();
+        }
+        if start {
+            self.refresh_nodes_now();
+            mic = there(self);
         }
         if start && let Some(mic) = &mic {
             self.mic_test_error = None;

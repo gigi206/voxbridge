@@ -1046,8 +1046,8 @@ impl VoxApp {
                 }
                 if self.cfg.subtitles.mic_enabled {
                     ui.add_space(6.0);
-                    let mic = self.mic_heard(self.cfg.subtitles.mic.as_ref());
-                    kit::in_list(ui, |ui| self.mic_test_row(ui, mic));
+                    let own = self.cfg.subtitles.mic.clone();
+                    kit::in_list(ui, |ui| self.mic_test_row(ui, own.as_ref()));
                     ui.add_space(4.0);
                 }
             });

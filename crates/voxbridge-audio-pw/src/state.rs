@@ -1,19 +1,17 @@
 //! Ce que le fil PipeWire tient en marche, et ce que chaque événement et
 //! chaque commande y change.
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ops::ControlFlow;
-use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use pipewire as pw;
 use pw::core::CoreRc;
-use pw::metadata::{Metadata, MetadataListener};
-use pw::registry::{GlobalObject, RegistryRc};
+use pw::registry::GlobalObject;
 use pw::spa::utils::dict::DictRef;
+use pw::spa::utils::result::AsyncSeq;
 use pw::types::ObjectType;
 use voxbridge_core::config::OWN_APP_NAME;
 use voxbridge_core::i18n::tr;
@@ -21,8 +19,9 @@ use voxbridge_core::mix::CaptureMethod;
 use voxbridge_core::playout::PlayoutConfig;
 
 use crate::app_capture::SubtitleCapture;
-use crate::graph::{Graph, NodeInfo, PortInfo};
-use crate::incoming::{self, IncomingSession, IncomingSetup, IncomingStats, Owed};
+use crate::defaults::Defaults;
+use crate::graph::{Graph, LinkInfo, NodeInfo, PortInfo};
+use crate::incoming::{self, IncomingSession, IncomingSetup, IncomingStats, Owed, REDIRECT_SINK};
 use crate::mic::{self, CaptureStats, MicCapture};
 use crate::speech::{self, SpeechStats};
 use crate::thread::{AppCapture, AudioError, Command, Keepalive, RecordMic};
@@ -39,15 +38,14 @@ const CLOSING_MAX: Duration = Duration::from_secs(2);
 const CLOSING_GRACE: Duration = Duration::from_millis(500);
 
 /// État de la boucle, emprunté par un seul rappel à la fois : ceux du
-/// registre, des commandes et du minuteur ne s'imbriquent pas. Rien ici ne
-/// doit donc relancer la boucle (un aller-retour avec le serveur se fait dans
-/// [`crate::thread`], sans emprunt).
+/// registre, des réponses du serveur, des commandes et du minuteur ne
+/// s'imbriquent pas. Rien ici ne doit donc relancer la boucle (un aller-retour
+/// avec le serveur se fait dans [`crate::thread`], sans emprunt).
 pub(crate) struct Loop {
-    /// Partagé avec l'écouteur des métadonnées, qui vit dans `metadata` : lui
-    /// donner tout l'état ferait un cycle, jamais libéré.
-    graph: Rc<RefCell<Graph>>,
-    /// L'écouteur d'abord : il se retire en écrivant dans la métadonnée.
-    metadata: Option<(MetadataListener, Metadata)>,
+    graph: Graph,
+    defaults: Defaults,
+    /// Ceux qui attendent le micro par défaut, relu pour eux.
+    asking_source: Vec<mpsc::Sender<Option<String>>>,
     /// Sens entrant.
     session: Option<IncomingSession>,
     closing: Option<Closing>,
@@ -62,6 +60,7 @@ pub(crate) struct Loop {
     speech: Option<Keepalive>,
     /// Le micro virtuel est dans le graphe.
     virtual_mic_there: Arc<AtomicBool>,
+    /// La connexion de nos flux, pas celle de `defaults`.
     core: CoreRc,
 }
 
@@ -165,10 +164,15 @@ impl Mics {
 }
 
 impl Loop {
-    pub(crate) fn new(core: CoreRc, virtual_mic_there: Arc<AtomicBool>) -> Self {
+    pub(crate) fn new(
+        core: CoreRc,
+        defaults: Defaults,
+        virtual_mic_there: Arc<AtomicBool>,
+    ) -> Self {
         Self {
-            graph: Rc::default(),
-            metadata: None,
+            graph: Graph::default(),
+            defaults,
+            asking_source: Vec::new(),
             session: None,
             closing: None,
             owed: Vec::new(),
@@ -182,7 +186,7 @@ impl Loop {
     }
 
     /// Un objet apparaît dans le registre.
-    pub(crate) fn on_global(&mut self, registry: &RegistryRc, global: &GlobalObject<&DictRef>) {
+    pub(crate) fn on_global(&mut self, global: &GlobalObject<&DictRef>) {
         let Some(props) = global.props else {
             return;
         };
@@ -201,7 +205,8 @@ impl Loop {
                     app: get("application.name"),
                     serial: get("object.serial"),
                 };
-                self.graph.borrow_mut().nodes.insert(global.id, node);
+                self.graph.nodes.insert(global.id, node);
+                self.defaults.node_appeared(global.id);
                 self.look_for_the_virtual_mic();
             }
             ObjectType::Port => {
@@ -212,27 +217,19 @@ impl Loop {
                         monitor: get("port.monitor") == "true",
                         channel: get("audio.channel"),
                     };
-                    self.graph.borrow_mut().ports.insert(global.id, port);
+                    self.graph.ports.insert(global.id, port);
                 }
             }
             ObjectType::Metadata if props.get("metadata.name") == Some("default") => {
-                let Ok(metadata) = registry.bind::<Metadata, _>(global) else {
-                    return;
-                };
-                // Ses cibles arrivent par les événements qui suivent ; celles
-                // d'une précédente n'existent plus.
-                self.graph.borrow_mut().targets.clear();
-                let listener = watch_metadata(self.graph.clone(), &metadata);
-                // Nouvelle métadonnée (WirePlumber redémarré) : nos cibles
-                // posées dans la précédente sont perdues.
-                if let Some(session) = &self.session {
-                    session.redirect_again(&metadata);
-                }
-                self.metadata = Some((listener, metadata));
+                self.defaults.appeared(global);
             }
             ObjectType::Link => {
-                if let Ok(input) = get("link.input.node").parse() {
-                    self.graph.borrow_mut().links.insert(global.id, input);
+                let nodes = (
+                    get("link.output.node").parse(),
+                    get("link.input.node").parse(),
+                );
+                if let (Ok(from), Ok(to)) = nodes {
+                    self.graph.links.insert(global.id, LinkInfo { from, to });
                 }
                 return;
             }
@@ -243,7 +240,8 @@ impl Loop {
 
     /// Un objet a quitté le registre.
     pub(crate) fn on_removed(&mut self, id: u32) {
-        self.graph.borrow_mut().remove(id);
+        self.graph.remove(id);
+        self.defaults.removed(id);
         self.look_for_the_virtual_mic();
         // Une appli redirigée vient peut-être de quitter la sortie virtuelle.
         self.finish_closing(false);
@@ -260,11 +258,36 @@ impl Loop {
         }
     }
 
-    /// À intervalle régulier : délai maximal de l'arrêt différé, sortie d'une
-    /// appli reposée par WirePlumber ou à rendre (les métadonnées changent sans
-    /// passer par le registre), reconnexion d'un micro revenu.
+    /// Le serveur a répondu à l'aller-retour `seq`.
+    pub(crate) fn on_done(&mut self, seq: AsyncSeq) {
+        let Some(renewed) = self.defaults.finished(seq) else {
+            return;
+        };
+        // WirePlumber redémarré : nos cibles posées dans la métadonnée d'avant
+        // sont perdues.
+        if renewed && let Some(session) = &self.session {
+            session.redirect_again(&self.defaults);
+        }
+        self.tell_source();
+        self.sync_session();
+    }
+
+    /// À intervalle régulier : délai maximal de l'arrêt différé et de la
+    /// relecture, sortie d'une appli reposée par WirePlumber ou à rendre (les
+    /// métadonnées changent sans passer par le registre, et parfois sans être
+    /// annoncées), reconnexion d'un micro revenu.
     pub(crate) fn on_tick(&mut self) {
         self.finish_closing(false);
+        let doubts = self.session.as_mut().is_some_and(|session| {
+            let table = self.defaults.table();
+            session.doubts(&self.graph, &table.targets)
+        });
+        if doubts {
+            self.defaults.read_again();
+        }
+        if !self.defaults.reading() {
+            self.tell_source();
+        }
         self.sync_session();
         self.pay_owed();
         for capture in self.mics.each() {
@@ -278,14 +301,12 @@ impl Loop {
         let Some(stale) = incoming::stale_redirect() else {
             return 0;
         };
-        let graph = self.graph.borrow();
-        let still_there = graph.nodes.values().any(|n| n.serial == stale.sink_serial);
-        match &self.metadata {
-            Some((_, metadata)) if !still_there => {
-                incoming::clean_stale_redirects(metadata, &graph.targets, &stale)
-            }
-            _ => 0,
+        let mut nodes = self.graph.nodes.values();
+        let still_there = nodes.any(|n| n.serial == stale.sink_serial);
+        if still_there || !self.defaults.bound() {
+            return 0;
         }
+        incoming::clean_stale_redirects(&self.defaults, &stale)
     }
 
     /// Exécute une commande et y répond ; ce qu'elle a ouvert pour quelqu'un
@@ -293,10 +314,17 @@ impl Loop {
     pub(crate) fn on_command(&mut self, command: Command) -> ControlFlow<()> {
         match command {
             Command::ListNodes(reply) => {
-                let _ = reply.send(self.graph.borrow().nodes.values().cloned().collect());
+                let _ = reply.send(self.graph.nodes.values().cloned().collect());
             }
             Command::DefaultSource(reply) => {
-                let _ = reply.send(self.graph.borrow().default_source.clone());
+                let _ = reply.send(self.default_source());
+            }
+            Command::DefaultSourceNow(reply) => {
+                self.asking_source.push(reply);
+                self.defaults.read_again();
+                if !self.defaults.reading() {
+                    self.tell_source();
+                }
             }
             Command::StartMic {
                 slot,
@@ -393,13 +421,15 @@ impl Loop {
         ControlFlow::Continue(())
     }
 
+    /// Avant la fermeture : rend leur sortie aux applis. La nôtre reste, le
+    /// temps que la demande arrive ; [`Self::shut_down`] la retire.
+    pub(crate) fn give_back(&mut self) {
+        self.stop_incoming(mpsc::channel().0);
+    }
+
     /// Après la boucle (fermeture, connexion perdue) : défait ce qui resterait.
     pub(crate) fn shut_down(&mut self) {
         self.finish_closing(true);
-        if let Some(mut session) = self.session.take() {
-            session.restore(self.metadata(), &self.graph.borrow().targets);
-            session.stop();
-        }
         self.mics = Mics::default();
         self.captures.running.clear();
         self.virtual_mic = None;
@@ -411,20 +441,28 @@ impl Loop {
     /// Une fois l'arrêt fini : la sortie virtuelle partie, WirePlumber ne la
     /// repose plus.
     fn pay_owed(&mut self) {
-        let (Some((_, metadata)), None) = (&self.metadata, &self.closing) else {
+        let defaults = &self.defaults;
+        if self.closing.is_some() || defaults.reading() || !defaults.bound() {
             return;
-        };
-        let (graph, now) = (self.graph.borrow(), Instant::now());
-        self.owed
-            .retain_mut(|o| !o.pay(metadata, &graph.nodes, &graph.targets, now));
+        }
+        let (nodes, now) = (&self.graph.nodes, Instant::now());
+        self.owed.retain_mut(|o| !o.pay(defaults, nodes, now));
     }
 
-    fn metadata(&self) -> Option<&Metadata> {
-        self.metadata.as_ref().map(|(_, metadata)| metadata)
+    fn default_source(&self) -> Option<String> {
+        self.defaults.table().default_source().map(str::to_owned)
+    }
+
+    /// Répond à ceux qui attendaient le micro par défaut.
+    fn tell_source(&mut self) {
+        let source = self.default_source();
+        for reply in self.asking_source.drain(..) {
+            let _ = reply.send(source.clone());
+        }
     }
 
     fn look_for_the_virtual_mic(&self) {
-        let there = self.graph.borrow().has_virtual_mic();
+        let there = self.graph.has_virtual_mic();
         self.virtual_mic_there.store(there, Ordering::Relaxed);
     }
 
@@ -438,22 +476,18 @@ impl Loop {
     /// du graphe.
     fn sync(&mut self) {
         self.sync_session();
-        let graph = self.graph.borrow();
         for capture in self.captures.running.values_mut() {
-            capture.sync(&self.core, &graph.nodes, &graph.ports);
+            capture.sync(&self.core, &self.graph.nodes, &self.graph.ports);
         }
     }
 
     fn sync_session(&mut self) {
-        let graph = self.graph.borrow();
+        // La table des cibles arrive : [`Self::on_done`] reprendra.
+        if self.defaults.reading() {
+            return;
+        }
         if let Some(session) = &mut self.session {
-            session.sync(
-                &self.core,
-                &graph.nodes,
-                &graph.ports,
-                &graph.targets,
-                self.metadata.as_ref().map(|(_, metadata)| metadata),
-            );
+            session.sync(&self.core, &self.graph, &self.defaults);
         }
     }
 
@@ -464,7 +498,7 @@ impl Loop {
         rate: u32,
         producer: rtrb::Producer<f32>,
     ) -> Result<Arc<CaptureStats>, AudioError> {
-        let id = self.graph.borrow().mic_target(target)?;
+        let id = self.graph.mic_target(target)?;
         if self.mics.slot(slot).is_some() {
             return Err(AudioError::Refused(
                 tr!("audio-pw_thread.a_microphone_is_already_captured").into(),
@@ -482,7 +516,7 @@ impl Loop {
         rate: u32,
         producer: rtrb::Producer<f32>,
     ) -> Result<RecordMic, AudioError> {
-        let node = self.graph.borrow().mic_target(target)?;
+        let node = self.graph.mic_target(target)?;
         let id = self.mics.next_recording;
         let name = format!("voxbridge_record_mic_{id}");
         let (capture, stats) = mic::start(&self.core, &name, target, node, rate, producer)?;
@@ -526,6 +560,8 @@ impl Loop {
                 tr!("audio-pw_thread.an_incoming_stream_is_already_active").into(),
             ));
         }
+        // Son départ n'est peut-être pas encore annoncé : elle porte le même nom.
+        self.graph.nodes.retain(|_, n| n.name != REDIRECT_SINK);
         // Une session qui ne déplace pas l'appli n'a rien à lui rendre.
         let app = setup.app.clone();
         let takes_over = setup.mode.capture_method() == CaptureMethod::NullSinkRedirect;
@@ -540,6 +576,10 @@ impl Loop {
         )?;
         self.session = Some(session);
         self.owed.retain(|o| !takes_over || o.app != app);
+        // La sortie d'avant, à rendre à l'arrêt, se lit dans la table.
+        if takes_over {
+            self.defaults.read_again();
+        }
         self.sync();
         Ok(stats)
     }
@@ -584,7 +624,7 @@ impl Loop {
             let _ = reply.send(());
             return;
         };
-        session.restore(self.metadata(), &self.graph.borrow().targets);
+        session.restore(&self.defaults);
         self.owed.extend(session.owed());
         if session.redirects() {
             let wait = Wait::new(Instant::now());
@@ -603,24 +643,13 @@ impl Loop {
 
     /// Termine l'arrêt en cours s'il peut l'être (ou de force).
     fn finish_closing(&mut self, force: bool) {
-        let in_use = self.graph.borrow().redirect_sink_in_use();
+        let in_use = self.graph.redirect_sink_in_use();
         let over = |c: &mut Closing| c.wait.over(in_use, Instant::now()) || force;
         if let Some(closing) = self.closing.take_if(over) {
             closing.session.stop();
             let _ = closing.reply.send(());
         }
     }
-}
-
-/// Suit les cibles des flux et le micro par défaut dans `graph`.
-fn watch_metadata(graph: Rc<RefCell<Graph>>, metadata: &Metadata) -> MetadataListener {
-    metadata
-        .add_listener_local()
-        .property(move |subject, key, kind, value| {
-            graph.borrow_mut().note_property(subject, key, kind, value);
-            0
-        })
-        .register()
 }
 
 /// Répond. Personne n'attend plus (délai de [`REPLY_TIMEOUT`] dépassé) : ce

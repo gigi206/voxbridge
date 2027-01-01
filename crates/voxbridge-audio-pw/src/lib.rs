@@ -5,6 +5,7 @@
 //! voix haute.
 
 mod app_capture;
+mod defaults;
 mod format;
 mod graph;
 mod incoming;

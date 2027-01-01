@@ -25,7 +25,8 @@ use voxbridge_core::mix::{self, CaptureMethod, Ducker, DuckerTiming};
 use voxbridge_core::playout::{PlayoutBuffer, PlayoutConfig};
 
 use crate::app_capture::{DirectLinks, app_streams, capture_node};
-use crate::graph::{NodeInfo, PortInfo};
+use crate::defaults::{Defaults, Targets};
+use crate::graph::{Graph, NodeInfo};
 use crate::mic::CaptureStats;
 use crate::streams::{self, Flow};
 use crate::thread::{AudioError, Keepalive};
@@ -96,6 +97,7 @@ pub(crate) struct IncomingSession {
     sink_serial: Option<String>,
     redirects: Redirects,
     others: Others,
+    doubts: Doubts,
     // M2
     links: DirectLinks,
     keepalive: Vec<Keepalive>,
@@ -169,6 +171,7 @@ impl IncomingSession {
                     ..Redirects::default()
                 },
                 others: Others::default(),
+                doubts: Doubts::default(),
                 links: DirectLinks::new(capture_node(CAPTURE_NODE)),
                 keepalive,
             },
@@ -177,14 +180,8 @@ impl IncomingSession {
     }
 
     /// Applique la capture à l'état courant du graphe ; appelée à chaque changement.
-    pub(crate) fn sync(
-        &mut self,
-        core: &pw::core::CoreRc,
-        nodes: &BTreeMap<u32, NodeInfo>,
-        ports: &BTreeMap<u32, PortInfo>,
-        targets: &BTreeMap<u32, Target>,
-        metadata: Option<&pw::metadata::Metadata>,
-    ) {
+    pub(crate) fn sync(&mut self, core: &pw::core::CoreRc, graph: &Graph, defaults: &Defaults) {
+        let nodes = &graph.nodes;
         let apps = app_streams(&self.setup.app, nodes);
         self.stats
             .app_streams
@@ -197,36 +194,49 @@ impl IncomingSession {
                         .find(|n| n.name == REDIRECT_SINK)
                         .map(|n| n.serial.clone());
                 }
-                let (Some(metadata), Some(serial)) = (metadata, &self.sink_serial) else {
+                let (Some(serial), true) = (&self.sink_serial, defaults.bound()) else {
                     return;
                 };
-                let to_redirect = self
-                    .redirects
-                    .follow(&apps, targets, serial, Instant::now());
+                // Rendue avant d'envoyer : l'envoi y écrit.
+                let (to_redirect, sent_here) = {
+                    let (table, now) = (defaults.table(), Instant::now());
+                    let (targets, app) = (&table.targets, &self.setup.app);
+                    (
+                        self.redirects.follow(&apps, targets, serial, now),
+                        self.others.sent_here(app, nodes, targets, serial, now),
+                    )
+                };
                 if !to_redirect.is_empty() {
                     // État écrit avant la redirection : un plantage reste réparable.
                     save_redirect_state(serial, &self.redirects.before());
                 }
                 for id in to_redirect {
-                    redirect(metadata, id, serial);
+                    defaults.send(id, Some(&Target::node(serial)));
                 }
-                let sent_here =
-                    self.others
-                        .sent_here(&self.setup.app, nodes, targets, serial, Instant::now());
                 for id in sent_here {
-                    set_target(metadata, id, None);
+                    defaults.send(id, None);
                 }
             }
-            CaptureMethod::DirectLinks => self.links.sync(core, &apps, nodes, ports),
+            CaptureMethod::DirectLinks => self.links.sync(core, &apps, nodes, &graph.ports),
         }
+    }
+
+    /// Faut-il relire la table des cibles ? Un lien la dément : une annonce
+    /// s'est perdue (voir [`crate::defaults`]).
+    pub(crate) fn doubts(&mut self, graph: &Graph, targets: &Targets) -> bool {
+        let Some(serial) = &self.sink_serial else {
+            return false;
+        };
+        let against = graph.links_against(targets, serial);
+        self.doubts.raised(against, Instant::now())
     }
 
     /// Repose les redirections dans une nouvelle métadonnée `default` ; les
     /// cibles d'avant sont gardées.
-    pub(crate) fn redirect_again(&self, metadata: &pw::metadata::Metadata) {
+    pub(crate) fn redirect_again(&self, defaults: &Defaults) {
         if let Some(serial) = &self.sink_serial {
             for &id in self.redirects.streams.keys() {
-                redirect(metadata, id, serial);
+                defaults.send(id, Some(&Target::node(serial)));
             }
         }
     }
@@ -238,18 +248,13 @@ impl IncomingSession {
     }
 
     /// Remet chaque flux redirigé sur son routage d'origine, sauf ceux que
-    /// l'utilisateur a déplacés entre-temps. `targets` : cibles en place.
-    pub(crate) fn restore(
-        &mut self,
-        metadata: Option<&pw::metadata::Metadata>,
-        targets: &BTreeMap<u32, Target>,
-    ) {
-        if let Some(metadata) = metadata {
-            let serial = self.sink_serial.as_deref();
-            for (id, before) in self.redirects.before() {
-                if !moved_by_someone_else(targets.get(&id), before, serial) {
-                    set_target(metadata, id, before);
-                }
+    /// l'utilisateur a déplacés entre-temps.
+    pub(crate) fn restore(&mut self, defaults: &Defaults) {
+        let serial = self.sink_serial.as_deref();
+        for (id, before) in self.redirects.before() {
+            let current = defaults.table().targets.get(&id).cloned();
+            if !moved_by_someone_else(current.as_ref(), before, serial) {
+                defaults.send(id, before);
             }
         }
         if self.method == CaptureMethod::NullSinkRedirect {
@@ -287,11 +292,6 @@ impl IncomingSession {
 }
 
 // ---------------------------------------------------------------- flux
-
-/// Envoie le flux `id` vers le nœud de numéro de série `serial`.
-fn redirect(metadata: &pw::metadata::Metadata, id: u32, serial: &str) {
-    metadata.set_property(id, "target.object", Some("Spa:Id"), Some(serial));
-}
 
 fn group_props(name: &str, media_category: &str) -> pw::properties::PropertiesBox {
     properties! {
@@ -641,6 +641,42 @@ impl Others {
     }
 }
 
+/// Un lien dément la table des cibles depuis ce temps : WirePlumber a eu celui
+/// de suivre notre redirection, la table a sans doute tort.
+const DOUBT: Duration = Duration::from_millis(200);
+
+/// Liens qui démentent la table des cibles.
+#[derive(Default)]
+struct Doubts(BTreeMap<u32, Doubt>);
+
+struct Doubt {
+    since: Instant,
+    /// Âge auquel relire la table pour ce lien.
+    next: Duration,
+}
+
+impl Doubts {
+    /// Vrai quand un lien de `against`, ceux du moment, y est depuis [`DOUBT`],
+    /// puis de plus en plus rarement : WirePlumber a pu tarder et son annonce se
+    /// perdre après la relecture, ou la table avoir raison (un branchement fait
+    /// à la main).
+    fn raised(&mut self, against: BTreeSet<u32>, now: Instant) -> bool {
+        self.0.retain(|link, _| against.contains(link));
+        let mut raised = false;
+        for link in against {
+            let doubt = self.0.entry(link).or_insert(Doubt {
+                since: now,
+                next: DOUBT,
+            });
+            if now >= doubt.since + doubt.next {
+                doubt.next *= 2;
+                raised = true;
+            }
+        }
+        raised
+    }
+}
+
 /// La sortie choisie pour une appli dont aucun flux ne restait à l'arrêt de la
 /// traduction : à rendre au premier qui revient, tant que voxbridge est ouvert.
 pub(crate) struct Owed {
@@ -657,13 +693,13 @@ impl Owed {
     /// vrai : c'est fini.
     pub(crate) fn pay(
         &mut self,
-        metadata: &pw::metadata::Metadata,
+        defaults: &Defaults,
         nodes: &BTreeMap<u32, NodeInfo>,
-        targets: &BTreeMap<u32, Target>,
         now: Instant,
     ) -> bool {
-        for id in self.unpaid(nodes, targets) {
-            set_target(metadata, id, Some(&self.target));
+        let unpaid = self.unpaid(nodes, &defaults.table().targets);
+        for id in unpaid {
+            defaults.send(id, Some(&self.target));
         }
         if self.settling.is_none() && !app_streams(&self.app, nodes).is_empty() {
             self.settling = Some(now + SETTLING);
@@ -705,21 +741,19 @@ pub(crate) struct Target {
 }
 
 impl Target {
+    /// Le nœud de numéro de série `serial`.
+    pub(crate) fn node(serial: &str) -> Self {
+        Self {
+            kind: Some("Spa:Id".into()),
+            value: serial.into(),
+        }
+    }
+
     /// Notre sortie, de numéro de série `serial` : jamais la sortie choisie
     /// pour une appli, même reposée par WirePlumber.
-    fn is_ours(&self, serial: &str) -> bool {
+    pub(crate) fn is_ours(&self, serial: &str) -> bool {
         self.value == serial || self.value == REDIRECT_SINK
     }
-}
-
-/// Rend à `stream` la cible `target` (aucune : la sortie par défaut).
-fn set_target(metadata: &pw::metadata::Metadata, stream: u32, target: Option<&Target>) {
-    metadata.set_property(
-        stream,
-        "target.object",
-        target.and_then(|t| t.kind.as_deref()),
-        target.map(|t| t.value.as_str()),
-    );
 }
 
 /// Ce qu'une redirection laisse derrière un voxbridge arrêté sans la défaire
@@ -788,8 +822,8 @@ fn parse_state(text: &str) -> Option<Stale> {
 }
 
 /// Un flux redirigé vers `serial` a-t-il été déplacé par un autre que nous ?
-/// Pas si sa cible est celle d'avant, ou aucune : arrêté juste après le départ,
-/// l'écho de notre redirection n'est pas encore revenu.
+/// Pas si sa cible est celle d'avant, ou aucune : personne ne lui en a choisi
+/// une.
 fn moved_by_someone_else(
     current: Option<&Target>,
     before: Option<&Target>,
@@ -799,20 +833,14 @@ fn moved_by_someone_else(
 }
 
 /// Rend leur cible d'avant aux flux qui pointent encore vers l'ancien null sink.
-pub(crate) fn clean_stale_redirects(
-    metadata: &pw::metadata::Metadata,
-    targets: &BTreeMap<u32, Target>,
-    stale: &Stale,
-) -> usize {
-    let mut cleaned = 0;
-    for (subject, target) in targets {
-        if target.value == stale.sink_serial {
-            set_target(metadata, *subject, stale.before.get(subject));
-            cleaned += 1;
-        }
+pub(crate) fn clean_stale_redirects(defaults: &Defaults, stale: &Stale) -> usize {
+    let mut left = defaults.table().targets.clone();
+    left.retain(|_, target| target.value == stale.sink_serial);
+    for &stream in left.keys() {
+        defaults.send(stream, stale.before.get(&stream));
     }
     remove_redirect_state();
-    cleaned
+    left.len()
 }
 
 #[cfg(test)]
@@ -822,10 +850,7 @@ mod tests {
     /// À l'arrêt, une appli que l'utilisateur vient d'envoyer ailleurs y reste.
     #[test]
     fn only_an_app_moved_by_the_user_stays_where_it_is() {
-        let target = |value: &str| Target {
-            kind: Some("Spa:Id".into()),
-            value: value.into(),
-        };
+        let target = Target::node;
         let (ours, before, chosen) = (target("90"), target("77"), target("81"));
         let by_name = target(REDIRECT_SINK);
         let moved =
@@ -843,10 +868,7 @@ mod tests {
     /// repose juste après notre redirection.
     #[test]
     fn a_new_stream_keeps_the_output_chosen_for_the_app() {
-        let target = |value: &str| Target {
-            kind: Some("Spa:Id".into()),
-            value: value.into(),
-        };
+        let target = Target::node;
         let (ours, headset, speakers) = (target("90"), target("77"), target("81"));
         let now = Instant::now();
         let soon = now + Duration::from_millis(100);
@@ -921,14 +943,34 @@ mod tests {
         assert!(sent(&on_ours(&[1, 2, 3, 4]), later).is_empty());
     }
 
+    /// La table n'est relue que pour un lien qui la dément un moment, le temps
+    /// que WirePlumber suive, puis de plus en plus rarement.
+    #[test]
+    fn a_link_that_lasts_raises_fewer_and_fewer_doubts() {
+        let mut doubts = Doubts::default();
+        let start = Instant::now();
+        let mut raised = |links: &[u32], ms| {
+            let now = start + Duration::from_millis(ms);
+            doubts.raised(links.iter().copied().collect(), now)
+        };
+        assert!(!raised(&[7], 0));
+        assert!(!raised(&[], 100));
+        // Parti entre-temps : il repart de zéro.
+        assert!(!raised(&[7], 200));
+        assert!(!raised(&[7, 8], 399));
+        assert!(raised(&[7, 8], 400));
+        assert!(!raised(&[7, 8], 598));
+        assert!(raised(&[7, 8], 600));
+        assert!(!raised(&[7], 999));
+        assert!(raised(&[7], 1_000));
+        assert!(!raised(&[7], 1_799));
+    }
+
     /// La sortie due va aux flux qui n'en ont pas, ou qui ont celle d'une
     /// traduction : la leur, finie, ou celle d'une autre appli.
     #[test]
     fn an_owed_output_goes_to_the_streams_without_one() {
-        let target = |value: &str| Target {
-            kind: Some("Spa:Id".into()),
-            value: value.into(),
-        };
+        let target = Target::node;
         let owed = Owed {
             app: "Firefox".into(),
             target: target("77"),

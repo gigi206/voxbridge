@@ -243,7 +243,7 @@ pub fn mic_or_default(pw: &SharedPw, chosen: Option<String>) -> Result<String, S
         return Ok(mic);
     }
     let pw = lock(pw);
-    if let Some(mic) = pw.default_source().map_err(|e| e.to_string())? {
+    if let Some(mic) = pw.default_source_now().map_err(|e| e.to_string())? {
         return Ok(mic);
     }
     let nodes = pw.list_nodes().map_err(|e| e.to_string())?;

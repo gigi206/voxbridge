@@ -19,6 +19,7 @@ use voxbridge_core::i18n::tr;
 use voxbridge_core::playout::PlayoutConfig;
 
 use crate::app_capture::AppCaptureStats;
+use crate::defaults::Defaults;
 use crate::graph::NodeInfo;
 use crate::incoming::{IncomingSetup, IncomingStats};
 use crate::mic::CaptureStats;
@@ -62,6 +63,7 @@ impl From<pw::Error> for AudioError {
 pub(crate) enum Command {
     ListNodes(mpsc::Sender<Vec<NodeInfo>>),
     DefaultSource(mpsc::Sender<Option<String>>),
+    DefaultSourceNow(mpsc::Sender<Option<String>>),
     StartMic {
         slot: MicSlot,
         target: String,
@@ -214,9 +216,15 @@ impl PwThread {
     }
 
     /// `node.name` de la source par défaut (métadonnée `default.audio.source`),
-    /// jamais notre micro virtuel ([`note_default_source`]).
+    /// jamais notre micro virtuel. Tel qu'annoncé, pour l'afficher : un
+    /// changement a pu se perdre (voir [`Self::default_source_now`]).
     pub fn default_source(&self) -> Result<Option<String>, AudioError> {
         self.request(Command::DefaultSource)
+    }
+
+    /// Le micro par défaut relu auprès du serveur, avant de l'écouter.
+    pub fn default_source_now(&self) -> Result<Option<String>, AudioError> {
+        self.request(Command::DefaultSourceNow)
     }
 
     /// Capture le micro `target` dans l'emplacement `slot`.
@@ -440,29 +448,44 @@ fn run(
     virtual_mic_there: Arc<AtomicBool>,
 ) {
     pw::init();
-    let (mainloop, _context, core, registry) = match connect() {
+    let pipewire = match PipeWire::connect() {
         Ok(connected) => connected,
         Err(e) => {
             let _ = ready.send(Err(e));
             return;
         }
     };
-    let _core_listener = watch_connection(&core, &mainloop, &lost);
-    let state = Rc::new(RefCell::new(Loop::new(core.clone(), virtual_mic_there)));
+    let (mainloop, watch, registry) = (&pipewire.mainloop, &pipewire.watch, &pipewire.registry);
+    let _lost_listeners =
+        [watch, &pipewire.streams].map(|core| watch_connection(core, mainloop, &lost));
+    let defaults = Defaults::new(watch.clone(), registry.clone());
+    let state = Loop::new(pipewire.streams.clone(), defaults, virtual_mic_there);
+    let state = Rc::new(RefCell::new(state));
     let _registry_listener = registry
         .add_listener_local()
         .global({
-            let (state, registry) = (state.clone(), registry.clone());
-            move |global| state.borrow_mut().on_global(&registry, global)
+            let state = state.clone();
+            move |global| state.borrow_mut().on_global(global)
         })
         .global_remove({
             let state = state.clone();
             move |id| state.borrow_mut().on_removed(id)
         })
         .register();
+    let _done_listener = watch
+        .add_listener_local()
+        .done({
+            let state = state.clone();
+            move |id, seq| {
+                if id == pw::core::PW_ID_CORE {
+                    state.borrow_mut().on_done(seq);
+                }
+            }
+        })
+        .register();
     // Deux allers-retours : objets globaux, puis propriétés des métadonnées liées.
     for _ in 0..2 {
-        if let Err(e) = roundtrip(&mainloop, &core, &lost, REPLY_TIMEOUT) {
+        if let Err(e) = roundtrip(mainloop, watch, &lost, REPLY_TIMEOUT) {
             let _ = ready.send(Err(e));
             return;
         }
@@ -484,24 +507,46 @@ fn run(
     // Refusé : [`PwThread::spawn`] n'a pas attendu, personne n'arrêterait ce fil.
     if ready.send(Ok(cleaned)).is_ok() {
         mainloop.run();
-        state.borrow_mut().shut_down();
+        state.borrow_mut().give_back();
     }
-    // Laisse partir les requêtes d'effacement des métadonnées avant de fermer.
-    let _ = roundtrip(&mainloop, &core, &lost, LAST_REQUESTS);
+    // Laisse partir ce qui s'écrit dans la métadonnée avant de retirer notre
+    // sortie et de fermer : les deux connexions n'ont pas d'ordre entre elles.
+    let _ = roundtrip(mainloop, watch, &lost, LAST_REQUESTS);
+    state.borrow_mut().shut_down();
 }
 
-/// Connexion au serveur ; le contexte est à garder tant qu'elle sert.
-type Connection = (MainLoopRc, ContextRc, CoreRc, RegistryRc);
+/// Nos deux connexions au serveur, sur la même boucle.
+struct PipeWire {
+    mainloop: MainLoopRc,
+    /// Porte nos flux et nos liens.
+    streams: CoreRc,
+    /// Regarde le registre et la métadonnée `default`, sans aucun nœud à nous.
+    ///
+    /// Se brancher sur la métadonnée suspend toute la connexion jusqu'à la
+    /// réponse de WirePlumber (`global_bind` de `module-metadata/metadata.c`),
+    /// lui-même suspendu quand il règle un nœud jusqu'à la réponse de celui-ci
+    /// (`node_set_param` d'`impl-node.c`). Sur la connexion d'un de nos flux,
+    /// chacun attendrait l'autre, et tout le son de l'ordinateur avec eux.
+    watch: CoreRc,
+    registry: RegistryRc,
+    /// À garder tant qu'elles servent.
+    _context: ContextRc,
+}
 
-fn connect() -> Result<Connection, AudioError> {
-    let mainloop = MainLoopRc::new(None)?;
-    let context = ContextRc::new(
-        &mainloop,
-        Some(properties! { *pw::keys::APP_NAME => OWN_APP_NAME }),
-    )?;
-    let core = context.connect_rc(None)?;
-    let registry = core.get_registry_rc()?;
-    Ok((mainloop, context, core, registry))
+impl PipeWire {
+    fn connect() -> Result<Self, AudioError> {
+        let mainloop = MainLoopRc::new(None)?;
+        let properties = properties! { *pw::keys::APP_NAME => OWN_APP_NAME };
+        let context = ContextRc::new(&mainloop, Some(properties))?;
+        let watch = context.connect_rc(None)?;
+        Ok(Self {
+            mainloop,
+            streams: context.connect_rc(None)?,
+            registry: watch.get_registry_rc()?,
+            watch,
+            _context: context,
+        })
+    }
 }
 
 /// Serveur redémarré ou planté : la connexion ne revient pas. `lost` le dit et
@@ -511,8 +556,9 @@ fn watch_connection(core: &CoreRc, mainloop: &MainLoopRc, lost: &Arc<AtomicBool>
     core.add_listener_local()
         .error(move |id, _seq, res, message| {
             if id == pw::core::PW_ID_CORE && res == CONNECTION_LOST {
-                eprintln!("PipeWire : connexion perdue ({message})");
-                lost.store(true, Ordering::Relaxed);
+                if !lost.swap(true, Ordering::Relaxed) {
+                    eprintln!("PipeWire : connexion perdue ({message})");
+                }
                 mainloop.quit();
             }
         })
@@ -620,6 +666,23 @@ mod tests {
         panic!("{:?}, et non « {sink} »", streams_of(name));
     }
 
+    /// Envoie l'appli `name` sur `sink`, comme un mélangeur. Redemandé tant que
+    /// rien ne bouge : pendant que d'autres programmes se branchent, `pactl`
+    /// réussit parfois sans effet.
+    fn move_to(name: &str, sink: &str) {
+        for _ in 0..5 {
+            let (id, _) = stream_of(name).unwrap();
+            pactl(&["move-sink-input", &id, sink]);
+            for _ in 0..10 {
+                if stream_of(name).is_some_and(|(_, on)| on == sink) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        panic!("{:?}, pas déplacée sur « {sink} »", streams_of(name));
+    }
+
     /// Un son de l'appli `essai-video`, jusqu'à ce qu'on le lâche.
     struct Video(std::process::Child);
 
@@ -642,9 +705,7 @@ mod tests {
         /// Ouvert, puis envoyé par l'utilisateur sur `autre_sortie`.
         fn placed() -> Self {
             let video = Self::play();
-            let (id, _) = stream_of(VIDEO).unwrap();
-            pactl(&["move-sink-input", &id, "autre_sortie"]);
-            wait_on(VIDEO, "autre_sortie");
+            move_to(VIDEO, "autre_sortie");
             video
         }
     }
@@ -667,6 +728,29 @@ mod tests {
         wait_on(VIDEO, "autre_sortie");
         std::thread::sleep(Duration::from_millis(1_500));
         wait_on(VIDEO, "autre_sortie");
+    }
+
+    /// Pendant `during`, des programmes se branchent sans cesse sur la
+    /// métadonnée : le serveur n'annonce alors plus tout à voxbridge.
+    fn among_newcomers(during: impl FnOnce()) {
+        struct Leave<'a>(&'a AtomicBool);
+        impl Drop for Leave<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+        let done = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            for _ in 0..2 {
+                s.spawn(|| {
+                    while !done.load(Ordering::Relaxed) {
+                        output_of("pw-metadata", &["0"]);
+                    }
+                });
+            }
+            let _leave = Leave(&done);
+            during();
+        });
     }
 
     const DUCKED: OriginalMix = OriginalMix::Ducked { level: 0.2 };
@@ -841,8 +925,10 @@ mod tests {
         pactl(&["move-sink-input", &app().0, &before]);
         start();
         wait(REDIRECT_SINK);
-        pactl(&["move-sink-input", &app().0, "autre_sortie"]);
-        wait("autre_sortie");
+        move_to(APP, "autre_sortie");
+        // Le temps d'aller cliquer sur Arrêter : un déplacement qui n'a pas été
+        // annoncé se voit un peu après, aux branchements.
+        std::thread::sleep(Duration::from_millis(500));
         pw.stop_incoming().unwrap().wait().unwrap();
         std::thread::sleep(Duration::from_secs(1));
         let after = app().1;
@@ -893,10 +979,165 @@ mod tests {
         pactl(&["unload-module", module.trim()]);
     }
 
-    /// De même avec deux vidéos à la fois, et quand la sortie reste à rendre
-    /// pendant une autre traduction : la même appli sans la déplacer, ou une
-    /// autre appli (`essai-appli`, qui joue). Sans sortie choisie, la vidéo
-    /// n'est pas traduite avec l'autre appli.
+    /// De même quand le serveur n'annonce pas tout : la vidéo est traduite,
+    /// retrouve sa sortie après, et reste où l'utilisateur l'envoie pendant.
+    #[test]
+    #[ignore = "serveur PipeWire et WirePlumber à part"]
+    fn an_app_is_followed_even_when_changes_are_not_announced() {
+        let sink = |name: &str| {
+            let name = format!("sink_name={name}");
+            pactl(&["load-module", "module-null-sink", &name])
+        };
+        let modules = [sink("autre_sortie"), sink("troisieme_sortie")];
+        let pw = PwThread::spawn().unwrap();
+        let stop = || pw.stop_incoming().unwrap().wait().unwrap();
+        among_newcomers(|| {
+            for round in 0..20 {
+                let (reopened, moved) = (round % 2 == 0, round % 4 > 1);
+                println!("tour {round}, vidéo rouverte : {reopened}, déplacée : {moved}");
+                let mut video = Video::placed();
+                if reopened {
+                    drop(video);
+                    translate(&pw, VIDEO, DUCKED);
+                    video = Video::play();
+                } else {
+                    translate(&pw, VIDEO, DUCKED);
+                }
+                wait_on(VIDEO, REDIRECT_SINK);
+                if !moved {
+                    stop();
+                    wait_on(VIDEO, "autre_sortie");
+                } else {
+                    // Plus tard : une sortie posée à l'arrivée de la vidéo est
+                    // celle que WirePlumber avait retenue.
+                    std::thread::sleep(Duration::from_secs(1));
+                    move_to(VIDEO, "troisieme_sortie");
+                    std::thread::sleep(Duration::from_millis(500));
+                    stop();
+                    wait_on(VIDEO, "troisieme_sortie");
+                }
+                drop(video);
+            }
+        });
+        for module in modules {
+            pactl(&["unload-module", module.trim()]);
+        }
+    }
+
+    /// Le micro par défaut relu avant de l'écouter est le bon, même si son
+    /// changement n'a pas été annoncé. Demande `faux_micro`.
+    #[test]
+    #[ignore = "serveur PipeWire et WirePlumber à part"]
+    fn the_default_microphone_is_known_even_when_not_announced() {
+        let source = ["media.class=Audio/Source/Virtual", "sink_name=mic_essai"];
+        let module = pactl(&[&["load-module", "module-null-sink"], &source[..]].concat());
+        let pw = PwThread::spawn().unwrap();
+        among_newcomers(|| {
+            for round in 0..40 {
+                let chosen = ["mic_essai", "faux_micro"][round % 2];
+                default_source_becomes(chosen);
+                std::thread::sleep(Duration::from_millis(200));
+                let known = pw.default_source_now().unwrap();
+                assert_eq!(known.as_deref(), Some(chosen), "tour {round}");
+            }
+        });
+        pactl(&["unload-module", module.trim()]);
+    }
+
+    fn default_source_becomes(name: &str) {
+        pactl(&["set-default-source", name]);
+        while pactl(&["get-default-source"]).trim() != name {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// WirePlumber de l'essai, que `scripts/essais_isoles.sh` relance quand il
+    /// s'arrête.
+    fn signal_wireplumber(signal: &str) {
+        let file = std::env::var("VOXBRIDGE_WP_PID_FILE").expect("VOXBRIDGE_WP_PID_FILE");
+        let pid = std::fs::read_to_string(file).unwrap();
+        let mut kill = std::process::Command::new("kill");
+        assert!(kill.args([signal, pid.trim()]).status().unwrap().success());
+    }
+
+    /// WirePlumber redémarré pendant une traduction : l'appli reste traduite,
+    /// retrouve sa sortie après, et le micro par défaut reste connu.
+    #[test]
+    #[ignore = "serveur PipeWire et WirePlumber à part, VOXBRIDGE_WP_PID_FILE"]
+    fn a_translation_outlives_wireplumber() {
+        let module = pactl(&["load-module", "module-null-sink", "sink_name=autre_sortie"]);
+        let pw = PwThread::spawn().unwrap();
+        for round in 0..3 {
+            println!("tour {round}");
+            let video = Video::placed();
+            translate(&pw, VIDEO, DUCKED);
+            wait_on(VIDEO, REDIRECT_SINK);
+            signal_wireplumber("-TERM");
+            let stopped = Instant::now();
+            while stopped.elapsed() < Duration::from_secs(3) {
+                let known = pw.default_source().unwrap();
+                assert_eq!(known.as_deref(), Some("faux_micro"));
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            wait_on(VIDEO, REDIRECT_SINK);
+            pw.stop_incoming().unwrap().wait().unwrap();
+            wait_on(VIDEO, "autre_sortie");
+            drop(video);
+        }
+        pactl(&["unload-module", module.trim()]);
+    }
+
+    /// WirePlumber qui ne répond plus ne fige pas celui qui demande le micro.
+    #[test]
+    #[ignore = "serveur PipeWire et WirePlumber à part, VOXBRIDGE_WP_PID_FILE"]
+    fn a_frozen_wireplumber_does_not_hold_the_microphone() {
+        let pw = PwThread::spawn().unwrap();
+        signal_wireplumber("-STOP");
+        let asked = Instant::now();
+        let known = [(); 2].map(|()| pw.default_source_now());
+        let took = asked.elapsed();
+        signal_wireplumber("-CONT");
+        for known in known {
+            assert_eq!(known.unwrap().as_deref(), Some("faux_micro"));
+        }
+        assert!(took < Duration::from_secs(1), "{took:?}");
+        // Il répond de nouveau : un autre micro par défaut est vu.
+        let source = ["media.class=Audio/Source/Virtual", "sink_name=mic_essai"];
+        let module = pactl(&[&["load-module", "module-null-sink"], &source[..]].concat());
+        default_source_becomes("mic_essai");
+        let known = pw.default_source_now().unwrap();
+        default_source_becomes("faux_micro");
+        pactl(&["unload-module", module.trim()]);
+        assert_eq!(known.as_deref(), Some("mic_essai"));
+    }
+
+    /// Relancée avant que l'ancienne sortie virtuelle ne soit partie, la
+    /// traduction envoie l'appli dans la nouvelle.
+    #[test]
+    #[ignore = "serveur PipeWire et WirePlumber à part"]
+    fn a_translation_restarted_at_once_gets_the_app_again() {
+        let module = pactl(&["load-module", "module-null-sink", "sink_name=autre_sortie"]);
+        let pw = PwThread::spawn().unwrap();
+        let video = Video::placed();
+        translate(&pw, VIDEO, DUCKED);
+        for round in 0..10 {
+            println!("tour {round}");
+            wait_on(VIDEO, REDIRECT_SINK);
+            let _stopping = pw.stop_incoming().unwrap();
+            translate(&pw, VIDEO, DUCKED);
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        wait_on(VIDEO, REDIRECT_SINK);
+        pw.stop_incoming().unwrap().wait().unwrap();
+        wait_on(VIDEO, "autre_sortie");
+        drop(video);
+        pactl(&["unload-module", module.trim()]);
+    }
+
+    /// Une appli retrouve aussi sa sortie avec deux vidéos à la fois, et quand
+    /// elle reste à rendre pendant une autre traduction : la même appli sans la
+    /// déplacer, ou une autre appli (`essai-appli`, qui joue). Sans sortie
+    /// choisie, la vidéo n'est pas traduite avec l'autre appli.
     #[test]
     #[ignore = "serveur PipeWire et WirePlumber à part"]
     fn an_app_finds_its_own_output_again_next_to_another_translation() {

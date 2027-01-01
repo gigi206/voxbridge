@@ -1,12 +1,12 @@
-//! Le graphe audio tel que le registre et les métadonnées de PipeWire
-//! l'annoncent.
+//! Le graphe audio tel que le registre de PipeWire l'annonce.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use voxbridge_core::config::{OWN_APP_NAME, VIRTUAL_MIC_NODE_NAME};
 use voxbridge_core::i18n::tr;
 
-use crate::incoming::{REDIRECT_SINK, Target};
+use crate::defaults::Targets;
+use crate::incoming::REDIRECT_SINK;
 use crate::thread::AudioError;
 
 /// Nœud du graphe tel que vu dans le registre (sous-ensemble des propriétés).
@@ -42,16 +42,18 @@ pub(crate) struct PortInfo {
     pub channel: String,
 }
 
+/// Nœuds que relie un lien.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LinkInfo {
+    pub from: u32,
+    pub to: u32,
+}
+
 #[derive(Default)]
 pub(crate) struct Graph {
     pub nodes: BTreeMap<u32, NodeInfo>,
     pub ports: BTreeMap<u32, PortInfo>,
-    /// Micro par défaut, jamais le nôtre.
-    pub default_source: Option<String>,
-    /// Valeurs `target.object` des métadonnées `default`, par sujet.
-    pub targets: BTreeMap<u32, Target>,
-    /// Liens : nœud d'entrée de chaque lien.
-    pub links: BTreeMap<u32, u32>,
+    pub links: BTreeMap<u32, LinkInfo>,
 }
 
 impl Graph {
@@ -60,42 +62,6 @@ impl Graph {
         self.nodes.remove(&id);
         self.ports.remove(&id);
         self.links.remove(&id);
-    }
-
-    /// Propriété des métadonnées `default` : `value` absente, elle est
-    /// effacée ; `key` absente, toutes celles du sujet le sont.
-    pub fn note_property(
-        &mut self,
-        subject: u32,
-        key: Option<&str>,
-        kind: Option<&str>,
-        value: Option<&str>,
-    ) {
-        match (key, value) {
-            (Some("default.audio.source"), _) => {
-                self.note_default_source(value.and_then(json_name));
-            }
-            (Some("target.object"), Some(value)) => {
-                let target = Target {
-                    kind: kind.map(str::to_owned),
-                    value: value.to_owned(),
-                };
-                self.targets.insert(subject, target);
-            }
-            (Some("target.object") | None, _) => {
-                self.targets.remove(&subject);
-            }
-            _ => {}
-        }
-    }
-
-    /// Le micro par défaut annoncé. Le nôtre, gardé après l'arrêt, peut
-    /// l'être : ce n'est jamais lui qu'on capture, le dernier vrai micro
-    /// reste.
-    fn note_default_source(&mut self, name: Option<String>) {
-        if name.as_deref() != Some(VIRTUAL_MIC_NODE_NAME) {
-            self.default_source = name;
-        }
     }
 
     fn named(&self, name: &str) -> Option<&NodeInfo> {
@@ -112,7 +78,24 @@ impl Graph {
         self.nodes
             .values()
             .filter(|n| n.name == REDIRECT_SINK)
-            .any(|n| self.links.values().any(|&input| input == n.id))
+            .any(|n| self.links.values().any(|l| l.to == n.id))
+    }
+
+    /// Liens qui démentent `targets` : un flux envoyé sur notre sortie, de
+    /// numéro de série `ours`, en joue une autre, ou l'inverse.
+    pub fn links_against(&self, targets: &Targets, ours: &str) -> BTreeSet<u32> {
+        let against = |link: &LinkInfo| {
+            let (Some(from), Some(to)) = (self.nodes.get(&link.from), self.nodes.get(&link.to))
+            else {
+                return false;
+            };
+            let sent_here = targets.get(&from.id).is_some_and(|t| t.is_ours(ours));
+            from.is_foreign_app_stream()
+                && to.class == "Audio/Sink"
+                && sent_here != (to.serial == ours)
+        };
+        let links = self.links.iter().filter(|(_, link)| against(link));
+        links.map(|(&id, _)| id).collect()
     }
 
     /// Nœud du micro `name` à capturer : il existe, c'est une source, et ce
@@ -138,16 +121,10 @@ impl Graph {
     }
 }
 
-/// Extrait `name` d'une valeur de métadonnée `{ "name": "…" }`.
-fn json_name(value: &str) -> Option<String> {
-    let rest = &value[value.find("\"name\"")? + 6..];
-    let rest = &rest[rest.find('"')? + 1..];
-    Some(rest[..rest.find('"')?].to_owned())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::incoming::Target;
 
     fn graph(nodes: &[(u32, &str, &str)]) -> Graph {
         let nodes = nodes.iter().map(|&(id, class, name)| {
@@ -163,16 +140,6 @@ mod tests {
             nodes: nodes.collect(),
             ..Default::default()
         }
-    }
-
-    #[test]
-    fn json_name_extracts_node_name() {
-        assert_eq!(
-            json_name(r#"{ "name": "alsa_input.pci-0000_00_1f.3.analog-stereo" }"#).as_deref(),
-            Some("alsa_input.pci-0000_00_1f.3.analog-stereo")
-        );
-        assert_eq!(json_name(r#"{"name":"x"}"#).as_deref(), Some("x"));
-        assert_eq!(json_name("{}"), None);
     }
 
     #[test]
@@ -214,43 +181,46 @@ mod tests {
     }
 
     #[test]
-    fn our_mic_is_never_the_default_one() {
-        let mut graph = Graph::default();
-        let mut announce = |name: Option<&str>| {
-            let value = name.map(|n| format!(r#"{{ "name": "{n}" }}"#));
-            graph.note_property(0, Some("default.audio.source"), None, value.as_deref());
-            graph.default_source.clone()
-        };
-        assert_eq!(announce(Some("alsa_input")).as_deref(), Some("alsa_input"));
-        let ours = announce(Some(VIRTUAL_MIC_NODE_NAME));
-        assert_eq!(ours.as_deref(), Some("alsa_input"));
-        assert_eq!(announce(None), None);
-    }
-
-    #[test]
-    fn the_target_of_a_stream_is_kept_until_it_is_cleared() {
-        let mut graph = Graph::default();
-        let target = Some("target.object");
-        graph.note_property(7, target, Some("Spa:Id"), Some("42"));
-        graph.note_property(8, target, None, Some("casque"));
-        graph.note_property(7, Some("autre"), None, None);
-        assert_eq!(graph.targets[&7].kind.as_deref(), Some("Spa:Id"));
-        assert_eq!(graph.targets[&7].value, "42");
-        graph.note_property(7, target, None, None);
-        assert!(!graph.targets.contains_key(&7));
-        // Toutes les propriétés du sujet effacées.
-        graph.note_property(8, None, None, None);
-        assert!(graph.targets.is_empty());
-    }
-
-    #[test]
     fn the_virtual_output_is_used_while_a_link_enters_it() {
         let mut graph = graph(&[(5, "Audio/Sink", REDIRECT_SINK), (6, "Audio/Sink", "autre")]);
-        graph.links.insert(90, 6);
+        graph.links.insert(90, LinkInfo { from: 1, to: 6 });
         assert!(!graph.redirect_sink_in_use());
-        graph.links.insert(91, 5);
+        graph.links.insert(91, LinkInfo { from: 1, to: 5 });
         assert!(graph.redirect_sink_in_use());
         graph.remove(91);
         assert!(!graph.redirect_sink_in_use());
+    }
+
+    /// Un flux d'appli branché ailleurs que ne le dit sa cible, dans les deux
+    /// sens ; ni nos flux, ni ce qui écoute l'appli sans être une sortie.
+    #[test]
+    fn a_link_can_belie_the_targets() {
+        let stream = "Stream/Output/Audio";
+        let mut graph = graph(&[
+            (1, stream, "video"),
+            (2, stream, "musique"),
+            (3, stream, "voxbridge_translation"),
+            (5, "Audio/Sink", REDIRECT_SINK),
+            (6, "Audio/Sink", "casque"),
+            (7, "Stream/Input/Audio", "voxbridge_subtitle_capture"),
+        ]);
+        graph.nodes.get_mut(&3).unwrap().app = OWN_APP_NAME.into();
+        graph.nodes.get_mut(&5).unwrap().serial = "90".into();
+        let target = Target::node;
+        let mut against = |links: &[(u32, u32)], targets: &[(u32, &str)]| {
+            let links = links.iter().zip(20..);
+            graph.links = links
+                .map(|(&(from, to), id)| (id, LinkInfo { from, to }))
+                .collect();
+            let targets = targets.iter().map(|&(id, t)| (id, target(t))).collect();
+            graph.links_against(&targets, "90")
+        };
+        let (none, first) = (BTreeSet::new(), BTreeSet::from([20]));
+        assert_eq!(against(&[(1, 5), (1, 7), (2, 6)], &[(1, "90")]), none);
+        assert_eq!(against(&[(1, 5)], &[(1, REDIRECT_SINK)]), none);
+        assert_eq!(against(&[(1, 6), (2, 6)], &[(1, "90")]), first);
+        assert_eq!(against(&[(2, 5)], &[]), first);
+        assert_eq!(against(&[(2, 5)], &[(2, "81")]), first);
+        assert_eq!(against(&[(3, 6), (2, 9)], &[(3, "90"), (2, "90")]), none);
     }
 }

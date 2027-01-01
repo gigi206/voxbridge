@@ -443,19 +443,23 @@ impl VoxApp {
     }
 
     /// Avant de démarrer une activité : le micro par défaut d'il y a deux
-    /// secondes n'est peut-être plus là.
+    /// secondes n'est peut-être plus là, ou son changement n'a pas été annoncé.
     fn refresh_nodes_now(&mut self) {
         self.last_refresh = None;
-        self.refresh_nodes();
+        self.read_nodes(PwThread::default_source_now);
     }
 
     fn refresh_nodes(&mut self) {
-        if self
-            .last_refresh
-            .is_some_and(|t| t.elapsed() < REFRESH_PERIOD)
-        {
-            return;
+        let recent = |t: Instant| t.elapsed() < REFRESH_PERIOD;
+        if !self.last_refresh.is_some_and(recent) {
+            self.read_nodes(PwThread::default_source);
         }
+    }
+
+    fn read_nodes(
+        &mut self,
+        default_source: impl FnOnce(&PwThread) -> Result<Option<String>, AudioError>,
+    ) {
         // Sans attendre : l'arrêt d'une écoute tient le verrou le temps de sa
         // réponse ; nouvel essai à l'image suivante.
         let pw = match self.pw.try_lock() {
@@ -467,7 +471,7 @@ impl VoxApp {
         if let Ok(nodes) = pw.list_nodes() {
             self.nodes = nodes;
         }
-        if let Ok(default) = pw.default_source() {
+        if let Ok(default) = default_source(&pw) {
             self.default_source = default;
         }
     }

@@ -21,6 +21,11 @@ voxbridge-audio-pw thread::tests::a_microphone_that_comes_and_goes_is_never_repl
 voxbridge-audio-pw thread::tests::an_app_moved_during_the_translation_stays_there
 voxbridge-audio-pw thread::tests::an_app_finds_its_own_output_again_whenever_its_streams_come_and_go
 voxbridge-audio-pw thread::tests::an_app_finds_its_own_output_again_next_to_another_translation
+voxbridge-audio-pw thread::tests::an_app_is_followed_even_when_changes_are_not_announced
+voxbridge-audio-pw thread::tests::the_default_microphone_is_known_even_when_not_announced
+voxbridge-audio-pw thread::tests::a_translation_outlives_wireplumber
+voxbridge-audio-pw thread::tests::a_frozen_wireplumber_does_not_hold_the_microphone
+voxbridge-audio-pw thread::tests::a_translation_restarted_at_once_gets_the_app_again
 voxbridge-audio-pw thread::tests::every_stream_opens_and_closes_again_and_again
 voxbridge-audio-pw thread::tests::a_frozen_server_does_not_hold_the_exit
 voxbridge-app dictation::tests::a_crash_gives_the_microphone_back
@@ -117,8 +122,16 @@ attend() { # quoi commande…
 lance pipewire pipewire
 SERVEUR=${LANCES[0]}
 attend PipeWire pw-cli info 0
-# « policy » : relie les flux, sans ouvrir aucune carte son.
-lance wireplumber wireplumber -p policy
+# « policy » : relie les flux, sans ouvrir aucune carte son. Relancé quand il
+# s'arrête, comme par systemd : un essai le redémarre.
+lance wireplumber bash -c '
+    trap "kill -CONT \$fils; kill \$fils; wait \$fils; exit" TERM
+    while :; do
+        wireplumber -p policy & fils=$!
+        echo $fils >"$1"
+        wait $fils
+        sleep 0.1
+    done' - "$TRAVAIL/wireplumber.pid"
 lance pulse pipewire-pulse
 attend pipewire-pulse pactl info
 noeuds=$("${A_PART[@]}" pw-cli ls Node)
@@ -150,7 +163,7 @@ for choix in "${CHOISIS[@]}"; do
     # Des réglages vides à chaque fois : l'essai d'avant a pu écrire les siens.
     seul=$(mktemp -d "$TRAVAIL/essai.XXXXXX")
     "${A_PART[@]}" XDG_CONFIG_HOME="$seul/config" XDG_STATE_HOME="$seul/etat" \
-        VOXBRIDGE_PW_PID="$SERVEUR" timeout 300 "${PROGRAMMES[$paquet]}" \
+        VOXBRIDGE_PW_PID="$SERVEUR" VOXBRIDGE_WP_PID_FILE="$TRAVAIL/wireplumber.pid" timeout 300 "${PROGRAMMES[$paquet]}" \
         --ignored --exact "$essai" >"$sortie" 2>&1 </dev/null || true
     # Figé par un essai, si cet essai a échoué ; mort, son verdict d'abord.
     mort=

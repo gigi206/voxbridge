@@ -639,6 +639,7 @@ impl VoxApp {
         self.workflows.take_error = None;
         match order {
             TakeOrder::Start => {
+                self.refresh_nodes_now();
                 let Some(mic) = self.take_mic() else {
                     return;
                 };
